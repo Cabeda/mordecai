@@ -347,7 +347,16 @@ jobs:
           gh auth setup-git
           gh pr checkout "$PR" --repo "$GITHUB_REPOSITORY"
 
-      - name: Integrate the current base
+      # Only a conflicting Change is integrated here. Merging main into every
+      # round minted a merge commit per round (63 across 37 factory Changes;
+      # #2231 carried nine), and each one changed the head SHA — so the signed
+      # verdict no longer named the head and the Reviewer re-read an unchanged
+      # diff, seven times running on #2231. A clean branch needs no merge to be
+      # merged by GitHub; Gate 1 already measures against the merge base. The
+      # ledger already computes this role (`integrator` = CONFLICTING); the
+      # round ignored it and merged regardless.
+      - name: Integrate the current base (conflicted Changes only)
+        if: needs.ledger.outputs.role == 'integrator'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
@@ -381,9 +390,25 @@ jobs:
             and your token is read-only: commit, do not push, and do not comment.
 
             Read the evidence itself, never a summary:
-            - a review: `gh pr view ${{ needs.ledger.outputs.pr }} --json reviews --jq '.reviews[-1].body'`
+            - a review: the latest signed verdict COMMENT — factory reviews are
+              posted as issue comments, and a formal review on an App-authored
+              Change is refused by GitHub, so `--json reviews` is usually empty
+              and answering it answers nothing:
+              `gh pr view ${{ needs.ledger.outputs.pr }} --json comments --jq '[.comments[] | select(.body | contains("factory:verdict:"))][-1].body'`
+              (fall back to `--json reviews` only if that prints nothing)
             - a red suite: `gh pr checks ${{ needs.ledger.outputs.pr }}`, then the failing job's log
 
+            Before fixing, enumerate every path through the seam the finding
+            names — all callers (grep them), the reverse operations (undo,
+            delete, cancel, refund), error and empty states, and every platform
+            and locale the seam touches — and fix at the seam once, with a
+            regression test per path or an explicit why-not in reply.md. A
+            finding fixed at one call site while its siblings remain costs
+            another full round when the Reviewer reaches the next one (#2256
+            took six rounds this way, one money path per round). Do not merge
+            main yourself unless the Change conflicts or a red check is caused
+            by base drift; a merge commit changes the head and forces a
+            re-review of an unchanged diff.
             Make the smallest change that answers the findings. Re-run `bash scripts/factory/gate.sh`
             for the part you moved, then commit.
 
@@ -564,6 +589,17 @@ jobs:
             # model provider's balance). With a round left, leave the Change
             # pickable so the next scheduled round retries it — the budget, not
             # this branch, is what ends the loop.
+            #
+            # A mechanical death also REFUNDS the Attempt it spent
+            # (`factory:attempt-refund`, subtracted in decisions.ts
+            # `netAttempts`): the round produced no judgement, so it must not
+            # spend the substantive budget either. #2233 burned all ten rounds
+            # on one head this way — nine mechanical retries against a missing
+            # runner file, then a technical block. The refund is capped at
+            # three per Change (counted here, since the ledger's budget check
+            # alone would now never trip on mechanical deaths): past that the
+            # Change falls through to the needs-human block below, which is
+            # where a permanent infrastructure fault belongs.
             kind="$(HANDOFF_DIR="$HANDOFF_DIR" node --input-type=module -e '
               import {readFileSync} from "node:fs";
               import {blockKind} from "./scripts/factory/block-report.ts";
@@ -571,10 +607,12 @@ jobs:
               const read = name => { try { return readFileSync(`${dir}/${name}`, "utf8"); } catch { return ""; } };
               console.log(blockKind(read("status"), read("agent-outcome"), read("owner-question.json")));
             ')"
-            if [ "$kind" = "technical" ] && node scripts/factory/attempt.ts "$PR" review > /dev/null; then
+            refunds="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json comments --jq '[.comments[].body | select(contains("factory:attempt-refund"))] | length')"
+            if [ "$kind" = "technical" ] && [ "$refunds" -lt 3 ] && node scripts/factory/attempt.ts "$PR" review > /dev/null; then
               {
                 echo "<!-- factory:retry -->"
-                echo "**Round failed mechanically; retrying.** It did not finish, so nothing was published and the review is unanswered. The Attempt it spent is recorded; the next scheduled round picks the Change up again."
+                echo "<!-- factory:attempt-refund -->"
+                echo "**Round failed mechanically; retrying.** It did not finish, so nothing was published and the review is unanswered. The Attempt it spent is refunded — a mechanical death spends no judgement budget (capped at three refunds per Change); the next scheduled round picks the Change up again."
                 echo
                 echo "Run and retained artifacts: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
               } > "$HANDOFF_DIR/decision.md"

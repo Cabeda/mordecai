@@ -91,13 +91,20 @@ reason. Any feature that adds ceremony for the organizer is a defect, not a feat
    Never start from another Change's branch or a human branch, so no Change inherits work it
    did not do.
 4. **Read the relevant ADRs** before designing, and the code that will change.
-5. **TDD**: write the failing test first, then the minimum code, then refactor. Every Change
-   needs tests that prove it works; a bug fix needs a regression test.
+5. **TDD, seam first**: write the failing test first, then the minimum code, then refactor.
+   Every Change needs tests that prove it works; a bug fix needs a regression test. Before
+   writing code, enumerate every path through the seam you are changing — all callers (grep
+   them), the reverse operations (undo, delete, cancel, refund, purge), error and empty
+   states, every platform and locale — and fix the shared answer once, with a regression test
+   per path (or why it cannot regress) listed in the PR body under "Paths through the seam".
+   A path the Reviewer finds in round three was reachable in round one (#2256 took six rounds
+   this way, one money path per round; #2206 took eight).
 6. **Gate 1** — run `bash scripts/factory/gate.sh`. It is sequential and it is the single source
    of truth: lint, typecheck, vitest with coverage, route coverage, feature-parity sync, Gradle
-   `assembleDebug` for `:app` and `:wear`, and `pnpm audit --audit-level high`. A Change over
-   **400 changed lines or 20 files** fails Gate 1: split it and hand back, or report Blocked with
-   the split you propose. Never truncate work to fit.
+   `assembleDebug` for `:app` and `:wear`, and `pnpm audit --audit-level high`. Gate 1 treats
+   **400 changed lines / 20 files** as advisory: over it, it warns and proceeds. Split only
+   when splitting is coherent; never truncate work to fit, and never hand size back as an
+   owner decision.
 7. **Commit; do not push.** Every write that leaves the runner belongs to the workflow's
    `deliver` job, which mints a fresh App token after you finish. An App token lives 60 minutes
    and this run may take 110; pushing here is how a finished, green change was lost (#937).

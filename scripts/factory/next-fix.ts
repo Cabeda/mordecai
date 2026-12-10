@@ -11,7 +11,7 @@
  * the Reviewer; a round that changes nothing leaves the marker in place, so the
  * Attempt budget — not this predicate — is what stops that loop.
  */
-import { activeAttempts } from "./decisions.ts";
+import { netAttempts } from "./decisions.ts";
 import { loadConfig } from "./config.mjs";
 import { currentFailures, loadCheckEvidence } from "./check-evidence.ts";
 import { appendFileSync, realpathSync } from "node:fs";
@@ -50,7 +50,7 @@ export function repairReason(pr: FixCandidate): string | null {
 
   if (pr.labels?.some((label) => ["needs-human", "factory:blocked"].includes(label))) return null;
   const entries = pr.entries ?? [];
-  const rounds = activeAttempts(entries.map((entry) => ({ ...entry, author: { login: entry.author } })), loadConfig().owner).filter((c) => (c.body ?? "").includes(ATTEMPT)).length;
+  const rounds = netAttempts(entries.map((entry) => ({ ...entry, author: { login: entry.author } })), loadConfig().owner, ATTEMPT);
   if (rounds >= ROUND_BUDGET) return null;
 
   if (pr.mergeable === "CONFLICTING" && loadConfig().autonomy.resolveConflicts) return `head ${pr.headRefOid} conflicts with the base`;

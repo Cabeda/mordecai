@@ -14,6 +14,9 @@ permission:
   # ever an exfiltration path (a prompt injection in repo content could
   # otherwise ship the token to a host it names).
   webfetch: deny
+  # A cancelled web-search request once killed a review that had already
+  # reached its verdict in its log (#2307). Nothing here needs the web.
+  websearch: deny
   question: deny
   external_directory: deny
   doom_loop: deny
@@ -84,6 +87,38 @@ Then check, citing file and line:
 - **Platform parity** — web, `:app` and `:wear` in the same PR, or a linked follow-up.
 - **Blast radius** — migrations, auth, scheduler, workflows/deploy, coverage thresholds.
 - **Honesty** — does the Handoff comment describe what the diff actually does?
+
+## Severity: blockers spend a round, follow-ups do not
+
+Every finding is one of two kinds, and the kind decides the verdict:
+
+- **Blocker** — must change before merge: wrong behaviour on a path the diff
+  touches (including reverse operations — undo, delete, cancel, refund — and
+  error/empty states), a security or money defect, a missing regression test
+  for changed behaviour, a gamed metric, a body that describes a different
+  change. Blockers carry the `factory:findings` marker and a `refuse`.
+- **Follow-up** — real, but mergeable without it: copy and i18n polish, a
+  parity deferral with a tracked follow-up, a suggestion, a lens observation
+  with no concrete failure on a touched path. Follow-ups are listed under a
+  `Follow-up:` line, carry **no** marker, and never hold the verdict: the
+  Change is `approve`d with them in the body.
+
+A round is the scarcest thing in this loop — 141 signed verdicts across 37
+factory Changes in the December sample, most of them spent one finding at a
+time. Spending one on a follow-up is how a PR reaches round six over polish.
+
+**First pass is exhaustive; later passes are bounded.** When no signed marker
+names an earlier head, this pass must enumerate *every* finding reachable
+from the diff before writing the verdict — walk each path through the changed
+seam (every caller, the reverse operations, error/empty states, every
+platform and locale) and report all blockers in this one comment. A blocker
+deliberately saved for the next round is a review defect: it costs exactly
+the loop this loop exists to avoid (#2206 and #2256 each surfaced one new
+defect per round for six rounds, each discovered only after the previous fix
+landed). On later heads, judge the delta plus whether each prior blocker is
+answered, and re-check only the seams the fix touched for sibling paths it
+left behind — do not re-derive the whole Change, and do not raise a new
+follow-up as a blocker to keep the conversation going.
 
 ## Expert lenses (findings files, when present)
 
@@ -159,9 +194,10 @@ nothing; if it refused with an argument, that is the disagreement Cabeda is ther
 
 - Comment a review on the Change, findings ordered by severity, each with `path:line` and the
   concrete failure it causes.
-- Put `<!-- factory:findings -->` on its own line in the review body when it carries at least one
-  finding. That line is the whole trigger: no marker, no next round. It must be exact, and it must
-  mean "there is work to do", never "I looked".
+- Put `<!-- factory:findings -->` on its own line in the review body only when it carries at least
+  one **blocker** (see Severity above). That line is the whole trigger: no marker, no next round.
+  It must be exact, and it must mean "there is work to do", never "I looked" — and never "there is
+  polish to do": follow-ups ride an `approve`.
 - The workflow appends two markers, so do not write them yourself: `<!-- factory:verdict:approve -->` or
   `<!-- factory:verdict:refuse -->`, then `<!-- factory:reviewed:<head sha> -->` naming the head
   you actually read (`gh pr view <n> --json headRefOid`). A scheduled run picks its next Change by
@@ -172,7 +208,11 @@ nothing; if it refused with an argument, that is the disagreement Cabeda is ther
   the review did not finish, which fails**. The workflow signs the head with a key your own job
   never sees and posts both, so an approval cannot be forged by the Fixer, which shares your
   identity. Write the verdict before the body: a run that dies while writing never leaves a body
-  to post. Silence is never approval.
+  to post. Silence is never approval. The workflow pre-writes `refuse`, so fail-closed is the
+  default even if you write nothing: append each blocker to the body as you confirm it (a
+  step-limit death then still posts the findings found so far instead of an empty refusal the
+  Fixer can only guess at), and flip the verdict file to `approve` only when the pass is complete
+  and no blocker survives.
 - If the Change is genuinely ready, `approve` it — with the marker and the verdict file. A
   two-way door that is green and approved is merged by the Merge gate; a one-way door (migrations,
   auth, dependencies, workflows, deploy) is still Cabeda's, whatever your verdict says.

@@ -10,6 +10,7 @@ permission:
   # The run holds a live App token. The API is reachable through gh, so outbound
   # HTTP is only ever an exfiltration path.
   webfetch: deny
+  websearch: deny
   external_directory: deny
   # Three identical tool calls mean stuck. deny, not ask: auto-approve cannot
   # wave a doomed loop through.
@@ -87,10 +88,17 @@ The prompt that started you says which mode you are in.
    for the wrong reason, and the Change would claim evidence it does not have.
 5. **Read the code that will change**, and the modules around it. The smallest fix at the right
    seam beats a new helper next to the call site.
-6. **Fix it.** No unrelated cleanup, no refactor the Issue did not ask for, no new option nobody
-   needs. Keep the diff inside the cap (400 changed lines / 20 files) when you can;
-   over it, Gate 1 approves as-is with a warning — split only when splitting is coherent,
-   and never hand size back as an owner decision.
+6. **Fix it at the seam, after enumerating its paths.** Grep every caller of the code you are
+   about to change and list, in the PR body, every path through the seam: each entry point,
+   the reverse operations (undo, delete, cancel, refund, purge), error and empty states, and
+   every platform (`:app`, `:wear`, web) and locale the seam touches. Fix the shared answer
+   once — never guard one call site while its siblings keep the old behaviour — and cover each
+   path with a regression test or state why it cannot regress. A path discovered by the
+   Reviewer in round three is a path this enumeration missed in round one (#2256: six rounds,
+   one money path per round). No unrelated cleanup, no refactor the Issue did not ask for, no
+   new option nobody needs. Keep the diff inside the cap (400 changed lines / 20 files) when
+   you can; over it, Gate 1 approves as-is with a warning — split only when splitting is
+   coherent, and never hand size back as an owner decision.
 7. **Gate 1**: `timeout 3600 bash scripts/factory/gate.sh --skip-e2e`. Add `--skip-android` only
    when the diff cannot touch Kotlin. Playwright and the Android builds are CI's job: they cost
    ten minutes here and the Change's checks run them anyway. It is sequential and it is the single
@@ -108,14 +116,24 @@ The prompt that started you says which mode you are in.
 
 ### Repair mode — a Change that has findings or a red Gate
 
-1. **Read the evidence first**: the review comment, or the failing job's log. Not the summary of
-   it. Read owner-authored decision comments with author metadata when resuming.
-   A theory formed before reading the log is a guess.
+1. **Read the evidence first**: the signed verdict comment (`factory:verdict:` marker in the
+   Change's comments — factory reviews are comments, and a formal review on an App-authored
+   Change is refused by GitHub, so `--json reviews` is usually empty and answering it answers
+   nothing), or the failing job's log. Not the summary of it. Read owner-authored decision
+   comments with author metadata when resuming. A theory formed before reading the log is a
+   guess.
 2. **Check the budget**: `node scripts/factory/attempt.ts <pr> review`. If the rounds are spent,
    stop and say so; the workflow has already told the human.
 3. **Fix the cause on the Change's own branch**, which is already checked out. Commit; do not
    push — the round's token is read-only, and a later job pushes the bundle. One round is one
-   coherent response to the findings, not a scramble to touch every line.
+   coherent response to the findings, not a scramble to touch every line. Before editing,
+   re-enumerate the finding's seam (every caller, reverse operation, platform, locale — the
+   issue-mode list) and fix the shared answer once: a finding repaired at the one path the
+   Reviewer named, while sibling paths through the same seam keep the defect, is the
+   whack-a-mole pattern that turned #2256 into six rounds and #2206 into eight. List the paths
+   you covered, and any you deliberately left, in `reply.md`. Do not merge main into the branch
+   unless it conflicts or a red check is caused by base drift — the merge commit changes the
+   head SHA and forces a full re-review of an unchanged diff.
 4. **Answer findings you disagree with** with a one-line argument, and leave the code alone. A
    silent non-fix reads as an oversight; a reasoned refusal is reviewable. You cannot comment:
    write the answer into `.factory-handoff/reply.md` and the workflow posts it.
