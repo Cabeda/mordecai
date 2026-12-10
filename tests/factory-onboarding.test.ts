@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { test } from "node:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
-  APP_PERMISSIONS, appJwt, buildManifest, installationProblems, installUrl, verifyRegistration,
+  APP_PERMISSIONS, appJwt, buildManifest, installationProblems, installUrl, verifyRegistration, verifySharedApp,
 } from "../scripts/factory/onboarding/github-app.mjs";
-import { branchRules, environmentIsMainOnly, providerSecret, rulesMatch } from "../scripts/factory/onboarding/enrollment.mjs";
+import { branchRules, environmentIsMainOnly, providerSecret, rulesMatch, safeDestination, setupIsFresh } from "../scripts/factory/onboarding/enrollment.mjs";
 
 test("the manifest uses a local callback and grants only factory permissions", () => {
   const manifest = buildManifest("Mordecai Fixture", "http://127.0.0.1:43100/callback");
@@ -55,4 +58,34 @@ test("readback detects extra bypass actors, missing checks, or non-main environm
   assert.equal(environmentIsMainOnly(env), true);
   assert.equal(environmentIsMainOnly({ ...env, policies: [...env.policies, { name: "main", type: "tag" }] }), false);
   assert.equal(providerSecret("opencode-go/muse-ember-1.1-free"), "OPENCODE_API_KEY");
+});
+
+
+test("shared App keys require explicit consent within one ownership boundary", () => {
+  assert.doesNotThrow(() => verifySharedApp(["cabeda/mordecai"], false));
+  assert.doesNotThrow(() => verifySharedApp(["cabeda/mordecai", "cabeda/second"], true));
+  assert.throws(() => verifySharedApp(["cabeda/mordecai", "cabeda/second"], false));
+  assert.throws(() => verifySharedApp(["cabeda/mordecai", "another/second"], true));
+});
+
+test("setup evidence must postdate the current credentials and runtime settings", () => {
+  const created = "2026-01-03T12:00:00Z";
+  assert.equal(setupIsFresh(created, [{ updatedAt: "2026-01-03T11:00:00Z" }]), true);
+  assert.equal(setupIsFresh(created, [{ updatedAt: "2026-01-03T13:00:00Z" }]), false);
+  assert.equal(setupIsFresh(created, [{ updatedAt: "" }]), false);
+});
+
+
+test("config PR staging refuses links and submodule paths in the target checkout", (context) => {
+  const root = mkdtempSync(join(tmpdir(), "mordecai-enrollment-"));
+  context.after(() => rmSync(root, { force: true, recursive: true }));
+  mkdirSync(join(root, "consumer"));
+  mkdirSync(join(root, "outside"));
+  const consumer = join(root, "consumer");
+  symlinkSync(join(root, "outside"), join(consumer, ".github"));
+  symlinkSync(join(root, "outside", "ignore"), join(consumer, ".gitignore"));
+  assert.throws(() => safeDestination(consumer, ".github/workflows/ci.yml"), /Unsafe enrollment path/);
+  assert.throws(() => safeDestination(consumer, ".gitignore"), /Unsafe enrollment path/);
+  assert.throws(() => safeDestination(consumer, "scripts/start.sh", new Set(["scripts"])), /Unsafe enrollment path/);
+  assert.equal(safeDestination(consumer, "factory.yaml"), join(consumer, "factory.yaml"));
 });

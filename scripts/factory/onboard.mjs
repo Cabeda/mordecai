@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { buildManifest, installUrl, registerApp } from "./onboarding/github-app.mjs";
+import { buildManifest, installUrl, registerApp, verifySharedApp } from "./onboarding/github-app.mjs";
 import { activate, doctor, enroll, enrollmentApp, enrollmentPlan, startSetupCheck } from "./onboarding/enrollment.mjs";
 
 const usage = `Mordecai GitHub App onboarding
@@ -24,7 +24,7 @@ const { values, positionals } = parseArgs({
     "app-slug": { type: "string" }, "app-id": { type: "string" },
     "key-file": { type: "string" }, "model-key-file": { type: "string" },
     model: { type: "string" }, "dry-run": { type: "boolean" },
-    apply: { type: "boolean" }, pilot: { type: "string" }, "setup-run": { type: "string" },
+    apply: { type: "boolean" }, "share-app-key": { type: "boolean" }, pilot: { type: "string" }, "setup-run": { type: "string" },
   },
 });
 
@@ -53,6 +53,7 @@ async function main() {
   if (command === "enroll") {
     const model = requireValue("model");
     if (!values.apply) { print(repos.map((repo) => enrollmentPlan(repo, model))); return; }
+    verifySharedApp(repos, values["share-app-key"]);
     const appId = requireValue("app-id");
     const appKey = readFileSync(requireValue("key-file"), "utf8");
     const modelKey = values["model-key-file"] ? readFileSync(values["model-key-file"], "utf8").trim() : undefined;
