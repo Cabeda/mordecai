@@ -11,10 +11,6 @@ permission:
     ".factory-review/*": allow
   bash:
     "*": deny
-    "gh pr view *": allow
-    "gh pr diff *": allow
-    "gh pr checks *": allow
-    "gh issue view *": allow
     "git show *": allow
 ---
 
