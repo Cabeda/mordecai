@@ -31,3 +31,15 @@ To roll back, pause, cancel any in-flight factory runs, then select the previous
 known-good trusted SHA. Run setup again before resuming. Changes to trusted
 workflow or pin management require an owner-reviewed PR. Restore a workflow
 with a reviewed revert when needed.
+
+## Deterministic validation
+
+Run `bash scripts/factory/gate.sh` with Node.js 24 and Git. The command runs
+tests with local repositories, a simulated GitHub endpoint, and synthetic
+handoffs. The suite exercises the same admission, budget, publication, repair
+generation, and merge decisions used by the workflows. It also reproduces a
+partial publication, then checks that a retry finishes the existing PR.
+
+Each admitted model attempt reserves a ledger entry before inference. A crashed
+attempt consumes its issue and UTC-day slots. An authenticated owner
+`/factory resume` resets the issue counter. The daily limit still applies.
