@@ -1,6 +1,8 @@
-# Convocados Factory (extracted runtime)
+# Mordecai — the Delivery Factory runtime
 
-The Delivery Factory orchestration, extracted from the Convocados repo so other
+Named for Dungeon Crawler Carl's guildmaster: the trainer who knows the
+System's rules and keeps the party pointed at the next floor. Mordecai is the
+Delivery Factory orchestration, extracted from the Convocados repo so other
 repositories can consume it instead of copying an embedded implementation.
 
 - `scripts/factory/` — orchestration (admission, attempt/repair, reviewer
