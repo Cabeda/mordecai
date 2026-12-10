@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
-import { decideAdmission, type AdmissionInput } from "../scripts/factory/admission.ts";
+import { decideAdmission, pickReadyIssues, type AdmissionInput } from "../scripts/factory/admission.ts";
 import {
   decideFactoryMerge, REQUIRED_CHECKS, signedMessage, signedVerifier, type FactoryFacts,
 } from "../scripts/factory/automerge-eligibility.ts";
@@ -26,6 +26,32 @@ test("admission selects FIFO and a published change consumes the only slot", () 
     ...admission, candidate: 22, openChanges: [{ ...change, labels: ["needs-human"] }],
   }).run, true);
   assert.equal(decideAdmission({ ...admission, candidate: 99, force: true }).run, false);
+});
+
+test("admission admits up to the cap by FIFO rank, and the picker matches", () => {
+  const third = { number: 23, createdAt: "2026-01-03T10:00:00Z", labels: ["ready-for-agent"] };
+  const fourth = { number: 24, createdAt: "2026-01-04T10:00:00Z", labels: ["ready-for-agent"] };
+  const issues = [fourth, second, third, first];
+  const base = { issues, openChanges: [], maxInFlight: 3, activeHours: 2, now };
+  assert.equal(decideAdmission({ ...base, candidate: 22 }).run, true);
+  assert.equal(decideAdmission({ ...base, candidate: 23 }).run, true);
+  assert.match(decideAdmission({ ...base, candidate: 24 }).reason, /older issue #21 goes first \(rank 4, 3 free slot\(s\)\)/);
+  assert.deepEqual(pickReadyIssues(base).map((i) => i.number), [21, 22, 23]);
+  // One actionable Change consumes a slot: ranks 0-1 of the remaining queue run.
+  assert.equal(decideAdmission({ ...base, candidate: 23, openChanges: [change] }).run, true);
+  assert.match(decideAdmission({ ...base, candidate: 24, openChanges: [change] }).reason, /rank 3, 2 free slot\(s\)/);
+  assert.deepEqual(pickReadyIssues({ ...base, openChanges: [change] }).map((i) => i.number), [22, 23]);
+  // A full cap admits nothing, and a held Change frees its slot again.
+  const full = { ...change, number: 34, headRefName: "factory/99-x" };
+  const fuller = { ...change, number: 35, headRefName: "factory/98-x" };
+  assert.deepEqual(pickReadyIssues({ ...base, openChanges: [change, full, fuller] }), []);
+  assert.equal(decideAdmission({ ...base, candidate: 22, openChanges: [change, full, fuller] }).run, false);
+  assert.equal(decideAdmission({
+    ...base, candidate: 22, openChanges: [{ ...change, labels: ["needs-human"] }, full, fuller],
+  }).run, true);
+  // Force still skips rank, never the cap.
+  assert.equal(decideAdmission({ ...base, candidate: 24, force: true }).run, true);
+  assert.equal(decideAdmission({ ...base, candidate: 24, force: true, openChanges: [change, full, fuller] }).run, false);
 });
 
 test("a missing or crashed handoff cannot open a pull request", () => {

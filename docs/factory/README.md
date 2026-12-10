@@ -400,7 +400,9 @@ legacy explored-Issue worker has no automatic trigger and its queue is disabled.
 The heartbeat dispatches implementation only through `factory-issue.yml`.
 
 **A full queue waits.** `admission.ts` enforces the configured concurrent-Change cap and
-reports why a ready Issue waits. Unpromoted findings never enter this queue.
+reports why a ready Issue waits. Up to the cap, the oldest ready Issues run at once
+(rank-within-slots); the heartbeat dispatches each picked Issue. Unpromoted findings
+never enter this queue.
 
 **A Blocked comment says how the agent step ended** (`failure`, `cancelled`, `skipped`, or "finished
 but left no handoff"), read from the step's own `outcome` because `continue-on-error` rewrites its

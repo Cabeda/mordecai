@@ -89,6 +89,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FACTORY_PAUSED: ${{ vars.FACTORY_PAUSED }}
           FACTORY_REF: ${{ github.event.repository.default_branch }}
+          # The picker must see the same cap the admit job enforces.
+          FACTORY_MAX_IN_FLIGHT: ${{ vars.FACTORY_MAX_IN_FLIGHT }}
         run: bash scripts/factory/wake.sh
 
   janitor:
