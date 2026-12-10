@@ -2,6 +2,7 @@
 # Dependency-free candidate validation. CI additionally lints workflow syntax.
 set -euo pipefail
 
+runtime="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
 
@@ -23,11 +24,14 @@ while IFS= read -r -d '' source; do
   bash -n "$source"
 done < <(git ls-files --cached --others --exclude-standard -z -- '*.sh')
 
-node scripts/smoke-config.mjs factory.yaml
+node "$runtime/scripts/smoke-config.mjs" factory.yaml
 for config in examples/*.factory.yaml; do
-  node scripts/smoke-config.mjs "$config"
+  node "$runtime/scripts/smoke-config.mjs" "$config"
 done
 
-node --test tests/factory-trust.test.ts
+(cd "$runtime" && node --test tests/factory-trust.test.ts)
+if [[ "$runtime" != "$root" ]]; then
+  node --test tests/factory-trust.test.ts
+fi
 
 echo "Gate 1 passed"

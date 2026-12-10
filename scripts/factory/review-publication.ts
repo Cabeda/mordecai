@@ -37,7 +37,8 @@ function main(): void {
   const body = read("review.md")
     .replace(/<!--\s*factory:(?:reviewed|verdict):[^>]*-->/g, "").trim();
   const verdict = existing?.verdict ?? completedVerdict(REVIEW_OUTCOME ?? "", read("verdict"), body);
-  if (!existing) {
+  const complete = REVIEW_OUTCOME === "success" && body !== "" && /^(approve|refuse)$/.test(read("verdict").trim());
+  if (!existing && complete) {
     const post = body || "The review did not produce findings. This head requires a completed review.";
     const signature = createHmac("sha256", FACTORY_REVIEW_KEY).update(signedMessage(EXPECTED_HEAD, verdict)).digest("hex");
     gh("pr", "comment", PR, "--repo", GITHUB_REPOSITORY, "--body",
@@ -48,7 +49,7 @@ function main(): void {
     "-f", "name=Factory Review", "-f", `head_sha=${EXPECTED_HEAD}`, "-f", "status=completed",
     "-f", `conclusion=${verdict === "approve" ? "success" : "failure"}`,
     "-f", `details_url=https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`,
-    "-f", `output[title]=${verdict}`, "-f", "output[summary]=See the signed review on the pull request.");
+    "-f", `output[title]=${existing || complete ? verdict : "Incomplete review"}`, "-f", "output[summary]=See the signed review on the pull request.");
   if (verdict === "refuse") process.exitCode = 1;
 }
 

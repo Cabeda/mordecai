@@ -56,13 +56,15 @@ function main(): number {
   const appId = Number(process.env.FACTORY_REVIEW_APP_ID ?? 0);
   const nextCandidate = (pr: ReviewCandidate): ReviewCandidate[] => {
     if (pilot && !pr.headRefName.startsWith(`factory/${pilot}-`)) return [];
-    if (!appId || pr.isDraft || pr.isCrossRepository !== false ||
-        !reviewedAt(pr.entries, pr.headRefOid, verify)) return [pr];
-    const checks = gh<{ check_runs: Array<{ app: { id: number }; status: string }> }>([
-      "api", `repos/${repo}/commits/${pr.headRefOid}/check-runs?check_name=Factory%20Review`,
+    if (!appId || pr.isDraft || pr.isCrossRepository !== false) return [pr];
+    const checks = gh<{ check_runs: Array<{ app: { id: number }; status: string; output?: { title?: string } }> }>([
+      "api", `repos/${repo}/commits/${pr.headRefOid}/check-runs?check_name=Factory%20Review&filter=all`,
     ]).check_runs;
-    return [{ ...pr, hasPublishedCheck: checks.some((check) =>
-      check.app?.id === appId && check.status === "completed") }];
+    const completed = checks.filter((check) => check.app?.id === appId && check.status === "completed");
+    if (!process.argv.includes("--only") && completed.filter((check) => check.output?.title === "Incomplete review").length >= 2) {
+      return [];
+    }
+    return [{ ...pr, hasPublishedCheck: completed.some((check) => check.output?.title !== "Incomplete review") }];
   };
   // `--only <n>`: the dispatch/event pickers used to take their number on
   // faith, so a push, its relay dispatch, and the schedule could each review
