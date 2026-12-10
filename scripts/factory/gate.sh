@@ -6,6 +6,7 @@ root="$(git rev-parse --show-toplevel)"
 cd "$root"
 
 while IFS= read -r -d '' source; do
+  [[ -f "$source" ]] || continue
   if [[ "$source" == *.ts ]]; then
     node --disable-warning=ExperimentalWarning --input-type=module -e '
       import { readFileSync } from "node:fs";
@@ -15,15 +16,18 @@ while IFS= read -r -d '' source; do
   else
     node --check -- "$source"
   fi
-done < <(git ls-files -z -- '*.ts' '*.mjs' '*.js')
+done < <(git ls-files --cached --others --exclude-standard -z -- '*.ts' '*.mjs' '*.js')
 
 while IFS= read -r -d '' source; do
+  [[ -f "$source" ]] || continue
   bash -n "$source"
-done < <(git ls-files -z -- '*.sh')
+done < <(git ls-files --cached --others --exclude-standard -z -- '*.sh')
 
 node scripts/smoke-config.mjs factory.yaml
 for config in examples/*.factory.yaml; do
   node scripts/smoke-config.mjs "$config"
 done
+
+node --test tests/factory-trust.test.ts
 
 echo "Gate 1 passed"

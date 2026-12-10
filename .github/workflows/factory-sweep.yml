@@ -21,7 +21,8 @@ concurrency:
 
 jobs:
   sweeper:
-    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_APP_ID != '' && vars.FACTORY_MODEL != ''
+    environment: factory-publish
+    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' && vars.FACTORY_APP_ID != '' && vars.FACTORY_MODEL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

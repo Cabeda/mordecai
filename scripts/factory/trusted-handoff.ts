@@ -1,0 +1,84 @@
+import { execFileSync } from "node:child_process";
+import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const SHA = /^[a-f0-9]{40}$/;
+const limits = new Map([
+  ["status", 16], ["branch", 120], ["title", 300], ["agent-outcome", 32],
+  ["pr-body.md", 24_000], ["comment.md", 12_000], ["owner-question.json", 8_000],
+  ["change.bundle", 20 * 1024 * 1024], ["review.md", 24_000], ["verdict", 16],
+]);
+
+/** Copy the protocol's regular files only. Candidate paths never reach the artifact uploader. */
+export function stageHandoff(source: string, destination: string): void {
+  mkdirSync(destination);
+  const directory = lstatSync(source, { throwIfNoEntry: false });
+  if (!directory) return;
+  if (!directory.isDirectory()) throw new Error("Handoff must be a real directory");
+  for (const [name, maximum] of limits) {
+    const file = join(source, name);
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) continue;
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > maximum) {
+      throw new Error(`Invalid handoff file: ${name}`);
+    }
+    copyFileSync(file, join(destination, name));
+  }
+}
+
+export function issueBranch(issue: string): string {
+  if (!/^[1-9]\d{0,14}$/.test(issue)) throw new Error("Expected a positive issue number");
+  return `factory/${issue}-mordecai`;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+    cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"],
+  }).trimEnd();
+}
+
+const ref = "refs/factory/candidate";
+
+export function inspectHandoff(dir: string, repo: string, issue: string, base: string): string {
+  const branch = issueBranch(issue);
+  if (!SHA.test(base)) throw new Error("Expected an immutable base commit");
+  if (readFileSync(join(dir, "status"), "utf8").trim() !== "review" ||
+      readFileSync(join(dir, "branch"), "utf8").trim() !== branch ||
+      !readFileSync(join(dir, "pr-body.md"), "utf8").trim()) {
+    throw new Error("Handoff failed the delivery contract");
+  }
+  const bundle = join(dir, "change.bundle");
+  const heads = git(repo, "bundle", "list-heads", bundle);
+  if (!new RegExp(`^[a-f0-9]{40} refs/heads/${branch}$`).test(heads)) {
+    throw new Error("Bundle must contain exactly the admitted branch");
+  }
+  git(repo, "fetch", "--no-tags", "--no-recurse-submodules", bundle, `+refs/heads/${branch}:${ref}`);
+  const head = git(repo, "rev-parse", "--verify", `${ref}^{commit}`);
+  git(repo, "merge-base", "--is-ancestor", base, head);
+  const commits = git(repo, "rev-list", `${base}..${head}`).split("\n");
+  if (head === base || commits.length > 50) throw new Error("Expected 1–50 candidate commits");
+
+  // Check all new commits, including paths removed again before the final head.
+  // GitHub Apps without Workflows scope cannot publish workflows. Keep those
+  // proposals in the retained artifact for the owner.
+  for (const commit of commits) {
+    const paths = git(repo, "diff-tree", "--root", "-m", "-r", "--raw", "--no-commit-id", "--no-renames", "-z", commit).split("\0");
+    for (let index = 0; index + 1 < paths.length; index += 2) {
+      const mode = paths[index].split(" ")[1];
+      const file = paths[index + 1];
+      if (/^(\.github\/|\.gitmodules$|\.factory-runtime(?:\/|$))/.test(file) ||
+          mode === "120000" || mode === "160000") {
+        throw new Error(`Owner publication required for ${JSON.stringify(file)}`);
+      }
+    }
+  }
+  return head;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const [command, ...args] = process.argv.slice(2);
+  if (command === "stage" && args.length === 2) stageHandoff(args[0], args[1]);
+  else if (command === "inspect" && args.length === 4) console.log(inspectHandoff(args[0], args[1], args[2], args[3]));
+  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | inspect HANDOFF REPO ISSUE BASE");
+}

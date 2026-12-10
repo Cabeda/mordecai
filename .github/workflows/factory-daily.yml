@@ -9,7 +9,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   discover:
-    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_MODEL != ''
+    environment: factory-publish
+    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' && vars.FACTORY_MODEL != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -57,7 +58,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
   publish:
-    if: vars.FACTORY_PAUSED == 'false'
+    environment: factory-publish
+    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true'
     needs: discover
     runs-on: ubuntu-latest
     permissions:

@@ -89,8 +89,9 @@ jobs:
   # Selection never spends an Attempt. Redispatch with an explicit PR so both
   # picker and owner/event paths hold the same workflow lock through publication.
   pick:
+    environment: factory-publish
     if: >-
-      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_APP_ID != '' &&
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' && vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != '' && inputs.pr == '' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
@@ -112,7 +113,7 @@ jobs:
       - id: pick
         env:
           GH_TOKEN: ${{ github.token }}
-          FACTORY_APP_KEY: ${{ secrets.FACTORY_REVIEW_KEY || secrets.FACTORY_APP_KEY }}
+          FACTORY_APP_KEY: ${{ secrets.FACTORY_REVIEW_KEY }}
         run: node scripts/factory/next-fix.ts
 
   # Event -> round. Turns the three events that carry a reason for a round into a
@@ -133,7 +134,7 @@ jobs:
     runs-on: ubuntu-latest
     if: >-
       always() && !cancelled() &&
-      vars.FACTORY_PAUSED == 'false' &&
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' &&
       vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != '' &&
       (needs.pick.outputs.pr != '' ||
@@ -172,9 +173,10 @@ jobs:
   # that is not a Fixer branch. The event's `if:` cannot make an API call, and
   # `issue_comment` has no branch in its payload.
   ledger:
+    environment: factory-publish
     runs-on: ubuntu-latest
     if: >-
-      vars.FACTORY_PAUSED == 'false' &&
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' &&
       vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != '' &&
       inputs.pr != '' &&
@@ -208,7 +210,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # The picker verifies the Reviewer's signature.
-          FACTORY_APP_KEY: ${{ secrets.FACTORY_REVIEW_KEY || secrets.FACTORY_APP_KEY }}
+          FACTORY_APP_KEY: ${{ secrets.FACTORY_REVIEW_KEY }}
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_PR: ${{ inputs.pr }}
           KICKED: ${{ inputs.kick }}
@@ -281,6 +283,7 @@ jobs:
   # The round itself. Read-only on purpose: this is the only job that runs code
   # shaped by the Change, so it holds no scope to write anything anywhere.
   round:
+    environment: factory-publish
     needs: ledger
     if: needs.ledger.outputs.run == 'true'
     runs-on: ubuntu-latest
@@ -468,6 +471,7 @@ jobs:
   # fetches the bundle as a ref and pushes that ref, so no hook written in the
   # round's workspace is in the path of the token.
   push:
+    environment: factory-publish
     needs: [ledger, round]
     if: >-
       always() &&

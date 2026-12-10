@@ -52,7 +52,7 @@ jobs:
     #  * only the label that queues work wakes the Fixer; every other label is
     #    noise and each would have started a run.
     if: >-
-      vars.FACTORY_PAUSED == 'false' &&
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' &&
       vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != '' &&
       (github.event_name != 'issues' || github.event.label.name == 'factory:explored') &&
@@ -89,6 +89,7 @@ jobs:
         run: bash scripts/factory/wake.sh
 
   janitor:
+    environment: factory-publish
     # The factory is inert until its identity exists: no App id and no model
     # means step 2 is not finished, and an unconfigured run is a red run that
     # teaches nobody anything. The wizard sets both, and that is the activation.
@@ -96,7 +97,7 @@ jobs:
     # Housekeeping inference keeps to the clock and hand dispatch; heartbeat
     # events run only the deterministic wake job.
     if: >-
-      vars.FACTORY_PAUSED == 'false' &&
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' &&
       vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != '' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -153,7 +154,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          FACTORY_APP_KEY: ${{ secrets.FACTORY_REVIEW_KEY || secrets.FACTORY_APP_KEY }}
+          FACTORY_APP_KEY: ${{ secrets.FACTORY_REVIEW_KEY }}
         run: node scripts/factory/housekeep.ts
 
       - name: Verify native V2 permissions

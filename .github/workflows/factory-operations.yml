@@ -13,7 +13,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   monitor:
-    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_OPERATIONS == 'true'
+    environment: factory-publish
+    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' && vars.FACTORY_OPERATIONS == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -47,6 +47,7 @@ concurrency:
 
 jobs:
   automerge:
+    environment: factory-publish
     runs-on: ubuntu-latest
     # Both switches, in the same order every other factory workflow uses:
     # FACTORY_PAUSED stops everything at every entry point, and
