@@ -1,0 +1,56 @@
+# Mordecai releases, setup-node shaped: push a semver tag (vX.Y.Z) and this
+# creates the GitHub Release and floats the major tag (vX) onto the same
+# commit, so consumers can pin `@v1` and receive v1.x updates by changing
+# nothing, or pin `@v1.2.0` for an exact release.
+name: "release"
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mordecai-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice title=Release::$TAG already has a release; leaving it alone"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" --generate-notes
+          fi
+
+      - name: Float the major tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          major="${TAG#v}"
+          major="v${major%%.*}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Force-move v<major> (v1, v2, …) to this release's commit. Pushed
+          # with the workflow token: no workflows retrigger on a tag push, and
+          # none need to — consumers pull the ref at job time.
+          git tag -f "$major" "$TAG"
+          git push origin "$major" --force
+          echo "Floated $major -> $TAG ($GITHUB_SHA)"

@@ -33,36 +33,58 @@ Highest first (see `scripts/factory/config.mjs`):
 
 ## Consuming from another repo
 
-Current tested consumption pattern: **vendor at a pinned ref** — copy
-`scripts/factory/`, `.opencode/`, and the `factory-*.yml` workflows into the
-consumer repo, replace `factory.yaml` with the consumer's policy, and adapt
-GATE 1 in `scripts/factory/gate.sh` to that repo's validation commands
-(Convocados' pnpm/Prisma/Android gate does not transfer as-is). Then:
+Mordecai is versioned like `actions/setup-node`: consumers pin a ref —
+`@v1` (floating major, recommended), `@v1.2.0` (exact release), or a full
+SHA — and the runtime is materialized at job time. No submodule, nothing
+vendored into the consumer tree beyond policy and workflow files:
 
-1. Extend the GitHub App installation to the consumer repo (or register a new
+1. Copy `.github/workflows/factory-*.yml` from this repo into the consumer.
+   The templates reference `Cabeda/mordecai/.github/actions/factory-token@v1`
+   and, after each checkout, `Cabeda/mordecai/.github/actions/factory-runtime@v1`,
+   which checks this repo out at the pinned ref into `.factory-runtime/` and
+   symlinks `scripts/factory`, `factory-kit`, and `.opencode` (missing entry
+   points only — a consumer's real directory always wins). The consumer
+   carries exactly two Mordecai-owned things: `factory.yaml` at its root
+   (its policy) and the workflow files (their triggers). GATE 1 stays
+   consumer-owned: `scripts/factory/gate.sh` runs the consumer's validation
+   commands, adapted per repo (Convocados' pnpm/Prisma/Android gate does
+   not transfer as-is) — the runtime seam is everything around it.
+2. Extend the GitHub App installation to the consumer repo (or register a new
    App); set that repo's `FACTORY_APP_ID` variable and `FACTORY_APP_KEY`
    secret, a fresh `FACTORY_REVIEW_KEY`, and `FACTORY_MODEL` = chain head.
-2. Start paused (`FACTORY_PAUSED=true`), apply
+3. Start paused (`FACTORY_PAUSED=true`), apply
    `node scripts/factory/actions-policy.mjs --apply` from a reviewed `main`
    checkout, add branch rulesets requiring `CI` + `Factory Review`, and run
    the `factory: setup check` workflow.
-3. Smoke-test the configuration seam without any credentials:
+4. Smoke-test the configuration seam without any credentials (locally,
+   materialize the runtime the same way the action does — checkout at the
+   pinned ref into `.factory-runtime/` and link the three entry points):
 
    ```sh
    FACTORY_CONFIG=./factory.yaml node scripts/smoke-config.mjs
    ```
 
-   A checkout-pattern variant (checking this repo out at a pinned ref inside
-   a workflow and invoking `scripts/factory/*` by path) works for script
-   invocation — the dotfiles smoke workflow is the reference — but the
-   OpenCode plugin only auto-loads when `.opencode/plugins/` is vendored
-   into the consumer checkout, so vendoring remains the supported path until
-   the workflows are converted to reusable workflows (follow-up).
+## Versions and releases
+
+Releases are semver tags on `main`, setup-node shaped:
+
+- Push `vX.Y.Z` → `.github/workflows/release.yml` creates the GitHub Release
+  (generated notes) and floats the major tag `vX` onto the same commit.
+- Consumers pin `@v1` to receive compatible v1.x updates by changing
+  nothing, `@v1.2.0` for an exact release, or a full SHA for maximum
+  reproducibility. A major bump is deliberate: update the `@v1` refs in the
+  consumer's workflow files (and the `ref: v1` inputs) after reading the
+  release notes. Workflow *bodies* live in the consumer, so a release whose
+  workflows change must be picked up by copying the new templates too —
+  the runtime (scripts, agents, prompts) always flows with the ref.
+
+Current release: **v1.0.0** (`@v1` floats to it).
 
 ## Status
 
-Convocados is migrating to consume this repo as a pinned submodule at
-`.factory-runtime/` (symlinks for `scripts/factory`, `.opencode`, and
-`factory-kit`; workflows check out submodules). This repo is proven against
+Convocados lands submodule consumption first (migration PR #2307: pinned
+submodule at `.factory-runtime/`, symlinked entry points); the follow-up
+replaces the submodule checkouts with the `factory-runtime@v1` action the
+templates now carry, and drops `.gitmodules`. This repo is proven against
 both the Convocados policy and the dotfiles example via the smoke script
-above. Converting the workflows to reusable workflows is a follow-up.
+above.
