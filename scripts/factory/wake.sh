@@ -56,19 +56,26 @@ echo "### Heartbeat" >> "$summary"
 
 # Ready Issues: the label is the offer, but a queue must keep moving after a
 # Change closes and the runners are free. The picker is admission.ts (--pick),
-# the same predicate the admission check uses: oldest Issue, not waiting on a
-# human, no Change yet. Two implementations here would drift and the heartbeat
-# would offer an Issue admission then refuses.
+# the same predicate the admission check uses: the oldest ready Issues within
+# the free slots, not waiting on a human, no Change yet — one Issue per line,
+# up to the concurrent cap. Two implementations here would drift and the
+# heartbeat would offer an Issue admission then refuses.
 picker_failed=0
-if ! ready_issue="$(node scripts/factory/admission.ts --pick)"; then
+if ! ready_issues="$(node scripts/factory/admission.ts --pick)"; then
   # A failed picker is not an empty queue: say so, keep the other roles
   # dispatching, and leave the heartbeat red so the dead retry path is visible.
-  ready_issue=""
+  ready_issues=""
   picker_failed=1
   echo "- \`factory-issue.yml\`: the picker failed — the ready queue was not advanced" | tee -a "$summary"
 fi
-if [ -n "$ready_issue" ]; then
-  dispatch factory-issue.yml 1 -f issue="$ready_issue"
+if [ -n "$ready_issues" ]; then
+  # The waiting cap is the pick count: each dispatch queues visibly before
+  # the next check, so a cap of 1 would refuse issues 2..N of the same pick.
+  picked_count="$(printf '%s\n' "$ready_issues" | grep -c .)"
+  while IFS= read -r ready_issue; do
+    [ -n "$ready_issue" ] || continue
+    dispatch factory-issue.yml "$picked_count" -f issue="$ready_issue"
+  done <<< "$ready_issues"
 else
   echo "- \`factory-issue.yml\`: no ready Issue — skipped" | tee -a "$summary"
 fi

@@ -5,9 +5,10 @@
  * at once and starve the runners. This decides, from what a restarted process
  * can read, whether *this* issue is the one that should run now:
  *
- *   - it is the oldest ready issue (FIFO, so no issue starves), and
- *   - it does not already have an open Change, and
- *   - the number of actionable Changes is under the cap.
+ *   - its FIFO rank among ready issues is below the free slots
+ *     (cap minus actionable Changes), so the oldest go first with no starvation
+ *     and up to the cap may run at once, and
+ *   - it does not already have an open Change.
  *
  * "Actionable" excludes drafts and Changes waiting on a human, so a queue of
  * things the human has not looked at cannot stop the factory from working.
@@ -86,20 +87,55 @@ export function changeForIssue(issue: number, changes: OpenChange[]): OpenChange
  * this predicate, or the heartbeat offers an Issue admission then refuses and
  * the one admission calls "next" is never dispatched.
  */
+/** Ready issues oldest-first: not waiting on a human, no open Change yet. */
+export function readyIssues(
+  issues: IssueRef[],
+  openChanges: OpenChange[],
+  waitingOnHuman: readonly string[] = DEFAULT_WAITING_ON_HUMAN,
+): IssueRef[] {
+  const waiting = new Set(waitingOnHuman);
+  return issues
+    .filter((i) => !i.labels.some((l) => waiting.has(l)))
+    .filter((i) => !changeForIssue(i.number, openChanges))
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.number - b.number);
+}
+
 export function nextReadyIssue(
   issues: IssueRef[],
   openChanges: OpenChange[],
   waitingOnHuman: readonly string[] = DEFAULT_WAITING_ON_HUMAN,
 ): IssueRef | null {
-  const waiting = new Set(waitingOnHuman);
-  const ready = issues
-    .filter((i) => !i.labels.some((l) => waiting.has(l)))
-    .filter((i) => !changeForIssue(i.number, openChanges));
-  return (
-    [...ready].sort(
-      (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.number - b.number,
-    )[0] ?? null
-  );
+  return readyIssues(issues, openChanges, waitingOnHuman)[0] ?? null;
+}
+
+export function actionableCount(
+  openChanges: OpenChange[],
+  now: string,
+  activeHours: number,
+  waitingOnHuman: readonly string[] = DEFAULT_WAITING_ON_HUMAN,
+): number {
+  return openChanges.filter((c) => isActionable(c, now, activeHours, waitingOnHuman)).length;
+}
+
+/**
+ * The issues admissible right now: the oldest `slots` ready issues, where a
+ * slot is cap minus actionable Changes. Rank is the reservation: issues still
+ * implementing (no Change yet) hold their rank, so a simultaneous batch
+ * admits exactly the first `slots` of them and refuses the rest.
+ * shortcut: in-progress runs without a Change are not counted beyond rank;
+ * a heartbeat re-offer queues behind the per-Issue lock and then skips at
+ * admission ("already has Change"). Upgrade when runs carry a durable lease.
+ */
+export function pickReadyIssues(input: {
+  issues: IssueRef[];
+  openChanges: OpenChange[];
+  maxInFlight: number;
+  activeHours: number;
+  now: string;
+  waitingOnHuman?: string[];
+}): IssueRef[] {
+  const slots = input.maxInFlight - actionableCount(input.openChanges, input.now, input.activeHours, input.waitingOnHuman);
+  return slots <= 0 ? [] : readyIssues(input.issues, input.openChanges, input.waitingOnHuman).slice(0, slots);
 }
 
 export function decideAdmission(input: AdmissionInput): Admission {
@@ -117,21 +153,21 @@ export function decideAdmission(input: AdmissionInput): Admission {
     return { run: false, reason: "issue is waiting on a human" };
   }
 
+  const inFlight = actionableCount(input.openChanges, input.now, input.activeHours, input.waitingOnHuman);
+  const capReason = `${inFlight} actionable Change(s) open (cap ${input.maxInFlight})`;
   if (!input.force) {
-    const oldest = nextReadyIssue(input.issues, input.openChanges, input.waitingOnHuman);
-    if (!oldest) return { run: false, reason: "no ready issue" };
-    if (oldest.number !== input.candidate) {
-      return { run: false, reason: `older issue #${oldest.number} goes first` };
+    if (inFlight >= input.maxInFlight) return { run: false, reason: capReason };
+    const ready = readyIssues(input.issues, input.openChanges, input.waitingOnHuman);
+    const rank = ready.findIndex((issue) => issue.number === input.candidate);
+    if (rank < 0) return { run: false, reason: "no ready issue" };
+    const slots = input.maxInFlight - inFlight;
+    if (rank >= slots) {
+      return { run: false, reason: `older issue #${ready[0].number} goes first (rank ${rank + 1}, ${slots} free slot(s))` };
     }
+  } else if (inFlight >= input.maxInFlight) {
+    return { run: false, reason: capReason };
   }
-
-  const inFlight = input.openChanges.filter((c) =>
-    isActionable(c, input.now, input.activeHours, input.waitingOnHuman),
-  ).length;
-  if (inFlight >= input.maxInFlight) {
-    return { run: false, reason: `${inFlight} actionable Change(s) open (cap ${input.maxInFlight})` };
-  }
-  return { run: true, reason: input.force ? "ready issue, under the cap" : "oldest ready issue, under the cap" };
+  return { run: true, reason: input.force ? "ready issue, under the cap" : "ready issue within the free slots, under the cap" };
 }
 
 function gh<T>(args: string[]): T {
@@ -176,8 +212,11 @@ function main(args: string[]): number {
   // The dispatcher asks "which Issue next?"; it must get the same answer the
   // admission check will accept, or the heartbeat offers one it then refuses.
   if (args.includes("--pick")) {
-    const next = nextReadyIssue(issues, openChanges, waitingOnHuman);
-    console.log(next ? String(next.number) : "");
+    const picked = pickReadyIssues({
+      issues, openChanges, maxInFlight, activeHours, waitingOnHuman,
+      now: new Date().toISOString(),
+    });
+    console.log(picked.map((issue) => String(issue.number)).join("\n"));
     return 0;
   }
 
