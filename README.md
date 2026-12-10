@@ -1,90 +1,127 @@
-# Mordecai — the Delivery Factory runtime
+<p align="center">
+  <img src="assets/mordecai.svg" width="180" alt="Mordecai logo">
+</p>
 
-Named for Dungeon Crawler Carl's guildmaster: the trainer who knows the
-System's rules and keeps the party pointed at the next floor. Mordecai is the
-Delivery Factory orchestration, extracted from the Convocados repo so other
-repositories can consume it instead of copying an embedded implementation.
+# Mordecai
 
-- `scripts/factory/` — orchestration (admission, attempt/repair, reviewer
-  signing and trusted publish, merge gate, operations), including the
-  provider-agnostic model chain (`model-chain.mjs`) and the declarative
-  config loader (`config.mjs`, `factory-yaml.mjs`).
-- `.github/workflows/factory-*.yml` + `.github/actions/factory-token/` — the
-  GitHub Actions entry points and token minting. These live here as the
-  reference templates a consumer adopts.
-- `.opencode/` — role agents, prompts, skills, and the model-fallback plugin.
-- `docs/factory/` — the operating manual (Start with `README.md`, then
-  `master-bot.md` for credential setup, `portability.md` for the extraction
-  contract).
-- `examples/` — ready consumer policies: `convocados.factory.yaml` (the live
-  Convocados policy) and `dotfiles.factory.yaml` (a no-deploy, manual-merge
-  starting point).
+**Mordecai is an autonomous Delivery Factory runtime that turns a labelled GitHub Issue into a reviewed, gated pull request — and merges the reversible ones itself.**
 
-## Configuration precedence
+Named for Dungeon Crawler Carl's guildmaster: the trainer who knows the System's
+rules and keeps the party pointed at the next floor.
 
-Highest first (see `scripts/factory/config.mjs`):
+## Quick start — autonomous in under 5 minutes
 
-1. `FACTORY_*` env vars — includes GitHub repository variables bound into the
-   job env by workflows. Mapped: `FACTORY_MODEL_CHAIN`,
-   `FACTORY_MODEL` (chain head only), `FACTORY_CONCURRENT_CHANGES`,
-   `FACTORY_ATTEMPTS_PER_TASK`, `FACTORY_ISSUES_PER_DAY`, `FACTORY_OWNER`.
-2. `factory.yaml` at the consumer repo root (canonical committed policy).
-3. `factory.json` — legacy fallback when no yaml exists.
+You need: a GitHub repo you administer, [`gh`](https://cli.github.com/) signed
+in (`gh auth login`), Node ≥ 18, and an OpenCode (Go/Zen) API key.
 
-## Consuming from another repo
+### 1. Run the one-command setup
 
-Mordecai is versioned like `actions/setup-node`: consumers pin a ref —
-`@v1` (floating major, recommended), `@v1.2.0` (exact release), or a full
-SHA — and the runtime is materialized at job time. No submodule, nothing
-vendored into the consumer tree beyond policy and workflow files:
+From your consumer repo's checkout:
 
-1. Copy `.github/workflows/factory-*.yml` from this repo into the consumer.
-   The templates reference `Cabeda/mordecai/.github/actions/factory-token@v1`
-   and, after each checkout, `Cabeda/mordecai/.github/actions/factory-runtime@v1`,
-   which checks this repo out at the pinned ref into `.factory-runtime/` and
-   symlinks `scripts/factory`, `factory-kit`, and `.opencode` (missing entry
-   points only — a consumer's real directory always wins). The consumer
-   carries exactly two Mordecai-owned things: `factory.yaml` at its root
-   (its policy) and the workflow files (their triggers). GATE 1 stays
-   consumer-owned: `scripts/factory/gate.sh` runs the consumer's validation
-   commands, adapted per repo (Convocados' pnpm/Prisma/Android gate does
-   not transfer as-is) — the runtime seam is everything around it.
-2. Extend the GitHub App installation to the consumer repo (or register a new
-   App); set that repo's `FACTORY_APP_ID` variable and `FACTORY_APP_KEY`
-   secret, a fresh `FACTORY_REVIEW_KEY`, and `FACTORY_MODEL` = chain head.
-3. Start paused (`FACTORY_PAUSED=true`), apply
-   `node scripts/factory/actions-policy.mjs --apply` from a reviewed `main`
-   checkout, add branch rulesets requiring `CI` + `Factory Review`, and run
-   the `factory: setup check` workflow.
-4. Smoke-test the configuration seam without any credentials (locally,
-   materialize the runtime the same way the action does — checkout at the
-   pinned ref into `.factory-runtime/` and link the three entry points):
+```sh
+bash <(curl -fsSL https://raw.githubusercontent.com/Cabeda/mordecai/v1/scripts/bootstrap.sh)
+```
 
-   ```sh
-   FACTORY_CONFIG=./factory.yaml node scripts/smoke-config.mjs
-   ```
+This does everything scriptable for the **minimum master bot** (one GitHub App
+shared by all roles):
 
-## Versions and releases
+- copies the `factory: *` workflow templates + trusted-events policy (existing
+  files are never overwritten),
+- opens GitHub's App-registration page and prints the exact values to paste —
+  **this is the only step only you can do**, because GitHub requires your
+  browser session: name it `<repo>-factory`, disable the webhook, install it
+  on this repo only, and grant Contents / Pull requests / Issues / Checks /
+  Discussions `read+write` and Actions `read` (nothing else),
+- captures the App ID + downloaded `.pem`, verifies the ID/key pair against
+  GitHub, and sets `FACTORY_APP_ID`, `FACTORY_APP_KEY`, `FACTORY_REVIEW_KEY`,
+  `FACTORY_MODEL` and `FACTORY_OWNER` (via `gh`),
+- writes `factory.yaml` from [`examples/dotfiles.factory.yaml`](examples/dotfiles.factory.yaml)
+  with your bot's login and your owner filled in,
+- generates a minimal consumer `scripts/factory/gate.sh` (Gate 1) from your
+  detected test command (`npm test` / `pytest` / `go test` / …) and links the
+  remaining runtime scripts beside it,
+- creates the labels (`ready-for-agent`, `factory:review`, `factory:blocked`,
+  `factory:explored`, `needs-human`), smoke-tests the config, commits and
+  pushes the adoption files to the default branch, applies the
+  trusted-events policy, creates the `Factory` branch ruleset (PR required,
+  `Factory Review` check bound to your App, zero native approvals), and
+  dispatches the `factory: setup check` workflow.
 
-Releases are semver tags on `main`, setup-node shaped:
+It is idempotent — re-running it resumes wherever a previous run stopped, and
+`MORDECAI_NO_PUSH=1` skips the commit/push/activation half if you want to
+review the files first.
 
-- Push `vX.Y.Z` → `.github/workflows/release.yml` creates the GitHub Release
-  (generated notes) and floats the major tag `vX` onto the same commit.
-- Consumers pin `@v1` to receive compatible v1.x updates by changing
-  nothing, `@v1.2.0` for an exact release, or a full SHA for maximum
-  reproducibility. A major bump is deliberate: update the `@v1` refs in the
-  consumer's workflow files (and the `ref: v1` inputs) after reading the
-  release notes. Workflow *bodies* live in the consumer, so a release whose
-  workflows change must be picked up by copying the new templates too —
-  the runtime (scripts, agents, prompts) always flows with the ref.
+### 2. Flip the pause switch (after the check is green)
 
-Current release: **v1.0.0** (`@v1` floats to it).
+Setup runs paused on purpose (`FACTORY_PAUSED=true`). Once the
+`factory: setup check` run is green:
 
-## Status
+```sh
+gh variable set FACTORY_PAUSED --body false
+```
 
-Convocados lands submodule consumption first (migration PR #2307: pinned
-submodule at `.factory-runtime/`, symlinked entry points); the follow-up
-replaces the submodule checkouts with the `factory-runtime@v1` action the
-templates now carry, and drops `.gitmodules`. This repo is proven against
-both the Convocados policy and the dotfiles example via the smoke script
-above.
+### 3. Watch it work
+
+Open an Issue, label it `ready-for-agent`. Mordecai implements it on a
+`factory/*` branch, Gate 1 + CI run, the Reviewer publishes a signed
+verdict, and the merge gate merges **two-way-door** changes (undo = one
+revert) itself. One-way doors — migrations, auth, workflows, dependencies,
+deploy config — stop at `needs-human` for you; exhausted budgets stop at
+`factory:blocked` with the evidence attached. Pause everything any time with
+`gh variable set FACTORY_PAUSED --body true`.
+
+Full operating manual: [`docs/factory/master-bot.md`](docs/factory/master-bot.md)
+(split roles into separate bots, operations/recovery, owner decisions) and
+[`docs/factory/portability.md`](docs/factory/portability.md) (the extraction
+contract).
+
+## How it works
+
+```
+ready-for-agent Issue
+  → Factory: reproduce, implement, Gate 1, open PR
+  → CI (Gate 2) + independent Reviewer (signed verdict on the exact head)
+  → findings or red CI: Fixer repairs on the same branch (bounded rounds)
+  → Merge gate: green + approved + two-way door → merged by Mordecai
+  → anything else → needs-human / factory:blocked, with evidence
+```
+
+Every role is an event or a cron; GitHub holds all the state (labels and
+comments), so a run can die mid-flight and the next one reads the truth from
+the repo. Roles (orchestrator, implementer, repairer, integrator, reviewer,
+merger, janitor, operator, sweeper) are primary agents in `.opencode/agents/`,
+each minting a short-lived, permission-subset token for its identity — the
+model never sees a publication key.
+
+## Reference
+
+- **Layout** — `scripts/factory/` orchestration (admission, attempt/repair,
+  reviewer signing + trusted publish, merge gate, operations) including the
+  provider-agnostic model chain (`model-chain.mjs`) and the declarative config
+  loader (`config.mjs`, `factory-yaml.mjs`); `.github/workflows/factory-*.yml`
+  + `.github/actions/factory-token/` + `factory-runtime/` are the GitHub
+  Actions entry points consumers adopt; `.opencode/` agents/prompts/skills;
+  `docs/factory/` the manual; `examples/` ready consumer policies
+  (`convocados.factory.yaml` live, `dotfiles.factory.yaml` no-deploy start).
+- **Configuration precedence** (highest first): `FACTORY_*` env vars (incl.
+  repo variables workflows bind in) → `factory.yaml` at the consumer root →
+  legacy `factory.json`. Mapped env: `FACTORY_MODEL_CHAIN`,
+  `FACTORY_MODEL` (chain head), `FACTORY_CONCURRENT_CHANGES`,
+  `FACTORY_ATTEMPTS_PER_TASK`, `FACTORY_ISSUES_PER_DAY`, `FACTORY_OWNER`;
+  `FACTORY_PAUSED` is env-only. No credentials needed to verify the seam:
+  `FACTORY_CONFIG=./factory.yaml node scripts/smoke-config.mjs`.
+- **Gate 1 stays consumer-owned**: `scripts/factory/gate.sh` runs your
+  validation commands. The runtime shipped here carries Convocados' pnpm gate
+  as the reference — adapt the command lines per repo (the bootstrap's
+  generated gate is the minimal starting point).
+- **Versions** are semver tags on `main`, setup-node shaped: push `vX.Y.Z` →
+  release workflow floats `vX`. Consumers pin `@v1` (floating major,
+  recommended), `@v1.2.0`, or a full SHA; the runtime materializes at job
+  time (`.factory-runtime/` + symlinked `scripts/factory`, `factory-kit`,
+  `.opencode` — a consumer's real entry point always wins, with sibling
+  runtime files linked individually beside a consumer `gate.sh`). Current
+  release: **v1.0.0** (`@v1` floats to it). A release that changes workflow
+  bodies must be picked up by re-copying templates; runtime code flows with
+  the ref.
+- **Status**: Convocados consumes Mordecai live; the same smoke script proves
+  the config seam against the Convocados policy and the dotfiles example.
