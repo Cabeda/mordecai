@@ -25,10 +25,11 @@ import {
   type SignatureCheck,
   signedVerifier,
 } from "./automerge-eligibility.ts";
+import { currentPatchId } from "./patch-id.ts";
 
 /** Only a marker the Reviewer's job could sign counts, even for picking. */
-const verify: SignatureCheck = (head, verdict, signature) =>
-  signedVerifier(process.env.FACTORY_APP_KEY ?? "")(head, verdict, signature);
+const verify: SignatureCheck = (head, verdict, signature, patchId) =>
+  signedVerifier(process.env.FACTORY_APP_KEY ?? "")(head, verdict, signature, patchId);
 
 export const ROUND_BUDGET = loadConfig().limits.attemptsPerTask;
 const ATTEMPT = "factory: attempt <review>";
@@ -43,6 +44,8 @@ export interface FixCandidate {
   failingChecks: string[];
   mergeable?: string;
   labels?: string[];
+  /** Stable patch-id of the current diff; enables verdict carry-over. */
+  headPatchId?: string | null;
 }
 
 export function repairReason(pr: FixCandidate): string | null {
@@ -57,9 +60,14 @@ export function repairReason(pr: FixCandidate): string | null {
   if ((pr.failingChecks ?? []).length > 0) return `head ${pr.headRefOid}: ${pr.failingChecks.join("; ")}`;
 
   // `latestReview` is author-scoped and time-ordered, so a forged or older
-  // marker cannot start a round against the wrong head.
+  // marker cannot start a round against the wrong head. A refusal signed for
+  // this same diff (patch-id) on a merge-only earlier head still counts: the
+  // findings describe the current diff byte-for-byte.
   const latest = latestReview(entries, verify);
-  if (!latest || !pr.headRefOid.startsWith(latest.head)) return null;
+  const carried = Boolean(
+    latest?.patchId && pr.headPatchId && latest.patchId === pr.headPatchId,
+  );
+  if (!latest || (!pr.headRefOid.startsWith(latest.head) && !carried)) return null;
   // A refusal with no findings is a Hard Block a human must take: a round would
   // change code the Reviewer did not ask to change.
   return latest.verdict === "refuse" && latest.body.includes("<!-- factory:findings -->") ? `signed review refused ${latest.head} with findings` : null;
@@ -110,6 +118,17 @@ function main(): number {
     entries: reviewEntries(pr as never),
     failingChecks: currentFailures(loadCheckEvidence(repo, pr.headRefOid)),
   }));
+
+  // Patch-id only where a carried refusal could start a round (see
+  // repairReason); everywhere else the exact-head predicate decides.
+  for (const pr of prs) {
+    const latest = latestReview(pr.entries, verify);
+    if (latest?.patchId && latest.verdict === "refuse"
+      && latest.body.includes("<!-- factory:findings -->")
+      && !pr.headRefOid.startsWith(latest.head)) {
+      pr.headPatchId = currentPatchId(repo, pr.number);
+    }
+  }
 
   const next = pickFix(prs);
   if (process.argv.includes("--reason")) {

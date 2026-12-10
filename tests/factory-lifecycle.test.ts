@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   decideAdmission, liveLeaseAt, newestLease, pickReadyIssues, type AdmissionInput, type IssueRef,
@@ -7,11 +8,16 @@ import {
 import { computeBaseline } from "../scripts/factory/baseline.ts";
 import { changesetFor, changesetMarker, parseChangeset } from "../scripts/factory/changeset.ts";
 import {
-  decideFactoryMerge, REQUIRED_CHECKS, signedMessage, signedVerifier, type FactoryFacts,
+  decideFactoryMerge, latestReview, REQUIRED_CHECKS, reviewedAt, signedMessage, signedVerifier,
+  type FactoryFacts,
 } from "../scripts/factory/automerge-eligibility.ts";
 import { deliveryPlan, parseStatus } from "../scripts/factory/deliver.ts";
 import { issueBudget } from "../scripts/factory/issue-attempt.ts";
+import { needsReview, pickReviews } from "../scripts/factory/next-review.ts";
+import { repairReason } from "../scripts/factory/next-fix.ts";
+import { patchIdFromDiff } from "../scripts/factory/patch-id.ts";
 import { currentRepair, type RepairState } from "../scripts/factory/repair-state.ts";
+import { buildReviewPlan } from "../scripts/factory/review-plan.ts";
 
 const now = "2026-01-03T12:00:00Z";
 const first = { number: 21, createdAt: "2026-01-01T10:00:00Z", labels: ["ready-for-agent"] };
@@ -136,6 +142,10 @@ test("baseline math: lead time, queue, blocked, CI, merge-queue capability", () 
       { createdAt: "2026-01-30T01:00:00Z", updatedAt: "2026-01-30T01:20:00Z", status: "completed", conclusion: "failure" },
       { createdAt: "2026-01-30T02:00:00Z", updatedAt: "2026-01-30T02:00:00Z", status: "in_progress", conclusion: null },
     ],
+    reviewRuns: [
+      { createdAt: "2026-01-30T00:00:00Z", updatedAt: "2026-01-30T00:04:00Z", status: "completed", conclusion: "success" },
+      { createdAt: "2026-01-30T01:00:00Z", updatedAt: "2026-01-30T01:09:00Z", status: "completed", conclusion: "failure" },
+    ],
   });
   assert.equal(b.factoryPrsMerged, 2);
   assert.equal(b.leadTimeHours.p50, 24);
@@ -147,6 +157,9 @@ test("baseline math: lead time, queue, blocked, CI, merge-queue capability", () 
   assert.equal(b.blockedIssues, 1);
   assert.equal(b.ciDurationMinutes.p50, 10);
   assert.equal(b.ciDurationMinutes.runs, 2);
+  assert.equal(b.reviewDurationMinutes.p50, 4);
+  assert.equal(b.reviewDurationMinutes.p95, 9);
+  assert.equal(b.reviewDurationMinutes.runs, 2);
   assert.equal(b.mergeQueue, false);
 });
 
@@ -201,4 +214,151 @@ test("merge eligibility requires exact signed approval, current green checks, an
   assert.equal(decideFactoryMerge({ ...candidate, checks: candidate.checks.slice(1) }).eligible, false);
   assert.equal(decideFactoryMerge({ ...candidate, headRefOid: "2".repeat(40) }).eligible, false);
   assert.equal(decideFactoryMerge({ ...candidate, reviews: [signed(head, "approve", signing(head, "refuse"))] }).eligible, false);
+});
+
+test("a signed verdict carries over a merge-only head by patch-id, and only by patch-id", () => {
+  const key = "test-key-not-used-by-a-live-factory";
+  const oldHead = "1".repeat(40);
+  const newHead = "2".repeat(40);
+  const patch = "a".repeat(40);
+  const otherPatch = "b".repeat(40);
+  const sigFor = (sha: string, verdict: string, p: string) =>
+    createHmac("sha256", key).update(signedMessage(sha, verdict, p)).digest("hex");
+  const signedPatch = (sha: string, verdict: string, p: string, sig = sigFor(sha, verdict, p)) => ({
+    author: "mordecai-factory[bot]", createdAt: now,
+    body: `<!-- factory:verdict:${verdict} -->\n<!-- factory:reviewed:${sha}:${p}:${sig} -->`,
+  });
+  const candidate: FactoryFacts = {
+    number: 33, author: "mordecai-factory[bot]", baseRefName: "main", headRefName: change.headRefName,
+    isDraft: false, mergeable: "MERGEABLE", commitsBehindBase: 0, labels: [], files: ["README.md"],
+    checks: [...REQUIRED_CHECKS, "Factory Review"].map((name) => ({ name, conclusion: "success" })),
+    reviews: [signedPatch(oldHead, "approve", patch)], headRefOid: newHead,
+    headPatchId: patch, verify: signedVerifier(key),
+  };
+  // Same diff, new head: the carried approval merges.
+  assert.equal(decideFactoryMerge(candidate).eligible, true);
+  assert.equal(latestReview(candidate.reviews, candidate.verify)?.patchId, patch);
+  assert.equal(reviewedAt(candidate.reviews, newHead, candidate.verify, patch), true);
+  // A tree change changes the patch-id: fresh review required.
+  assert.equal(decideFactoryMerge({ ...candidate, headPatchId: otherPatch }).eligible, false);
+  assert.equal(decideFactoryMerge({ ...candidate, headPatchId: null }).eligible, false);
+  assert.equal(reviewedAt(candidate.reviews, newHead, candidate.verify, otherPatch), false);
+  // The signature binds patch-id too: a refusal's signature cannot be
+  // replayed as an approval over the carried diff.
+  const forged = signedPatch(oldHead, "approve", patch, sigFor(oldHead, "refuse", patch));
+  assert.equal(decideFactoryMerge({ ...candidate, reviews: [forged] }).eligible, false);
+  // Legacy head-only markers keep working exactly as before.
+  const legacy = (sha: string, verdict: string) => ({
+    author: "mordecai-factory[bot]", createdAt: now,
+    body: `<!-- factory:verdict:${verdict} -->\n<!-- factory:reviewed:${sha}:${
+      createHmac("sha256", key).update(signedMessage(sha, verdict)).digest("hex")} -->`,
+  });
+  assert.equal(decideFactoryMerge({ ...candidate, reviews: [legacy(newHead, "approve")], headPatchId: null }).eligible, true);
+  assert.equal(latestReview([legacy(newHead, "approve")], signedVerifier(key))?.patchId, null);
+});
+
+test("the review picker fans out to the cap and converges after a carried check", () => {
+  const candidate = (n: number) => ({
+    number: n, headRefName: `factory/${n}-x`, headRefOid: `${n}`.repeat(40),
+    entries: [], isDraft: false, isCrossRepository: false as const,
+  });
+  assert.deepEqual(pickReviews([candidate(3), candidate(1), candidate(2)], 2).map((pr) => pr.number), [1, 2]);
+  assert.deepEqual(pickReviews([candidate(3), candidate(1), candidate(2)]).map((pr) => pr.number), [1, 2, 3]);
+  const draft = { ...candidate(4), isDraft: true };
+  const fork = { ...candidate(5), isCrossRepository: true };
+  assert.deepEqual(pickReviews([draft, fork, candidate(6)], 3).map((pr) => pr.number), [6]);
+});
+
+test("picker and repair predicates honour a carried verdict, and only with its patch-id", () => {
+  const key = "test-key-not-used-by-a-live-factory";
+  const previous = process.env.FACTORY_APP_KEY;
+  process.env.FACTORY_APP_KEY = key;
+  try {
+    const oldHead = "1".repeat(40);
+    const patch = "c".repeat(40);
+    const approveSig = createHmac("sha256", key).update(signedMessage(oldHead, "approve", patch)).digest("hex");
+    const carriedEntries = [{
+      author: "mordecai-factory[bot]", createdAt: now,
+      body: `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${oldHead}:${patch}:${approveSig} -->`,
+    }];
+    const holder = {
+      number: 7, headRefName: "factory/7-x", headRefOid: "7".repeat(40),
+      entries: carriedEntries, isDraft: false, isCrossRepository: false as const,
+      hasPublishedCheck: true,
+    };
+    // Carried check already published on this head: converged, no re-review.
+    assert.equal(needsReview({ ...holder, headPatchId: patch }), false);
+    // Changed diff: the carried verdict does not count.
+    assert.equal(needsReview({ ...holder, headPatchId: "d".repeat(40) }), true);
+    // No check on this head yet (merge-only push): still needs the run that
+    // publishes the carried check.
+    assert.equal(needsReview({ ...holder, hasPublishedCheck: false, headPatchId: patch }), true);
+
+    const refuseSig = createHmac("sha256", key).update(signedMessage(oldHead, "refuse", patch)).digest("hex");
+    const fixBase = {
+      number: 33, headRefName: "factory/21-mordecai", headRefOid: "2".repeat(40),
+      failingChecks: [] as string[], labels: [] as string[],
+      entries: [{
+        author: "mordecai-factory[bot]", createdAt: now,
+        body: `<!-- factory:findings -->\n<!-- factory:verdict:refuse -->\n<!-- factory:reviewed:${oldHead}:${patch}:${refuseSig} -->`,
+      }],
+    };
+    assert.match(repairReason({ ...fixBase, headPatchId: patch }) ?? "", /refused/);
+    assert.equal(repairReason({ ...fixBase, headPatchId: "e".repeat(40) }), null);
+    assert.equal(repairReason({ ...fixBase }), null);
+  } finally {
+    if (previous === undefined) delete process.env.FACTORY_APP_KEY;
+    else process.env.FACTORY_APP_KEY = previous;
+  }
+});
+
+test("patch-id is stable for the same diff and changes with its content", () => {
+  const a = "diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1,2 +1,2 @@\n const a = 1;\n-var b = 2;\n+var b = 3;\n";
+  const shifted = a.replace("@@ -1,2 +1,2 @@", "@@ -40,2 +40,2 @@");
+  const changed = a.replace("var b = 3", "var b = 4");
+  assert.equal(patchIdFromDiff(a), patchIdFromDiff(shifted));
+  assert.notEqual(patchIdFromDiff(a), patchIdFromDiff(changed));
+  assert.equal(patchIdFromDiff(""), null);
+  assert.equal(patchIdFromDiff("not a diff"), null);
+});
+
+test("review plan picks lenses deterministically and gates parallel dispatch on diff size", () => {
+  const small = "diff --git a/src/lib/auth.server.ts b/src/lib/auth.server.ts\n--- a/src/lib/auth.server.ts\n+++ b/src/lib/auth.server.ts\n@@ -1 +1 @@\n-old\n+new\n";
+  const pr = { number: 9, headRefOid: "1".repeat(40), baseRefOid: "0".repeat(40), comments: [], reviews: [] };
+  const plan = buildReviewPlan(pr, small, "f".repeat(40));
+  assert.deepEqual(plan.changedPaths, ["src/lib/auth.server.ts"]);
+  assert.deepEqual(plan.lenses, ["security", "architecture"]);
+  assert.equal(plan.parallelLenses, false);
+  assert.equal(plan.carryOver, false);
+  const big = small.repeat(120);
+  const bigPlan = buildReviewPlan(pr, big, "f".repeat(40));
+  assert.equal(bigPlan.parallelLenses, true);
+  // Merge-only head: prior signed-shaped marker with the same patch-id.
+  const priorBody = `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${"3".repeat(40)}:${"f".repeat(40)}:${"a".repeat(64)} -->`;
+  const withPrior = {
+    ...pr,
+    comments: [{ body: priorBody, createdAt: now, author: { login: "mordecai-factory[bot]" } }],
+  };
+  const carried = buildReviewPlan(withPrior, small, "f".repeat(40));
+  assert.equal(carried.carryOver, true);
+  assert.equal((carried.priorReview as { head: string }).head, "3".repeat(40));
+  const changed = buildReviewPlan(withPrior, small, "e".repeat(40));
+  assert.equal(changed.carryOver, false);
+});
+
+test("the reviewer workflow fans out per PR and binds head/outcome per instance", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/factory-reviewer.yml", import.meta.url), "utf8");
+  // Cross-PR fan-out: one matrix over the picker's list, bounded concurrency.
+  assert.match(workflow, /matrix:\s*\n\s+pr: \$\{\{ fromJSON\(needs\.pick\.outputs\.prs\) \}\}/);
+  assert.match(workflow, /max-parallel: 3/);
+  // Per-instance artifacts: parallel instances can never overwrite each other.
+  assert.equal((workflow.match(/name: factory-review-\$\{\{ matrix\.pr \}\}/g) ?? []).length, 2);
+  // Deterministic pre-pass runs on the trusted runner; the agent is skipped
+  // only on a patch-id carry-over (publication re-verifies under its key).
+  assert.match(workflow, /review-plan\.ts context\/pr\.json context\/diff\.patch/);
+  assert.match(workflow, /carryover != 'true'/);
+  // Head and outcome are runner-written after the container exits.
+  assert.match(workflow, /printf '%s' "\$\{\{ steps\.head\.outputs\.sha \}\}" > review-artifact\/head/);
+  assert.match(workflow, /printf '%s' "\$\{\{ steps\.review\.outcome \}\}" > review-artifact\/agent-outcome/);
 });
