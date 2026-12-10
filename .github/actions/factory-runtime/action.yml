@@ -1,0 +1,59 @@
+name: "Mordecai factory runtime"
+description: >-
+  Materialize the Mordecai Delivery Factory runtime at a pinned version ref
+  into this workspace (.factory-runtime by default) and symlink the entry
+  points (scripts/factory, factory-kit, .opencode) a consumer workflow
+  expects. The setup-node-shaped consumption path: pin with @v1 (floating
+  major), @v1.2.0 (exact release), or a full SHA. Replaces the git submodule:
+  no .gitmodules, no submodule init on branch switch, bumps are a ref change.
+
+inputs:
+  ref:
+    description: "Mordecai ref to materialize (tag, branch, or SHA). Floating major `v1` tracks the latest v1.x release."
+    required: false
+    default: "v1"
+  repository:
+    description: "Mordecai repository to check out."
+    required: false
+    default: "Cabeda/mordecai"
+  runtime-path:
+    description: "Workspace-relative directory the runtime is checked out into."
+    required: false
+    default: ".factory-runtime"
+
+runs:
+  using: "composite"
+  steps:
+    # Already materialized (a still-submoduled consumer, or a second job step
+    # in the same job): do not check out over the top of it.
+    - name: Check out the Mordecai runtime
+      if: ${{ !hashFiles('.factory-runtime/scripts/factory/gate.sh') }}
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+      with:
+        repository: ${{ inputs.repository }}
+        ref: ${{ inputs.ref }}
+        path: ${{ inputs.runtime-path }}
+        persist-credentials: false
+
+    - name: Link the runtime entry points (missing ones only)
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE"
+        rt="${{ inputs.runtime-path }}"
+        # A consumer's real directory always wins over the runtime's: linking
+        # is only for entry points the consumer does not carry itself.
+        link_missing() {
+          # $1 = link path in workspace, $2 = target relative to workspace root
+          if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+            mkdir -p "$(dirname "$1")"
+            ln -s "$2" "$1"
+            echo "factory-runtime: linked $1 -> $2"
+          fi
+        }
+        link_missing "scripts/factory" "../$rt/scripts/factory"
+        link_missing "factory-kit" "$rt/factory-kit"
+        link_missing ".opencode" "$rt/.opencode"
+        test -f scripts/factory/gate.sh
+        test -d .opencode/agents
+        echo "factory-runtime: Mordecai ${{ inputs.ref }} materialized at $rt"

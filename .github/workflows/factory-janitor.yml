@@ -76,6 +76,9 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: scripts/factory
+      - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
+        with:
+          ref: v1
       # admission.ts is TypeScript run by node directly: the picker needs the
       # same Node 24 the other jobs pin, not whatever the image ships.
       - uses: actions/setup-node@v7
@@ -123,6 +126,9 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
 
+      - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
+        with:
+          ref: v1
       - uses: pnpm/action-setup@v6
         with:
           run_install: false
@@ -139,7 +145,7 @@ jobs:
 
       - name: Mint an installation token for our App
         id: app-token
-        uses: ./.github/actions/factory-token
+        uses: Cabeda/mordecai/.github/actions/factory-token@v1
         with:
           role: janitor
           identities: ${{ secrets.FACTORY_IDENTITIES }}
