@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   discover:
-    if: vars.FACTORY_PAUSED != 'true' && vars.FACTORY_MODEL != ''
+    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_MODEL != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,9 +30,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-        with:
-          run_install: false
       - name: Prepare bounded expert workspace
         run: node scripts/factory/expert-runtime.mjs prepare
       - name: Verify effective runtime permissions
@@ -63,7 +60,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
   publish:
-    if: vars.FACTORY_PAUSED != 'true'
+    if: vars.FACTORY_PAUSED == 'false'
     needs: discover
     runs-on: ubuntu-latest
     permissions:

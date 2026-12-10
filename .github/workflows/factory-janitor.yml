@@ -52,7 +52,7 @@ jobs:
     #  * only the label that queues work wakes the Fixer; every other label is
     #    noise and each would have started a run.
     if: >-
-      vars.FACTORY_PAUSED != 'true' &&
+      vars.FACTORY_PAUSED == 'false' &&
       vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != '' &&
       (github.event_name != 'issues' || github.event.label.name == 'factory:explored') &&
@@ -71,7 +71,7 @@ jobs:
       group: factory-janitor-wake
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
@@ -81,7 +81,7 @@ jobs:
           ref: v1
       # admission.ts is TypeScript run by node directly: the picker needs the
       # same Node 24 the other jobs pin, not whatever the image ships.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
       - name: Dispatch the roles that have work
@@ -99,7 +99,7 @@ jobs:
     # Housekeeping inference keeps to the clock and hand dispatch; heartbeat
     # events run only the deterministic wake job.
     if: >-
-      vars.FACTORY_PAUSED != 'true' &&
+      vars.FACTORY_PAUSED == 'false' &&
       vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != '' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -121,7 +121,7 @@ jobs:
             exit 0
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
@@ -129,19 +129,9 @@ jobs:
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
           ref: v1
-      - uses: pnpm/action-setup@v6
-        with:
-          run_install: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile --prefer-offline
-      - name: Generate Prisma client
-        run: pnpm prisma generate
-        env:
-          DATABASE_URL: file:./prisma/dev.db
 
       - name: Mint an installation token for our App
         id: app-token
