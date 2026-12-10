@@ -225,13 +225,13 @@ export const ONE_WAY_PATHS: Array<{ match: RegExp; why: string }> = [
   { match: /^\.github\//, why: "the workflows that run the factory" },
   // The decision and the instructions are the most one-way files here: a Change
   // that weakens them is green, approved, and then executes on the next tick.
-  { match: /^scripts\/factory\//, why: "the factory's own decision code" },
+  { match: /^scripts\/factory(\/|$)/, why: "the factory's own decision code" },
   // The pin itself: bumping the gitlink swaps the decision code and every
   // role instruction in one commit, executed on the next tick.
   { match: /^\.factory-runtime(\/|$)/, why: "the factory runtime pin" },
   { match: /^\.gitmodules$/, why: "the factory runtime pin" },
-  { match: /^factory-kit\//, why: "the factory's own decision code" },
-  { match: /^\.opencode\/(agents|skills)\//, why: "the roles' instructions" },
+  { match: /^factory-kit(\/|$)/, why: "the factory's own decision code" },
+  { match: /^\.opencode(\/|$)/, why: "the roles' instructions" },
   { match: /^AGENTS\.md$/, why: "the constitution" },
   { match: /^(package\.json|pnpm-lock\.yaml)$/, why: "dependencies" },
   { match: /^android-app\/(gradle|libs\.versions\.toml|.*\.gradle\.kts?$)/, why: "the Android build" },
