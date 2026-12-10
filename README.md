@@ -125,3 +125,18 @@ model never sees a publication key.
   the ref.
 - **Status**: Convocados consumes Mordecai live; the same smoke script proves
   the config seam against the Convocados policy and the dotfiles example.
+
+## Mordecai as a consumer
+
+The root `factory.yaml` describes Mordecai's own delivery policy. Validate the
+checkout with Node.js 24 and `bash scripts/factory/gate.sh`. CI also runs
+`actionlint` and publishes the `CI` check on pull requests.
+
+Enrollment starts paused with one issue slot and manual merges. Leave
+`FACTORY_PAUSED` unset or set it to `true` until the owner has reviewed the
+trusted runtime, installed the App on this repository, configured its
+credentials and model access, and run `factory: setup check`. Keep
+`FACTORY_AUTOMERGE` unset or false. App installation and protected branch
+configuration are owner actions. Success requires a real
+`ready-for-agent` issue, an App-created pull request, and the checks on its
+head.

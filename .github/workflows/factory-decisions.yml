@@ -22,7 +22,7 @@ permissions: {}
 jobs:
   pick:
     if: >-
-      vars.FACTORY_PAUSED != 'true' && vars.FACTORY_APP_ID != '' &&
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_APP_ID != '' &&
       (github.event_name != 'issue_comment' ||
        (github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '/factory resume'))) &&
       ((github.event_name != 'issues' && github.event_name != 'pull_request_target') ||
