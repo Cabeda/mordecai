@@ -196,7 +196,7 @@ export const VERDICT_MARKER = /<!-- factory:verdict:(approve|refuse) -->/;
 
 /** A path whose merge outlives a revert. Every entry is a real blast radius. */
 export const ONE_WAY_PATHS: Array<{ match: RegExp; why: string }> = [
-  { match: /^factory\.json$/, why: "the factory authority configuration" },
+  { match: /^factory\.(ya?ml|json)$/, why: "the factory authority configuration" },
   { match: /^prisma\/migrations\//, why: "a database migration" },
   { match: /^prisma\/schema\.prisma$/, why: "a schema change" },
   // Any server module whose name says auth, token, session, cron, scheduler or
@@ -226,6 +226,11 @@ export const ONE_WAY_PATHS: Array<{ match: RegExp; why: string }> = [
   // The decision and the instructions are the most one-way files here: a Change
   // that weakens them is green, approved, and then executes on the next tick.
   { match: /^scripts\/factory\//, why: "the factory's own decision code" },
+  // The pin itself: bumping the gitlink swaps the decision code and every
+  // role instruction in one commit, executed on the next tick.
+  { match: /^\.factory-runtime(\/|$)/, why: "the factory runtime pin" },
+  { match: /^\.gitmodules$/, why: "the factory runtime pin" },
+  { match: /^factory-kit\//, why: "the factory's own decision code" },
   { match: /^\.opencode\/(agents|skills)\//, why: "the roles' instructions" },
   { match: /^AGENTS\.md$/, why: "the constitution" },
   { match: /^(package\.json|pnpm-lock\.yaml)$/, why: "dependencies" },
