@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync, verify } from "node:crypto";
+import { test } from "node:test";
+import {
+  APP_PERMISSIONS, appJwt, buildManifest, installationProblems, installUrl, verifyRegistration,
+} from "../scripts/factory/onboarding/github-app.mjs";
+import { branchRules, environmentIsMainOnly, providerSecret, rulesMatch } from "../scripts/factory/onboarding/enrollment.mjs";
+
+test("the manifest uses a local callback and grants only factory permissions", () => {
+  const manifest = buildManifest("Mordecai Fixture", "http://127.0.0.1:43100/callback");
+  assert.deepEqual(manifest.default_permissions, APP_PERMISSIONS);
+  assert.equal(manifest.public, false);
+  assert.equal(manifest.hook_attributes.active, false);
+  assert.equal(Object.hasOwn(manifest.default_permissions, "administration"), false);
+  assert.equal(Object.hasOwn(manifest.default_permissions, "workflows"), false);
+  assert.throws(() => buildManifest("Invalid", "https://example.invalid/callback"));
+});
+
+test("manifest callback requires a single matching state and code", () => {
+  const state = "a".repeat(64);
+  const input = new URLSearchParams({ state, code: "fixture-code" });
+  assert.equal(verifyRegistration(input, state), "fixture-code");
+  assert.throws(() => verifyRegistration(input, "b".repeat(64)), /Invalid registration/);
+  input.append("state", state);
+  assert.throws(() => verifyRegistration(input, state), /Invalid registration/);
+});
+
+test("the existing-App flow validates install scope and never asks for admin permissions", () => {
+  const app = { id: 42, permissions: APP_PERMISSIONS };
+  const installation = { app_id: 42, repository_selection: "selected", account: { login: "Cabeda" }, permissions: APP_PERMISSIONS };
+  assert.deepEqual(installationProblems(app, installation, "cabeda/mordecai"), []);
+  assert.ok(installationProblems(app, { ...installation, repository_selection: "all" }, "cabeda/mordecai").length);
+  assert.ok(installationProblems({ ...app, permissions: { administration: "write" } }, installation, "cabeda/mordecai").length);
+  assert.equal(installUrl("mordecai-fixture"), "https://github.com/apps/mordecai-fixture/installations/new");
+  assert.throws(() => installUrl("https://example.invalid"));
+});
+
+test("App auth uses the supplied RSA key and short expiration", () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwt = appJwt("42", privateKey, 1000);
+  const [header, payload, signature] = jwt.split(".");
+  assert.ok(verify("RSA-SHA256", Buffer.from(`${header}.${payload}`), publicKey, Buffer.from(signature, "base64url")));
+  assert.deepEqual(JSON.parse(Buffer.from(payload, "base64url").toString()), { iat: 940, exp: 1540, iss: "42" });
+});
+
+test("readback detects extra bypass actors, missing checks, or non-main environment access", () => {
+  const [updates, checks] = branchRules(12, 42);
+  assert.equal(rulesMatch(updates, structuredClone(updates)), true);
+  assert.equal(rulesMatch(updates, { ...updates, bypass_actors: [{ actor_type: "Integration", actor_id: 42, bypass_mode: "always" }] }), false);
+  assert.equal(rulesMatch(checks, { ...checks, rules: checks.rules.slice(0, -1) }), false);
+  const env = {
+    settings: { deployment_branch_policy: { custom_branch_policies: true, protected_branches: false } },
+    policies: [{ name: "main", type: "branch" }],
+  };
+  assert.equal(environmentIsMainOnly(env), true);
+  assert.equal(environmentIsMainOnly({ ...env, policies: [...env.policies, { name: "main", type: "tag" }] }), false);
+  assert.equal(providerSecret("opencode-go/muse-ember-1.1-free"), "OPENCODE_API_KEY");
+});
