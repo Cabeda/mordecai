@@ -114,6 +114,12 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
   if (present(sourceEnv.FACTORY_ISSUES_PER_DAY)) {
     config.limits.issuesPerDay = parseCount(sourceEnv, "FACTORY_ISSUES_PER_DAY", 0);
   }
+  if (present(sourceEnv.FACTORY_APP_SLUG)) {
+    const slug = String(sourceEnv.FACTORY_APP_SLUG).trim();
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) throw new Error("Invalid FACTORY_APP_SLUG");
+    config.identities[config.identity].login = `${slug}[bot]`;
+  }
+
   if (present(sourceEnv.FACTORY_OWNER)) {
     config.owner = String(sourceEnv.FACTORY_OWNER).trim();
   }

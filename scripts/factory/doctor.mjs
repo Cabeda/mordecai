@@ -3,26 +3,40 @@ import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { loadConfig, resolveRole } from "./config.mjs";
 
+export const DELIVERY_LABELS = ["ready-for-agent", "factory:review", "factory:blocked", "needs-human"];
+
 export function setupProblems(config, rules, appId) {
   const problems = [];
   for (const role of Object.keys(config.roles)) resolveRole(config, role);
-  const sharedReview = resolveRole(config, "implementer").identity === resolveRole(config, "reviewer").identity;
-  if (sharedReview && rules.some((rule) => rule.type === "pull_request" && (rule.parameters.required_approving_review_count > 0 || rule.parameters.require_last_push_approval))) {
-    problems.push("Single-bot operation requires native approval count zero and last-push approval disabled in every applicable ruleset");
+  if (!rules.some((rule) => rule.type === "pull_request") ||
+      !rules.some((rule) => rule.type === "update")) {
+    problems.push("Require pull requests and restrict default branch updates to the owner or repository administrators");
   }
   const checks = rules.flatMap((rule) => rule.parameters?.required_status_checks ?? []);
-  if (!checks.some((check) => check.context === "Factory Review" && check.integration_id && (!appId || check.integration_id === Number(appId)))) {
-    problems.push("Require Factory Review from the configured Reviewer App before activating autonomous merge");
+  if (!checks.some((check) => check.context === "CI" && check.integration_id === 15368)) {
+    problems.push("Require CI from GitHub Actions on the default branch");
+  }
+  if (!checks.some((check) => check.context === "Factory Review" && check.integration_id === Number(appId))) {
+    problems.push("Require Factory Review from the configured Reviewer App on the default branch");
+  }
+  if (config.autonomy.mergeTwoWayDoors || config.limits.concurrentChanges !== 1) {
+    problems.push("Bootstrap requires manual merges and exactly one active change");
   }
   return problems;
 }
 
 function main() {
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
-  const rules = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/rules/branches/main`], { encoding: "utf8" }));
-  const problems = setupProblems(loadConfig(), rules, process.env.REVIEWER_APP_ID);
+  const { GITHUB_REPOSITORY, DEFAULT_BRANCH, REVIEWER_APP_ID, FACTORY_REVIEW_KEY } = process.env;
+  if (!GITHUB_REPOSITORY || !DEFAULT_BRANCH || !REVIEWER_APP_ID) throw new Error("Missing GitHub setup context");
+  const gh = (...args) => JSON.parse(execFileSync("gh", ["api", ...args], { encoding: "utf8" }));
+  const rules = gh(`repos/${GITHUB_REPOSITORY}/rules/branches/${encodeURIComponent(DEFAULT_BRANCH)}`);
+  const problems = setupProblems(loadConfig(), rules, REVIEWER_APP_ID);
+  const labels = gh("--paginate", "--slurp", `repos/${GITHUB_REPOSITORY}/labels`).flat().map((label) => label.name);
+  for (const label of DELIVERY_LABELS) if (!labels.includes(label)) problems.push(`Create the ${label} label`);
+  if ((FACTORY_REVIEW_KEY ?? "").length < 32) problems.push("Configure a separate repository review signing key");
   for (const problem of problems) console.error(problem);
   if (problems.length) process.exitCode = 1;
-  else console.log("Role identities and main review requirements are configured. Run a disposable end-to-end change to verify delivery.");
+  else console.log("App permissions, labels, protected branch and review signing are configured.");
 }
+
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();

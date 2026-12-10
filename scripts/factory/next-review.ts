@@ -1,16 +1,4 @@
-/**
- * Pick the open Change the Reviewer should read next.
- *
- * A `pull_request` run cannot review a factory Change: the action asserts the
- * *actor's* repo permission, and a branch the App pushed has the App as actor,
- * whose collaborator permission is `none`. A scheduled run's actor is the human
- * who last touched the workflow, which is why this selection exists — the
- * reviewer reaches machine Changes from a schedule, not from their event.
- *
- * The marker is the reviewer's own receipt: it ends a review with
- * `<!-- factory:reviewed:<head sha> -->`, so a Change is pending until a review
- * names the exact commit it read. A push changes the sha and reopens it.
- */
+/** Select a same-repository pull request that still needs a current-head review. */
 import { appendFileSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -35,6 +23,7 @@ export interface ReviewCandidate {
   entries: ReviewEntry[];
   isDraft?: boolean;
   isCrossRepository?: boolean;
+  hasPublishedCheck?: boolean;
 }
 
 /**
@@ -42,7 +31,7 @@ export interface ReviewCandidate {
  * reviews and issue comments both count — the Reviewer posts either way.
  */
 export function needsReview(pr: ReviewCandidate): boolean {
-  return !reviewedAt(pr.entries ?? [], pr.headRefOid, verify);
+  return pr.hasPublishedCheck === false || !reviewedAt(pr.entries ?? [], pr.headRefOid, verify);
 }
 
 export function pickReview(candidates: ReviewCandidate[]): ReviewCandidate | null {
@@ -63,6 +52,18 @@ function gh<T>(args: string[]): T {
 
 function main(): number {
   const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const pilot = process.env.FACTORY_PILOT_ISSUE;
+  const appId = Number(process.env.FACTORY_REVIEW_APP_ID ?? 0);
+  const nextCandidate = (pr: ReviewCandidate): ReviewCandidate[] => {
+    if (pilot && !pr.headRefName.startsWith(`factory/${pilot}-`)) return [];
+    if (!appId || pr.isDraft || pr.isCrossRepository !== false ||
+        !reviewedAt(pr.entries, pr.headRefOid, verify)) return [pr];
+    const checks = gh<{ check_runs: Array<{ app: { id: number }; status: string }> }>([
+      "api", `repos/${repo}/commits/${pr.headRefOid}/check-runs?check_name=Factory%20Review`,
+    ]).check_runs;
+    return [{ ...pr, hasPublishedCheck: checks.some((check) =>
+      check.app?.id === appId && check.status === "completed") }];
+  };
   // `--only <n>`: the dispatch/event pickers used to take their number on
   // faith, so a push, its relay dispatch, and the schedule could each review
   // the same head and post the same verdict two or three times (#2275 got
@@ -75,10 +76,10 @@ function main(): number {
       "pr", "view", String(only), "--repo", repo,
       "--json", "number,headRefName,headRefOid,comments,reviews,isDraft,isCrossRepository",
     ]);
-    const next = pickReview([{
+    const next = pickReview(nextCandidate({
       number: pr.number, isDraft: pr.isDraft, isCrossRepository: pr.isCrossRepository,
       headRefName: pr.headRefName, headRefOid: pr.headRefOid, entries: reviewEntries(pr as never),
-    }]);
+    }));
     const file = process.env.GITHUB_OUTPUT;
     if (file) appendFileSync(file, `pr=${next?.number ?? ""}\n`);
     else console.log(next?.number ?? "");
@@ -99,7 +100,7 @@ function main(): number {
     entries: reviewEntries(pr as never),
   }));
 
-  const next = pickReview(prs);
+  const next = pickReview(prs.flatMap(nextCandidate));
   const file = process.env.GITHUB_OUTPUT;
   if (file) {
     appendFileSync(file, `pr=${next?.number ?? ""}\n`);
