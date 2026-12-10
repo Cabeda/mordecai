@@ -21,8 +21,9 @@ permissions: {}
 
 jobs:
   pick:
+    environment: factory-publish
     if: >-
-      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_APP_ID != '' &&
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' && vars.FACTORY_APP_ID != '' &&
       (github.event_name != 'issue_comment' ||
        (github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '/factory resume'))) &&
       ((github.event_name != 'issues' && github.event_name != 'pull_request_target') ||
@@ -50,11 +51,12 @@ jobs:
       - id: pick
         env:
           GH_TOKEN: ${{ github.token }}
-          FACTORY_APP_KEY: ${{ secrets.FACTORY_REVIEW_KEY || secrets.FACTORY_APP_KEY }}
+          FACTORY_APP_KEY: ${{ secrets.FACTORY_REVIEW_KEY }}
           FACTORY_DECISION_TARGET: ${{ inputs.issue || github.event.issue.number || github.event.pull_request.number || '' }}
         run: node scripts/factory/decisions.ts --pick
 
   decide:
+    environment: factory-publish
     needs: pick
     if: needs.pick.outputs.targets != '' && needs.pick.outputs.targets != '[]'
     runs-on: ubuntu-latest
@@ -93,7 +95,7 @@ jobs:
       - id: decisions
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          FACTORY_APP_KEY: ${{ secrets.FACTORY_REVIEW_KEY || secrets.FACTORY_APP_KEY }}
+          FACTORY_APP_KEY: ${{ secrets.FACTORY_REVIEW_KEY }}
           FACTORY_DECISION_TARGET: ${{ matrix.issue }}
         run: node scripts/factory/decisions.ts
 

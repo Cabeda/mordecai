@@ -16,7 +16,8 @@ jobs:
     # Same activation gate as every other factory role: when paused this
     # repo has no factory.yaml or App credentials for the token step to
     # load, so running only manufactures a failure (see janitor/fix-loop).
-    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_OPERATIONS == 'true'
+    environment: factory-publish
+    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' && vars.FACTORY_OPERATIONS == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
