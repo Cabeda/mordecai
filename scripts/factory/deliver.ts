@@ -7,10 +7,11 @@
  * writes `.factory-handoff/`; this runs later, with a fresh token.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { blockKind, blockNotice, type BlockKind } from "./block-report.ts";
+import { changesetMarker } from "./changeset.ts";
 import { loadConfig } from "./config.mjs";
 
 export type Status = "review" | "blocked";
@@ -212,6 +213,22 @@ function main(): number {
   try {
 
     const existing = openChange(branch);
+
+    // Changeset stamp (P1.1 lite) on creation only: stable issue+base lineage,
+    // revision = head at push. Best-effort: a missing sha never blocks delivery.
+    if (!existing) {
+      try {
+        const headSha = run("git", ["rev-parse", branch]).trim();
+        const baseSha = run("git", ["rev-parse", "origin/main"]).trim();
+        const marker = changesetMarker(issue, baseSha, headSha);
+        const body = readFileSync(bodyFile, "utf8");
+        if (!body.includes("factory:changeset:")) {
+          writeFileSync(bodyFile, `${body.trimEnd()}\n\n${marker}\n`);
+        }
+      } catch {
+        // Provenance is additive evidence, not a delivery gate.
+      }
+    }
 
     const prUrl = existing
       ? gh(["pr", "view", existing, "--repo", repo, "--json", "url", "--jq", ".url"]).trim()

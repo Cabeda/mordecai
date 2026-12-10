@@ -401,8 +401,13 @@ The heartbeat dispatches implementation only through `factory-issue.yml`.
 
 **A full queue waits.** `admission.ts` enforces the configured concurrent-Change cap and
 reports why a ready Issue waits. Up to the cap, the oldest ready Issues run at once
-(rank-within-slots); the heartbeat dispatches each picked Issue. Unpromoted findings
-never enter this queue.
+(rank-within-slots); the heartbeat dispatches each picked Issue. An admitted run writes
+a lease claim (`admission.ts --claim`, run-id fencing token, TTL
+`FACTORY_LEASE_TTL_HOURS`), which consumes a slot and stops re-offering until it expires.
+Issues labelled with `limits.riskLabels` (e.g. `database`) run in an exclusive lane: one
+at a time. Unpromoted findings never enter this queue. Measure before raising the cap:
+`node scripts/factory/baseline.ts` prints lead time, queue age, CI duration and blocked
+load for the trailing window; merge stays serial unless a `merge_queue` ruleset exists.
 
 **A Blocked comment says how the agent step ended** (`failure`, `cancelled`, `skipped`, or "finished
 but left no handoff"), read from the step's own `outcome` because `continue-on-error` rewrites its
