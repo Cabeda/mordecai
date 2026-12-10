@@ -352,6 +352,20 @@ jobs:
         with:
           name: factory-lenses
           path: .factory-lenses
+      # Fail-closed default, written by the workflow rather than the agent: a
+      # reviewer that spends its whole step budget reading (it happened twice
+      # on #2307 — verdict reached in the log, never written to disk) used to
+      # leave no verdict file at all and the publisher synthesized an empty
+      # refusal the Fixer could only guess at. Pre-writing `refuse` means the
+      # worst case is a refusal carrying whatever partial body the agent
+      # appended incrementally; the agent flips it to `approve` only on a
+      # completed pass.
+      - name: Provisional verdict (fail-closed)
+        if: github.event_name != 'pull_request' || steps.current.outputs.current == 'true'
+        run: |
+          mkdir -p .factory-review
+          printf 'refuse\n' > .factory-review/verdict
+          : > .factory-review/review.md
       - name: Review the Change
         if: github.event_name != 'pull_request' || steps.current.outputs.current == 'true'
         timeout-minutes: 60
@@ -410,15 +424,24 @@ jobs:
             review. Read the diff and the files it names, then argue.
 
             You may not approve, merge, push, or touch a human branch: the Fixer writes, you judge.
-            Put `<!-- factory:findings -->` on its own line in the body when it carries at least one
-            finding — that marker starts the Fixer's next round. Do not write the verdict or reviewed
-            markers: the workflow appends them, signed.
+            Classify every finding before writing: a blocker (wrong behaviour on a touched path,
+            reverse operations included, security/money defect, missing regression test, gamed
+            metric, dishonest body) carries `<!-- factory:findings -->` on its own line — that
+            marker, and only it, starts the Fixer's next round. A follow-up (copy/i18n polish,
+            tracked parity deferral, suggestion) is listed under `Follow-up:` and rides an
+            `approve` with no marker; never spend a round on polish. On a first pass (no signed
+            marker for an earlier head) enumerate every blocker reachable from the diff in this
+            one comment — walking all callers and reverse paths of the changed seam — rather than
+            one per round; on later heads judge the delta, the answered prior blockers, and the
+            seams the fix touched. Do not write the verdict or reviewed markers: the workflow
+            appends them, signed.
 
             Do not post the review yourself. Write its body to `.factory-review/review.md` and the
             word (`approve` or `refuse`) to `.factory-review/verdict`; the workflow signs the head
-            and your verdict with a key your job never sees, appends both markers, and posts. Write
-            the verdict first: a run that dies while writing the body then leaves nothing to post,
-            and the check fails — the honest reading of a timeout.
+            and your verdict with a key your job never sees, appends both markers, and posts. The
+            workflow pre-writes `refuse`: append each blocker to the body as you confirm it, and
+            flip the verdict file to `approve` only when your pass is complete — a run that dies
+            mid-pass then posts the findings found so far under a refusal, instead of nothing.
         run: node scripts/factory/opencode.mjs run --agent reviewer --model "$FACTORY_MODEL" "$REVIEW_PROMPT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

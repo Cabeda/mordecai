@@ -14,7 +14,7 @@
  * Exits 1 when the budget for that Gate is already spent, so a caller can gate
  * on it with `&&`.
  */
-import { activeAttempts } from "./decisions.ts";
+import { netAttempts } from "./decisions.ts";
 import { loadConfig } from "./config.mjs";
 import { execFileSync } from "node:child_process";
 
@@ -69,10 +69,9 @@ function attemptsFor(ref: string, gate: string | undefined): number {
   })();
 
   const blocked = (data.labels ?? []).some((l) => l.name === BLOCKED_LABEL);
-  const comments = activeAttempts(data.comments ?? [], loadConfig().owner);
   const marker = gate ? `${ATTEMPT_MARKER} <${gate}>` : ATTEMPT_MARKER;
 
-  return comments.filter((c) => (c.body ?? "").includes(marker)).length + (blocked ? 1 : 0);
+  return netAttempts(data.comments ?? [], loadConfig().owner, marker) + (blocked ? 1 : 0);
 }
 
 const [ref, gate, ...flags] = process.argv.slice(2);

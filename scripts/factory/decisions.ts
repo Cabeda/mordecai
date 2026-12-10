@@ -34,6 +34,22 @@ export function activeAttempts<T extends Comment>(comments: T[], owner: string):
   return comments.slice(resumed + 1);
 }
 
+/**
+ * Net Attempts against a budget: substantive attempts minus mechanical refunds.
+ *
+ * A round that dies before producing a reply (provider outage, step limit,
+ * missing runner file) spent no judgement, so it must not spend the budget
+ * either — #2233 burned all ten rounds on one head that way. The push job
+ * posts `factory:attempt-refund` when it retries such a round; the refund is
+ * capped in the workflow (three per window), so this cannot loop forever.
+ */
+export function netAttempts<T extends Comment>(comments: T[], owner: string, marker: string): number {
+  const active = activeAttempts(comments, owner);
+  const spent = active.filter((c) => (c.body ?? "").includes(marker)).length;
+  const refunded = active.filter((c) => (c.body ?? "").includes("factory:attempt-refund")).length;
+  return Math.max(0, spent - refunded);
+}
+
 function main(): void {
   const config = loadConfig();
   const { owner } = config;

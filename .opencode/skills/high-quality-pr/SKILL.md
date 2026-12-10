@@ -40,6 +40,13 @@ After:
 
     <the same command passing>
 
+## Paths through the seam
+
+Every caller of the changed code, its reverse operations (undo, delete, cancel, refund,
+purge), its error/empty states, and each platform and locale it touches — one line per path:
+fixed + regression test, or why it cannot regress. A path the Reviewer finds in a later round
+was reachable from this list in round one; its absence here is the finding.
+
 ## Evidence
 
 - Gates: <the gate.sh result, and any job the diff could have moved>
@@ -78,3 +85,5 @@ reading solved work as live; a body without it fails the `PR Links Issue` check.
 - Work outside the Issue, or an Issue's work truncated to fit the size cap.
 - A UI change with no before/after pair.
 - A body that describes a different change from the diff.
+- A finding fixed at one path while sibling paths through the same seam keep the defect —
+  or no Paths list at all. The Reviewer should have to check the list, not invent it.
