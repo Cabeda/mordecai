@@ -16,6 +16,8 @@ env:
   RUNTIME_SHA: ${{ vars.FACTORY_RUNTIME_SHA }}
   FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
   FACTORY_MODEL: ${{ vars.FACTORY_MODEL }}
+  FACTORY_PILOT_ISSUE: ${{ vars.FACTORY_PILOT_ISSUE }}
+  FACTORY_OWNER_OFFERS_ONLY: "true"
   RUNNER_IMAGE: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
 
 concurrency:
@@ -40,10 +42,10 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      issues: read
+      issues: write
       pull-requests: read
     outputs:
-      run: ${{ steps.admit.outputs.run }}
+      run: ${{ steps.reserve.outputs.run }}
     steps:
       - name: Require an immutable runtime revision
         run: '[[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]]'
@@ -58,9 +60,13 @@ jobs:
       - id: admit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          node scripts/factory/issue-authority.ts
-          node scripts/factory/admission.ts --issue "$ISSUE" --max 1
+        run: node scripts/factory/admission.ts --issue "$ISSUE" --max 1
+      - name: Reserve the attempt before inference
+        id: reserve
+        if: steps.admit.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/factory/issue-attempt.ts
 
   factory:
     needs: admit

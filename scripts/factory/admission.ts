@@ -17,6 +17,7 @@
  * Exit 0 either way: a skip is a decision, not a failure.
  */
 import { loadConfig } from "./config.mjs";
+import { issueHasOwnerOffer } from "./issue-authority.ts";
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 
@@ -102,6 +103,10 @@ export function nextReadyIssue(
 }
 
 export function decideAdmission(input: AdmissionInput): Admission {
+  if (!input.issues.some((issue) => issue.number === input.candidate &&
+      !issue.labels.some((label) => (input.waitingOnHuman ?? DEFAULT_WAITING_ON_HUMAN).includes(label)))) {
+    return { run: false, reason: "issue is closed, unoffered or waiting on a human" };
+  }
   const already = changeForIssue(input.candidate, input.openChanges);
   if (already) return { run: false, reason: `already has Change #${already.number}` };
 
@@ -152,7 +157,15 @@ function main(args: string[]): number {
   const readyLabel = process.env.FACTORY_READY_LABEL || DEFAULT_READY_LABEL;
   const blockedLabel = process.env.FACTORY_BLOCKED_LABEL || "factory:blocked";
   const waitingOnHuman = ["needs-human", blockedLabel];
-  const { issues, openChanges } = fetchQueue(readyLabel);
+  const queue = fetchQueue(readyLabel);
+  const { openChanges } = queue;
+  const repo = process.env.GITHUB_REPOSITORY;
+  const pilot = process.env.FACTORY_PILOT_ISSUE;
+  const owner = loadConfig().owner;
+  const issues = queue.issues.filter((issue) =>
+    (!pilot || String(issue.number) === pilot) &&
+    (process.env.FACTORY_OWNER_OFFERS_ONLY !== "true" || (repo && issueHasOwnerOffer(repo, String(issue.number), owner))));
+
 
   // The dispatcher asks "which Issue next?"; it must get the same answer the
   // admission check will accept, or the heartbeat offers one it then refuses.
