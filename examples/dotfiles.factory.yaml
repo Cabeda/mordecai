@@ -1,0 +1,78 @@
+# Example factory policy for a chezmoi dotfiles repo: no deploy, no database,
+# no operations health adapter. Manual merge only (mergeTwoWayDoors: false)
+# until the gate below has earned trust.
+identity: master
+identities:
+  master:
+    login: convocados-master[bot]
+roles:
+  orchestrator:
+    permissions:
+      issues: write
+  implementer:
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+  repairer:
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+      actions: read
+  integrator:
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+      actions: read
+  reviewer:
+    permissions:
+      contents: read
+      pull_requests: write
+      issues: read
+      checks: write
+  merger:
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: read
+  janitor:
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+  operator:
+    permissions:
+      issues: write
+      actions: read
+  sweeper:
+    permissions:
+      contents: read
+      pull_requests: write
+      issues: write
+autonomy:
+  promoteIssues: true
+  mergeTwoWayDoors: false
+  resolveConflicts: false
+limits:
+  concurrentChanges: 1
+  attemptsPerTask: 3
+  issuesPerDay: 2
+experts:
+  orchestratorPrompt: .opencode/prompts/daily-orchestrator.md
+  lenses:
+    - security
+    - qa
+runtime:
+  opencode: "2.4.5"
+  browser: "0.45.0"
+  modelChain:
+    - opencode-go/muse-ember-1.1-free
+    - opencode-go/deepseek-v4.1-flash
+  compaction:
+    keepTokens: 16000
+    buffer: "15%"
+workspace:
+  generatedPaths: []
+owner: Cabeda

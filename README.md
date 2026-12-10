@@ -1,0 +1,65 @@
+# Convocados Factory (extracted runtime)
+
+The Delivery Factory orchestration, extracted from the Convocados repo so other
+repositories can consume it instead of copying an embedded implementation.
+
+- `scripts/factory/` — orchestration (admission, attempt/repair, reviewer
+  signing and trusted publish, merge gate, operations), including the
+  provider-agnostic model chain (`model-chain.mjs`) and the declarative
+  config loader (`config.mjs`, `factory-yaml.mjs`).
+- `.github/workflows/factory-*.yml` + `.github/actions/factory-token/` — the
+  GitHub Actions entry points and token minting. These live here as the
+  reference templates a consumer adopts.
+- `.opencode/` — role agents, prompts, skills, and the model-fallback plugin.
+- `docs/factory/` — the operating manual (Start with `README.md`, then
+  `master-bot.md` for credential setup, `portability.md` for the extraction
+  contract).
+- `examples/` — ready consumer policies: `convocados.factory.yaml` (the live
+  Convocados policy) and `dotfiles.factory.yaml` (a no-deploy, manual-merge
+  starting point).
+
+## Configuration precedence
+
+Highest first (see `scripts/factory/config.mjs`):
+
+1. `FACTORY_*` env vars — includes GitHub repository variables bound into the
+   job env by workflows. Mapped: `FACTORY_MODEL_CHAIN`,
+   `FACTORY_MODEL` (chain head only), `FACTORY_CONCURRENT_CHANGES`,
+   `FACTORY_ATTEMPTS_PER_TASK`, `FACTORY_ISSUES_PER_DAY`, `FACTORY_OWNER`.
+2. `factory.yaml` at the consumer repo root (canonical committed policy).
+3. `factory.json` — legacy fallback when no yaml exists.
+
+## Consuming from another repo
+
+Current tested consumption pattern: **vendor at a pinned ref** — copy
+`scripts/factory/`, `.opencode/`, and the `factory-*.yml` workflows into the
+consumer repo, replace `factory.yaml` with the consumer's policy, and adapt
+GATE 1 in `scripts/factory/gate.sh` to that repo's validation commands
+(Convocados' pnpm/Prisma/Android gate does not transfer as-is). Then:
+
+1. Extend the GitHub App installation to the consumer repo (or register a new
+   App); set that repo's `FACTORY_APP_ID` variable and `FACTORY_APP_KEY`
+   secret, a fresh `FACTORY_REVIEW_KEY`, and `FACTORY_MODEL` = chain head.
+2. Start paused (`FACTORY_PAUSED=true`), apply
+   `node scripts/factory/actions-policy.mjs --apply` from a reviewed `main`
+   checkout, add branch rulesets requiring `CI` + `Factory Review`, and run
+   the `factory: setup check` workflow.
+3. Smoke-test the configuration seam without any credentials:
+
+   ```sh
+   FACTORY_CONFIG=./factory.yaml node scripts/smoke-config.mjs
+   ```
+
+   A checkout-pattern variant (checking this repo out at a pinned ref inside
+   a workflow and invoking `scripts/factory/*` by path) works for script
+   invocation — the dotfiles smoke workflow is the reference — but the
+   OpenCode plugin only auto-loads when `.opencode/plugins/` is vendored
+   into the consumer checkout, so vendoring remains the supported path until
+   the workflows are converted to reusable workflows (follow-up).
+
+## Status
+
+Extraction in progress. Convocados still runs its embedded copy; this repo is
+proven against both the Convocados policy and the dotfiles example via the
+smoke script above. Moving Convocados' workflows to consume this repo at a
+pinned ref is the next step, not yet done.
