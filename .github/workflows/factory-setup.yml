@@ -15,6 +15,7 @@ jobs:
     env:
       RUNTIME_SHA: ${{ vars.FACTORY_RUNTIME_SHA }}
       FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
+      FACTORY_OWNER: ${{ vars.FACTORY_OWNER }}
       FACTORY_MODEL: ${{ vars.FACTORY_MODEL }}
     steps:
       - name: Require an immutable runtime revision

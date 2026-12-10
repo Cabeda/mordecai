@@ -15,6 +15,7 @@ env:
   BASE_SHA: ${{ github.workflow_sha }}
   RUNTIME_SHA: ${{ vars.FACTORY_RUNTIME_SHA }}
   FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
+  FACTORY_OWNER: ${{ vars.FACTORY_OWNER }}
   FACTORY_MODEL: ${{ vars.FACTORY_MODEL }}
   FACTORY_PILOT_ISSUE: ${{ vars.FACTORY_PILOT_ISSUE }}
   FACTORY_OWNER_OFFERS_ONLY: "true"
@@ -106,16 +107,18 @@ jobs:
             --json number,title,body,comments,labels > context/issue.json
           git -C candidate update-ref refs/remotes/origin/main "$BASE_SHA"
           printf '%s\n' '.factory-context/' >> candidate/.git/info/exclude
-          mkdir candidate/.factory-context
+          mkdir candidate/.factory-context package
+          branch="$(node runtime/scripts/factory/trusted-handoff.ts branch "$ISSUE")"
+          git -C candidate switch --create "$branch" origin/main
       - name: Implement in an isolated workspace
         id: agent
+        continue-on-error: true
         timeout-minutes: 45
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
-          login="${FACTORY_APP_SLUG}[bot]"
           marker="$(openssl rand -hex 24)"
           echo "::stop-commands::$marker"
           trap 'echo "::$marker::"' EXIT
@@ -125,14 +128,41 @@ jobs:
             -e FACTORY_CONFIG=/runtime/factory.yaml -e OPENCODE_CONFIG_DIR=/runtime/.opencode \
             -e OPENCODE_DISABLE_PROJECT_CONFIG=1 \
             -e OPENAI_API_KEY -e ANTHROPIC_API_KEY -e OPENCODE_API_KEY \
+            -v "$PWD/runtime:/runtime:ro" -v "$PWD/context:/candidate/.factory-context:ro" \
+            -v "$PWD/candidate:/candidate" -v "$PWD/candidate/.git:/candidate/.git:ro" \
+            -w /candidate "$RUNNER_IMAGE" node /runtime/scripts/factory/opencode.mjs run \
+            --agent factory --model "$FACTORY_MODEL" \
+            "Implement issue #$ISSUE. Read .factory-context/issue.json and follow the factory handoff instructions.
+
+          Trusted repository instructions:
+          $(cat runtime/AGENTS.md)
+
+          $(cat runtime/VISION.md)"
+      - name: Package the candidate without credentials
+        if: steps.agent.outcome != '' && !cancelled()
+        env:
+          RUN_OUTCOME: ${{ steps.agent.outcome }}
+        run: |
+          login="${FACTORY_APP_SLUG}[bot]"
+          docker run --rm --init --network none --cap-drop=ALL --security-opt=no-new-privileges \
+            --user "$(id -u):$(id -g)" --pids-limit 256 -e HOME=/tmp -e ISSUE -e RUN_OUTCOME \
+            -e PACKAGE_DIR=/package \
             -e "GIT_AUTHOR_NAME=$login" -e "GIT_AUTHOR_EMAIL=$login@users.noreply.github.com" \
             -e "GIT_COMMITTER_NAME=$login" -e "GIT_COMMITTER_EMAIL=$login@users.noreply.github.com" \
-            -v "$PWD/runtime:/runtime:ro" -v "$PWD/context:/candidate/.factory-context:ro" \
-            -v "$PWD/candidate:/candidate" -w /candidate "$RUNNER_IMAGE" \
-            bash /runtime/scripts/factory/package-issue.sh
+            -v "$PWD/runtime:/runtime:ro" -v "$PWD/candidate:/candidate" -v "$PWD/package:/package" \
+            -w /candidate "$RUNNER_IMAGE" bash /runtime/scripts/factory/package-issue.sh
       - name: Stage bounded handoff files
         if: always() && !cancelled()
-        run: node runtime/scripts/factory/trusted-handoff.ts stage candidate/.factory-handoff handoff
+        env:
+          RUN_OUTCOME: ${{ steps.agent.outcome }}
+        run: |
+          node runtime/scripts/factory/trusted-handoff.ts stage candidate/.factory-handoff handoff
+          node runtime/scripts/factory/trusted-handoff.ts stage package handoff-package
+          for file in branch agent-outcome change.bundle; do
+            rm -f -- "handoff/$file"
+            test ! -f "handoff-package/$file" || mv -- "handoff-package/$file" "handoff/$file"
+          done
+          if [[ "$RUN_OUTCOME" != "success" ]]; then printf '%s\n' blocked > handoff/status; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && !cancelled()
         with:

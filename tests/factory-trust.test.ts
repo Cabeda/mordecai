@@ -81,3 +81,22 @@ test("artifact staging rejects a linked file and keeps unrelated files out", (co
   symlinkSync(join(f.repo, "README.md"), join(f.handoff, "title"));
   assert.throws(() => stageHandoff(f.handoff, join(f.dir, "invalid")), /Invalid handoff file: title/);
 });
+
+test("the offline packager commits candidate files and excludes handoffs and context", (context) => {
+  const f = fixture(context);
+  const pkg = join(f.dir, "package");
+  f.git("update-ref", "refs/remotes/origin/main", f.base);
+  writeFileSync(join(f.repo, ".gitignore"), ".factory-handoff/\n");
+  mkdirSync(join(f.repo, ".factory-handoff"));
+  writeFileSync(join(f.repo, ".factory-handoff", "status"), "review");
+  mkdirSync(join(f.repo, ".factory-context"));
+  writeFileSync(join(f.repo, ".factory-context", "context.json"), "{}");
+  writeFileSync(join(f.repo, "README.md"), "# Updated fixture\n");
+  execFileSync("bash", [new URL("../scripts/factory/package-issue.sh", import.meta.url).pathname], {
+    cwd: f.repo, encoding: "utf8", env: { ...process.env, ISSUE: "21", RUN_OUTCOME: "success", PACKAGE_DIR: pkg },
+  });
+  const files = f.git("diff", "--name-only", f.base, "HEAD");
+  assert.match(files, /README.md/);
+  assert.doesNotMatch(files, /\.factory-(handoff|context)/);
+  assert.match(f.git("bundle", "list-heads", join(pkg, "change.bundle")), /refs\/heads\/factory\/21-mordecai/);
+});

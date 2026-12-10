@@ -1,0 +1,426 @@
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DELIVERY_LABELS, setupProblems } from "../doctor.mjs";
+import { applyFactoryEnvOverrides } from "../config.mjs";
+import { parseSimpleYaml } from "../factory-yaml.mjs";
+import { appApi, appJwt, installationProblems, installUrl } from "./github-app.mjs";
+
+const runtime = fileURLToPath(new URL("../../../", import.meta.url));
+const sha = /^[a-f0-9]{40}$/;
+const branchName = "codex/mordecai-enrollment";
+const factoryEnvironments = ["factory-publish", "factory-model"];
+const scopedSecrets = ["FACTORY_APP_KEY", "FACTORY_IDENTITIES", "FACTORY_REVIEW_KEY",
+  "OPENCODE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"];
+
+export function gh(args, input) {
+  try {
+    return execFileSync("gh", args, {
+      encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"], timeout: 30_000,
+      env: { ...process.env, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1" },
+    }).trim();
+  } catch (error) {
+    if (args[0] === "secret") throw new Error(`GitHub rejected secret operation for ${args[2] ?? "the requested scope"}`);
+    const detail = error.stderr?.toString("utf8").trim();
+    throw new Error(`gh ${args[0]} failed${detail ? `: ${detail}` : ""}`);
+  }
+}
+
+function api(path, method = "GET", data) {
+  const args = ["api", "-H", "X-GitHub-Api-Version: 2026-03-10", "--method", method, path];
+  const result = gh(data ? [...args, "--input", "-"] : args, data ? JSON.stringify(data) : undefined);
+  return result ? JSON.parse(result) : null;
+}
+
+function paged(path) {
+  return JSON.parse(gh(["api", "--paginate", "--slurp", path])).flat();
+}
+
+function repoPath(repo, path) {
+  return `repos/${repo}/${path}`;
+}
+
+export function repositoryInfo(repo) {
+  if (!/^[\w-]+\/[\w.-]+$/.test(repo)) throw new Error("Specify each repository as OWNER/REPO");
+  const info = api(`repos/${repo}`);
+  if (!info.permissions?.admin || info.archived || info.default_branch !== "main") {
+    throw new Error(`${repo} requires an owner-authenticated gh session and an active main branch`);
+  }
+  return info;
+}
+
+export function providerSecret(model) {
+  if (/^openai\/[\w.+#/-]+$/.test(model)) return "OPENAI_API_KEY";
+  if (/^anthropic\/[\w.+#/-]+$/.test(model)) return "ANTHROPIC_API_KEY";
+  if (/^opencode(?:-go)?\/[\w.+#/-]+$/.test(model)) return "OPENCODE_API_KEY";
+  throw new Error("Choose a supported provider/model for the initial delivery");
+}
+
+function git(cwd, args) {
+  try {
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  } catch (error) {
+    throw new Error(`git ${args[0]} failed: ${error.stderr?.toString("utf8").trim() || error.message}`);
+  }
+}
+
+function defaultTree(repo) {
+  const tree = api(repoPath(repo, "git/trees/main?recursive=1"));
+  if (tree.truncated) throw new Error(`Cannot safely inspect the entire repository tree for ${repo}`);
+  return new Set(tree.tree.map(({ path }) => path));
+}
+
+function templatePaths() {
+  const gitPaths = git(runtime, ["ls-files", "-z", "--", "scripts", "tests", ".opencode", "examples", "docs/factory", ".github", "factory-kit"]);
+  return [...gitPaths.split("\0").filter(Boolean), "factory.yaml", "AGENTS.md", "VISION.md"];
+}
+
+function readyForEnrollment(paths) {
+  return ["factory.yaml", "AGENTS.md", "VISION.md", ".github/workflows/ci.yml",
+    ".github/workflows/factory-setup.yml", "scripts/factory/trusted-handoff.ts",
+    "scripts/factory/issue-attempt.ts"].every((file) => paths.has(file));
+}
+
+export function enrollmentPlan(repo, model) {
+  repositoryInfo(repo);
+  const paths = defaultTree(repo);
+  const secret = model ? providerSecret(model) : null;
+  const conflicts = readyForEnrollment(paths) ? [] : templatePaths().filter((file) => paths.has(file));
+  return { repo, configMerged: readyForEnrollment(paths), conflicts, environments: factoryEnvironments,
+    labels: DELIVERY_LABELS, providerSecret: secret, paused: true, automerge: false, concurrentChanges: 1 };
+}
+
+export function safeDestination(root, path, gitlinks = new Set()) {
+  const segments = path.split("/");
+  if (segments.some((part) => !part || part === "." || part === "..")) {
+    throw new Error("Invalid enrollment path");
+  }
+  for (const [index] of segments.entries()) {
+    const relative = segments.slice(0, index + 1).join("/");
+    const stat = lstatSync(join(root, relative), { throwIfNoEntry: false });
+    if (gitlinks.has(relative) || stat?.isSymbolicLink() ||
+        (stat && (index === segments.length - 1 ? !stat.isFile() : !stat.isDirectory()))) {
+      throw new Error(`Unsafe enrollment path: ${relative}`);
+    }
+  }
+  return join(root, path);
+}
+
+export function configPullRequest(repo, owner) {
+  const open = JSON.parse(gh(["pr", "list", "--repo", repo, "--state", "open", "--head", branchName, "--json", "url"]));
+  if (open.length) return open[0].url;
+  const plan = enrollmentPlan(repo);
+  if (plan.configMerged) return null;
+  if (plan.conflicts.length) throw new Error(`Review existing paths before enrolling ${repo}: ${plan.conflicts.join(", ")}`);
+  const directory = mkdtempSync(join(tmpdir(), "mordecai-enrollment-"));
+  const cwd = join(directory, "consumer");
+  try {
+    gh(["repo", "clone", repo, cwd, "--", "--branch", "main"]);
+    git(cwd, ["switch", "--create", branchName]);
+    const gitlinks = new Set(git(cwd, ["ls-files", "--stage", "-z"]).split("\0")
+      .filter((entry) => entry.startsWith("160000 ")).map((entry) => entry.split("\t")[1]));
+    const targets = templatePaths().map((file) => [file, safeDestination(cwd, file, gitlinks)]);
+    const ignore = safeDestination(cwd, ".gitignore", gitlinks);
+    for (const [file, target] of targets) {
+      if (lstatSync(target, { throwIfNoEntry: false })) {
+        throw new Error(`Existing file requires an owner-reviewed integration: ${file}`);
+      }
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(join(runtime, file), target);
+    }
+    const policy = execFileSync("git", ["show", "HEAD:factory.yaml"], { cwd: runtime, encoding: "utf8" });
+    writeFileSync(join(cwd, "factory.yaml"), policy.replace(/^owner: .*$/m, `owner: ${owner}`));
+    const additions = [".factory-context/", ".factory-handoff/", ".factory-review/"].join("\n");
+    writeFileSync(join(cwd, ".gitignore"), `\n# Mordecai run artifacts\n${additions}\n`, { flag: "a" });
+    git(cwd, ["add", "--", ...templatePaths(), ".gitignore"]);
+    git(cwd, ["commit", "-m", "Enroll the repository in Mordecai"]);
+    const ref = `refs/heads/${branchName}`;
+    if (git(cwd, ["ls-remote", "--heads", "origin", ref])) {
+      git(cwd, ["fetch", "origin", ref]);
+      if (git(cwd, ["rev-parse", "FETCH_HEAD^{tree}"]) !== git(cwd, ["rev-parse", "HEAD^{tree}"])) {
+        throw new Error("An existing enrollment branch requires owner review");
+      }
+    } else {
+      git(cwd, ["push", "origin", `HEAD:${ref}`]);
+    }
+    return gh(["pr", "create", "--repo", repo, "--draft", "--base", "main", "--head", branchName,
+      "--title", "Enroll the repository in Mordecai",
+      "--body", "Review the vendored runtime and adapt repository validation before activation. Enrollment starts paused."]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+export function branchRules(ownerId, appId) {
+  if (!Number.isSafeInteger(ownerId) || !Number.isSafeInteger(appId)) throw new Error("Expected numeric GitHub IDs");
+  const common = { target: "branch", enforcement: "active",
+    conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } } };
+  return [
+    { ...common, name: "Mordecai owner updates",
+      bypass_actors: [{ actor_type: "User", actor_id: ownerId, bypass_mode: "pull_request" }],
+      rules: [{ type: "update", parameters: { update_allows_fetch_and_merge: false } }] },
+    { ...common, name: "Mordecai required checks", bypass_actors: [],
+      rules: [
+        { type: "deletion" },
+        { type: "non_fast_forward" },
+        { type: "pull_request", parameters: {
+          required_approving_review_count: 0, dismiss_stale_reviews_on_push: true,
+          require_code_owner_review: false, require_last_push_approval: false,
+          required_review_thread_resolution: true, allowed_merge_methods: ["merge", "squash", "rebase"],
+        } },
+        { type: "required_status_checks", parameters: { strict_required_status_checks_policy: true,
+          do_not_enforce_on_create: false, required_status_checks: [
+            { context: "CI", integration_id: 15368 }, { context: "Factory Review", integration_id: appId },
+          ] } },
+      ] },
+  ];
+}
+
+export function rulesMatch(expected, existing) {
+  const comparable = ({ name, target, enforcement, bypass_actors, conditions, rules }) => ({
+    name, target, enforcement,
+    bypass: (bypass_actors ?? []).map(({ actor_id, actor_type, bypass_mode }) => [actor_type, actor_id, bypass_mode]).sort(),
+    refs: conditions?.ref_name,
+    rules: Object.fromEntries((rules ?? []).map(({ type, parameters }) => [type, parameters ?? {}])),
+  });
+  const a = comparable(expected);
+  const b = comparable(existing);
+  const sorted = (value) => {
+    if (Array.isArray(value)) return value.map(sorted);
+    if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])]));
+    return value;
+  };
+  return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+}
+
+function ensureRules(repo, ownerId, appId, apply) {
+  const list = paged(repoPath(repo, "rulesets?per_page=100"));
+  for (const expected of branchRules(ownerId, appId)) {
+    const matches = list.filter((rule) => rule.name === expected.name && rule.source_type === "Repository" &&
+      rule.source.toLowerCase() === repo.toLowerCase());
+    const endpoint = repoPath(repo, "rulesets");
+    if (matches.length > 1) throw new Error(`Multiple rulesets named ${expected.name}`);
+    let observed = matches.length ? api(`${endpoint}/${matches[0].id}`) : null;
+    if (!observed && apply) {
+      const created = api(endpoint, "POST", expected);
+      observed = api(`${endpoint}/${created.id}`);
+    }
+    if (!observed || !rulesMatch(expected, observed)) {
+      throw new Error(`${repo} requires owner verification of ruleset ${expected.name}`);
+    }
+  }
+}
+
+function environmentPolicies(repo, env) {
+  const endpoint = repoPath(repo, `environments/${env}`);
+  const settings = api(endpoint);
+  const policies = api(`${endpoint}/deployment-branch-policies`).branch_policies;
+  return { settings, policies };
+}
+
+export function environmentIsMainOnly({ settings, policies }) {
+  return settings.deployment_branch_policy?.custom_branch_policies === true &&
+    settings.deployment_branch_policy?.protected_branches === false &&
+    policies.length === 1 && policies[0].name === "main" && policies[0].type === "branch";
+}
+
+function ensureEnvironment(repo, env) {
+  const endpoint = repoPath(repo, `environments/${env}`);
+  let settings;
+  try { settings = api(endpoint); }
+  catch (error) {
+    if (!/HTTP 404\b/.test(error.message)) throw error;
+    settings = api(endpoint, "PUT", { deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } });
+  }
+  const policy = settings.deployment_branch_policy;
+  if (policy?.custom_branch_policies === true && policy.protected_branches === false) {
+    const { branch_policies } = api(`${endpoint}/deployment-branch-policies`);
+    if (branch_policies.length === 0) api(`${endpoint}/deployment-branch-policies`, "POST", { name: "main", type: "branch" });
+  }
+  if (!environmentIsMainOnly(environmentPolicies(repo, env))) {
+    throw new Error(`${repo}/${env} must allow only the main branch`);
+  }
+}
+
+function secretRecords(repo, env) {
+  const args = ["secret", "list", "--repo", repo, "--app", "actions", "--json", "name,updatedAt"];
+  return JSON.parse(gh(env ? [...args, "--env", env] : args));
+}
+
+function secrets(repo, env) {
+  return new Set(secretRecords(repo, env).map(({ name }) => name));
+}
+
+function putSecret(repo, name, env, value) {
+  if (!secrets(repo, env).has(name)) gh(["secret", "set", name, "--repo", repo, "--env", env], value);
+}
+
+function variableRecords(repo) {
+  return JSON.parse(gh(["variable", "list", "--repo", repo, "--json", "name,value,updatedAt"]));
+}
+
+function variables(repo) {
+  return Object.fromEntries(variableRecords(repo).map(({ name, value }) => [name, value]));
+}
+
+export function setupIsFresh(startedAt, settings) {
+  const started = Date.parse(startedAt);
+  return Number.isFinite(started) && settings.every(({ updatedAt }) => {
+    const changed = Date.parse(updatedAt);
+    return Number.isFinite(changed) && changed <= started;
+  });
+}
+
+function setVariable(repo, name, value) {
+  gh(["variable", "set", name, "--repo", repo, "--body", value]);
+}
+
+function assertSecretScopes(repo) {
+  const repository = secrets(repo);
+  if (scopedSecrets.some((name) => repository.has(name))) {
+    throw new Error(`Move existing factory credentials into their protected environments for ${repo}`);
+  }
+  const publish = secrets(repo, "factory-publish");
+  const model = secrets(repo, "factory-model");
+  if (["FACTORY_APP_KEY", "FACTORY_IDENTITIES", "FACTORY_REVIEW_KEY"].some((name) => model.has(name)) ||
+      ["OPENCODE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"].some((name) => publish.has(name))) {
+    throw new Error(`${repo} has credentials in the wrong environment`);
+  }
+  return { publish, model };
+}
+
+function applyReviewPolicy(repo, apply) {
+  execFileSync(process.execPath, [join(runtime, "scripts/factory/actions-policy.mjs"), ...(apply ? ["--apply"] : [])],
+    { cwd: runtime, env: { ...process.env, GH_HOST: "github.com", GITHUB_REPOSITORY: repo },
+      stdio: ["ignore", "pipe", "pipe"] });
+}
+
+function ensureLabels(repo) {
+  const labels = new Set(paged(repoPath(repo, "labels?per_page=100")).map(({ name }) => name));
+  for (const name of DELIVERY_LABELS) if (!labels.has(name)) {
+    api(repoPath(repo, "labels"), "POST", { name, color: "4670a8" });
+  }
+}
+
+export async function enrollmentApp(repo, id, key) {
+  const jwt = appJwt(id, key);
+  const app = await appApi("app", jwt);
+  if (app.id !== Number(id)) throw new Error("The private key did not resolve to the selected App");
+  let installation;
+  try { installation = await appApi(repoPath(repo, "installation"), jwt); }
+  catch (error) { throw new Error(`Select ${repo} on ${installUrl(app.slug)}. ${error.message}`); }
+  const problems = installationProblems(app, installation, repo);
+  if (problems.length) throw new Error(problems.join("\n"));
+  return app;
+}
+
+export function enroll(repo, { app, appKey, model, modelKey }) {
+  const owner = api("user");
+  const plan = enrollmentPlan(repo, model);
+  const current = variables(repo);
+  if (current.FACTORY_PAUSED === "false") throw new Error(`Pause ${repo} before changing its enrollment`);
+  if (current.FACTORY_AUTOMERGE === "true" || current.FACTORY_AUXILIARY === "true") {
+    throw new Error(`Disable automerge and auxiliary workflows before enrolling ${repo}`);
+  }
+  if (!current.FACTORY_PAUSED) setVariable(repo, "FACTORY_PAUSED", "true");
+  if (!plan.configMerged) {
+    const pr = configPullRequest(repo, owner.login);
+    return { repo, configPullRequest: pr, paused: true, next: "Merge the reviewed config PR and repeat enrollment" };
+  }
+
+  const head = api(repoPath(repo, "branches/main")).commit.sha;
+  const scoped = {
+    FACTORY_APP_ID: String(app.id), FACTORY_APP_SLUG: app.slug, FACTORY_MODEL: model,
+    FACTORY_RUNTIME_SHA: current.FACTORY_RUNTIME_SHA || head, FACTORY_OWNER: owner.login,
+  };
+  for (const [name, value] of Object.entries(scoped)) {
+    if (current[name] && current[name] !== value) throw new Error(`${repo} already has a different ${name}`);
+  }
+  for (const env of factoryEnvironments) ensureEnvironment(repo, env);
+  const existing = assertSecretScopes(repo);
+  if (!modelKey && !existing.model.has(plan.providerSecret)) throw new Error("Supply a model key file or configure the model environment");
+  ensureRules(repo, owner.id, app.id, true);
+  applyReviewPolicy(repo, true);
+  ensureLabels(repo);
+  putSecret(repo, "FACTORY_APP_KEY", "factory-publish", appKey);
+  putSecret(repo, "FACTORY_REVIEW_KEY", "factory-publish", randomBytes(32).toString("hex"));
+  if (modelKey) putSecret(repo, plan.providerSecret, "factory-model", modelKey);
+  for (const [name, value] of Object.entries(scoped)) if (!current[name]) setVariable(repo, name, value);
+  return { repo, paused: true, ...scoped };
+}
+
+export function doctor(repo) {
+  repositoryInfo(repo);
+  if (!readyForEnrollment(defaultTree(repo))) throw new Error(`${repo} has no merged bootstrap`);
+  const vars = variables(repo);
+  const owner = api("user");
+  if (!vars.FACTORY_RUNTIME_SHA || !sha.test(vars.FACTORY_RUNTIME_SHA) ||
+      !/^\d+$/.test(vars.FACTORY_APP_ID ?? "") || !vars.FACTORY_APP_SLUG || vars.FACTORY_OWNER !== owner.login ||
+      vars.FACTORY_AUTOMERGE === "true" || vars.FACTORY_AUXILIARY === "true") {
+    throw new Error("Enrollment variables are missing or unsafe for the pilot");
+  }
+  const comparison = api(repoPath(repo, `compare/${vars.FACTORY_RUNTIME_SHA}...main`));
+  if (!["identical", "ahead"].includes(comparison.status)) throw new Error("The pinned runtime must be on main");
+  for (const env of factoryEnvironments) {
+    if (!environmentIsMainOnly(environmentPolicies(repo, env))) throw new Error(`${env} must allow only main`);
+  }
+  const { publish, model } = assertSecretScopes(repo);
+  if (!publish.has("FACTORY_APP_KEY") || !publish.has("FACTORY_REVIEW_KEY") || !model.has(providerSecret(vars.FACTORY_MODEL))) {
+    throw new Error("Required credentials are missing from the protected environments");
+  }
+  ensureRules(repo, owner.id, Number(vars.FACTORY_APP_ID), false);
+  const pinned = api(repoPath(repo, `contents/factory.yaml?ref=${vars.FACTORY_RUNTIME_SHA}`));
+  if (pinned.encoding !== "base64" || typeof pinned.content !== "string") {
+    throw new Error("The runtime pin does not contain a readable factory policy");
+  }
+  const config = applyFactoryEnvOverrides(parseSimpleYaml(Buffer.from(pinned.content, "base64").toString("utf8")), vars);
+  const problems = setupProblems(config, api(repoPath(repo, "rules/branches/main")), vars.FACTORY_APP_ID);
+  if (problems.length) throw new Error(problems.join("\n"));
+  const policyFile = join(runtime, "scripts/factory/actions-policy.mjs");
+  const policy = JSON.parse(execFileSync(process.execPath, [policyFile], { cwd: runtime,
+    env: { ...process.env, GH_HOST: "github.com", GITHUB_REPOSITORY: repo }, encoding: "utf8" }));
+  if (policy.action !== "unchanged") throw new Error("Apply the trusted review event policy");
+  return vars;
+}
+
+export function startSetupCheck(repo) {
+  return gh(["workflow", "run", "factory-setup.yml", "--repo", repo, "--ref", "main"]);
+}
+
+export function activate(repo, issue, setupRun) {
+  const vars = doctor(repo);
+  if (!/^[1-9]\d*$/.test(issue) || !/^[1-9]\d*$/.test(setupRun)) throw new Error("Specify a pilot issue and successful setup run ID");
+  if (vars.FACTORY_PAUSED === "false" && vars.FACTORY_PILOT_ISSUE === issue) return { repo, issue, active: true };
+  if (vars.FACTORY_PAUSED !== "true") throw new Error("Activation requires a paused installation");
+  const run = api(repoPath(repo, `actions/runs/${setupRun}`));
+  const jobs = api(repoPath(repo, `actions/runs/${setupRun}/jobs?per_page=100`)).jobs;
+  const main = api(repoPath(repo, "branches/main")).commit.sha;
+  const relevantVariables = new Set(["FACTORY_APP_ID", "FACTORY_APP_SLUG", "FACTORY_MODEL", "FACTORY_RUNTIME_SHA", "FACTORY_OWNER"]);
+  const settings = [
+    ...variableRecords(repo).filter(({ name }) => relevantVariables.has(name)),
+    ...secretRecords(repo, "factory-publish").filter(({ name }) => name === "FACTORY_APP_KEY" || name === "FACTORY_REVIEW_KEY"),
+    ...secretRecords(repo, "factory-model").filter(({ name }) => name === providerSecret(vars.FACTORY_MODEL)),
+  ];
+  if (!setupIsFresh(run.run_started_at, settings)) throw new Error("Run setup again after changing the runtime or credentials");
+  if (run.path !== ".github/workflows/factory-setup.yml" || run.head_branch !== "main" ||
+      run.head_sha !== main || run.event !== "workflow_dispatch" || run.conclusion !== "success" ||
+      !jobs.some(({ name, conclusion }) => name === "model" && conclusion === "success") ||
+      jobs.filter(({ name, conclusion }) => name.startsWith("doctor (") && conclusion === "success").length !== 9) {
+    throw new Error("Run factory setup on the current main and verify all roles and model configuration");
+  }
+  const target = api(repoPath(repo, `issues/${issue}`));
+  if (target.state !== "open" || target.pull_request) throw new Error("Select an open issue for the pilot");
+  if (target.labels.some(({ name }) => name === "ready-for-agent")) {
+    throw new Error("Select an unoffered pilot issue and apply its owner offer after activation");
+  }
+  setVariable(repo, "FACTORY_PILOT_ISSUE", issue);
+  setVariable(repo, "FACTORY_PAUSED", "false");
+  const applied = variables(repo);
+  if (applied.FACTORY_PAUSED !== "false" || applied.FACTORY_PILOT_ISSUE !== issue) {
+    throw new Error("Activation did not match read-back");
+  }
+  return { repo, issue, active: true };
+}

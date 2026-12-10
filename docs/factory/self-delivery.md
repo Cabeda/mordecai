@@ -6,7 +6,8 @@ review job checks out the same owner-selected 40-character
 default-branch commit. It never replaces the runtime checkout.
 
 - **Implementation** runs in a container with a read-only runtime mount and
-  issue snapshot. The model container receives provider credentials only.
+  issue snapshot. The model can edit candidate files. A separate container
+  without credentials creates the commit and bundle.
 - **Validation** inspects the bounded bundle and runs the pinned gate against
   that candidate in a fresh container without network or credentials.
 - **Publication** rechecks the owner offer, default branch and validated head
@@ -42,4 +43,58 @@ partial publication, then checks that a retry finishes the existing PR.
 
 Each admitted model attempt reserves a ledger entry before inference. A crashed
 attempt consumes its issue and UTC-day slots. An authenticated owner
-`/factory resume` resets the issue counter. The daily limit still applies.
+`/factory resume` resets the issue counter. The daily limit still applies. During the pilot,
+remove `factory:blocked` and reapply `ready-for-agent` as the owner after
+resolving the cause and waiting for the UTC-day budget to reopen.
+
+## Local GitHub App onboarding
+
+Use Node.js 24 and an owner-authenticated `gh` session. Use a reviewed checkout
+of this repository as the enrollment source.
+
+1. For a new App, run
+   `node scripts/factory/onboard.mjs register --name 'Mordecai Factory' --key-file /path/to/new.pem`.
+   Open the printed local URL and finish registration on GitHub. The installer
+   writes the App key to the new local file with mode `0600`. Use the printed
+   numeric App ID for enrollment.
+2. For an existing App, run
+   `node scripts/factory/onboard.mjs existing --app-slug APP_SLUG`.
+   Open the resulting installation page. Use its numeric App ID and a local
+   private key it already owns.
+3. On GitHub, choose **Only select repositories** and approve each intended
+   repository. The installer checks the App's access and permissions for each
+   selected repository.
+4. Preview enrollment with
+   `node scripts/factory/onboard.mjs enroll --repo OWNER/REPO --model PROVIDER/MODEL --dry-run`.
+   To apply it, add `--apply --app-id APP_ID --key-file /path/to/app.pem`.
+   Supply the provider key with `--model-key-file /path/to/model-key`
+   or configure it in the repository's `factory-model` environment.
+    Repeat `--repo` and add `--share-app-key` to enroll several repositories
+   owned by the same account. Each repository's administrators and trusted
+   workflows must be trusted with all installations on the shared App.
+   Use separate Apps across ownership boundaries.
+5. For a new consumer, review and merge the draft config PR, then repeat
+   enrollment while paused. Repositories with overlapping files need a
+   reviewed integration PR. Inspect the dry-run conflicts for those paths.
+   The owner needs a Git transport allowed to push workflow files, such as SSH
+   or an OAuth credential with the `workflow` scope.
+   Enrollment preserves existing secrets and creates independent review
+   signing keys for repositories that have none.
+6. Run `node scripts/factory/onboard.mjs setup --repo OWNER/REPO`. This
+   validates owner-only updates, source-bound checks, and protected
+   environments before dispatching the setup workflow. Wait for the
+   workflow to verify all role tokens and provider-key configuration.
+7. For the pilot, run
+   `node scripts/factory/onboard.mjs activate --repo OWNER/REPO --pilot ISSUE --setup-run RUN_ID`.
+   Apply `ready-for-agent` as the owner after activation. In Mordecai,
+   use the documentation pilot [#16](https://github.com/Cabeda/mordecai/issues/16).
+
+The bootstrap installer expects GitHub.com and a `main` default branch.
+Consumers review their own validation commands before activation. Register
+each app and install it through GitHub's consent screens.
+
+
+After the pilot PR merges and its run evidence is recorded, pause and remove
+the pilot issue restriction before admitting roadmap issues. Offer #5 through
+#12 in numeric order, one at a time after the preceding change has merged.
+Keep manual merges and the one-change limit during this rollout.

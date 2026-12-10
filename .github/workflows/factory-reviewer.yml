@@ -15,6 +15,7 @@ permissions: {}
 env:
   RUNTIME_SHA: ${{ vars.FACTORY_RUNTIME_SHA }}
   FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
+  FACTORY_OWNER: ${{ vars.FACTORY_OWNER }}
   FACTORY_MODEL: ${{ vars.FACTORY_MODEL }}
   RUNNER_IMAGE: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
 
@@ -101,6 +102,7 @@ jobs:
           base="$(jq -er .baseRefOid context/pr.json)"
           [[ "$sha" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[0-9a-f]{40}$ ]]
           if [[ -n "$EVENT_HEAD" && "$EVENT_HEAD" != "$sha" ]]; then exit 0; fi
+          gh auth setup-git --hostname github.com
           git -C runtime fetch --no-tags origin "$sha" "$base"
           git -C runtime diff --no-ext-diff "$base...$sha" > context/diff.patch
           test "$(wc -c < context/pr.json)" -le 262144

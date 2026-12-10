@@ -79,6 +79,7 @@ export function inspectHandoff(dir: string, repo: string, issue: string, base: s
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [command, ...args] = process.argv.slice(2);
   if (command === "stage" && args.length === 2) stageHandoff(args[0], args[1]);
+  else if (command === "branch" && args.length === 1) console.log(issueBranch(args[0]));
   else if (command === "inspect" && args.length === 4) console.log(inspectHandoff(args[0], args[1], args[2], args[3]));
-  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | inspect HANDOFF REPO ISSUE BASE");
+  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | branch ISSUE | inspect HANDOFF REPO ISSUE BASE");
 }

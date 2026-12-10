@@ -1,0 +1,155 @@
+import { createSign, randomBytes, timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { writeFileSync } from "node:fs";
+
+export const APP_PERMISSIONS = {
+  actions: "read",
+  checks: "write",
+  contents: "write",
+  issues: "write",
+  pull_requests: "write",
+};
+
+const slugPattern = /^[a-z0-9][a-z0-9-]*$/i;
+const github = "https://github.com";
+
+export function installUrl(slug) {
+  if (!slugPattern.test(slug)) throw new Error("Invalid App slug");
+  return `${github}/apps/${slug}/installations/new`;
+}
+
+export function buildManifest(name, callback) {
+  if (!name || name.length > 34) throw new Error("Choose a GitHub App name of up to 34 characters");
+  const url = new URL(callback);
+  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== "/callback" || !url.port) {
+    throw new Error("The callback must use the installer's loopback listener");
+  }
+  return {
+    name, url: `${github}/Cabeda/mordecai`, redirect_url: url.href,
+    hook_attributes: { active: false }, public: false,
+    default_permissions: APP_PERMISSIONS, default_events: [],
+  };
+}
+
+export function verifyRegistration(params, expected) {
+  const values = params.getAll("state");
+  const state = values[0] ?? "";
+  const codes = params.getAll("code");
+  const code = codes[0] ?? "";
+  if (values.length !== 1 || codes.length !== 1 || !/^[a-f0-9]{64}$/.test(state) ||
+      !/^[a-f0-9]{64}$/.test(expected) || !timingSafeEqual(Buffer.from(state), Buffer.from(expected)) ||
+      !/^[\w-]{8,300}$/.test(code)) throw new Error("Invalid registration callback");
+  return code;
+}
+
+export function appJwt(id, pem, now = Math.floor(Date.now() / 1000)) {
+  if (!/^\d+$/.test(String(id))) throw new Error("Use the numeric GitHub App ID");
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const head = encode({ alg: "RS256", typ: "JWT" });
+  const body = encode({ iat: now - 60, exp: now + 540, iss: String(id) });
+  const payload = `${head}.${body}`;
+  return `${payload}.${createSign("RSA-SHA256").update(payload).sign(pem).toString("base64url")}`;
+}
+
+export async function appApi(path, token, method = "GET") {
+  const response = await fetch(`https://api.github.com/${path}`, {
+    redirect: "error", method,
+    headers: {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw new Error(`GitHub App API returned HTTP ${response.status}`);
+  return response.json();
+}
+
+export function verifySharedApp(repos, approved) {
+  if (repos.length < 2) return;
+  const owners = new Set(repos.map((repo) => repo.split("/")[0].toLowerCase()));
+  if (owners.size !== 1 || !approved) {
+    throw new Error("Shared App enrollment requires one repository owner and --share-app-key. Use separate Apps for separate owners.");
+  }
+}
+
+export function installationProblems(app, installation, repo) {
+  const problems = [];
+  if (installation.app_id !== app.id || installation.suspended_at ||
+      installation.repository_selection !== "selected" ||
+      installation.account?.login?.toLowerCase() !== repo.split("/")[0].toLowerCase()) {
+    problems.push("Install the App on the repository owner account using Only select repositories");
+  }
+  for (const [permission, level] of Object.entries(APP_PERMISSIONS)) {
+    if (installation.permissions?.[permission] !== level) {
+      problems.push(`The installation requires ${permission}:${level}`);
+    }
+  }
+  for (const permission of ["administration", "workflows"]) {
+    if (app.permissions?.[permission] || installation.permissions?.[permission]) {
+      problems.push(`Use an App without the ${permission} permission`);
+    }
+  }
+  return problems;
+}
+
+export async function registerApp({ name, organization, keyFile }) {
+  if (organization && !slugPattern.test(organization)) throw new Error("Invalid organization name");
+  const endpoint = organization ? `${github}/organizations/${organization}/settings/apps/new` : `${github}/settings/apps/new`;
+  const state = randomBytes(32).toString("hex");
+  let complete;
+  let fail;
+  const result = new Promise((resolve, reject) => { complete = resolve; fail = reject; });
+  let origin;
+  let consumed = false;
+  const escape = (text) => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  const server = createServer(async (request, response) => {
+    response.setHeader("Content-Type", "text/html; charset=utf-8");
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Referrer-Policy", "no-referrer");
+    response.setHeader("Content-Security-Policy", "default-src 'none'; form-action https://github.com; frame-ancestors 'none'");
+    if (request.method !== "GET" || request.headers.host !== new URL(origin).host) {
+      response.writeHead(400).end("Invalid request");
+      return;
+    }
+    const url = new URL(request.url, origin);
+    if (url.pathname === "/") {
+      const manifest = escape(JSON.stringify(buildManifest(name, `${origin}/callback`)));
+      response.end(`<!doctype html><meta charset="utf-8"><title>Register Mordecai</title>
+        <form action="${endpoint}?state=${state}" method="post"><input type="hidden" name="manifest" value="${manifest}">
+        <button>Continue to GitHub</button></form>`);
+      return;
+    }
+    if (url.pathname !== "/callback" || consumed) {
+      response.writeHead(404).end("Registration expired");
+      return;
+    }
+    let code;
+    try { code = verifyRegistration(url.searchParams, state); }
+    catch {
+      response.writeHead(400).end("Invalid registration callback");
+      return;
+    }
+    consumed = true;
+    try {
+      const app = await appApi(`app-manifests/${encodeURIComponent(code)}/conversions`, undefined, "POST");
+      const url = installUrl(app.slug);
+      if (!Number.isSafeInteger(app.id) || typeof app.pem !== "string") throw new Error("GitHub did not return valid App credentials");
+      writeFileSync(keyFile, app.pem, { mode: 0o600, flag: "wx" });
+      response.end(`<!doctype html><meta charset="utf-8"><title>Install Mordecai</title>
+        <a href="${url}">Install the App and select repositories</a>`);
+      complete({ id: app.id, slug: app.slug, url });
+    } catch (error) {
+      response.writeHead(500).end("Registration failed. Check the local installer.");
+      fail(error);
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  origin = `http://127.0.0.1:${server.address().port}`;
+  console.log(`Open ${origin} to register the App on GitHub.`);
+  const timer = setTimeout(() => fail(new Error("Local registration expired after ten minutes")), 600_000);
+  try { return await result; }
+  finally { clearTimeout(timer); server.close(); server.closeIdleConnections(); }
+}
