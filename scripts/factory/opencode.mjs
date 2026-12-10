@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import console from "node:console";
 import { env } from "node:process";
@@ -68,7 +68,7 @@ function reportUsage(config) {
   }
 }
 
-if (argv[1] && import.meta.url === pathToFileURL(argv[1]).href) {
+if (argv[1] && import.meta.url === pathToFileURL(realpathSync(argv[1])).href) {
   if (argv[2] === "package") { console.log(opencodeArgs([])[3]); process.exit(0); }
   if (argv[2] === "config") { console.log(JSON.stringify(opencodeConfig())); process.exit(0); }
   const config = loadConfig();

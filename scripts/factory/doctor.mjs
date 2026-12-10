@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { loadConfig, resolveRole } from "./config.mjs";
 
@@ -24,4 +25,4 @@ function main() {
   if (problems.length) process.exitCode = 1;
   else console.log("Role identities and main review requirements are configured. Run a disposable end-to-end change to verify delivery.");
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();

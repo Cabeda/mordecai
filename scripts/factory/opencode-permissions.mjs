@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import console from "node:console";
 import { argv, env, platform } from "node:process";
 import { pathToFileURL } from "node:url";
@@ -57,7 +58,7 @@ function verifyProfiles(agents, verify) {
   });
 }
 export function verifyCoreProfiles() { return verifyProfiles(["factory", "fixer", "reviewer"], verifyCore); }
-if (argv[1] && import.meta.url === pathToFileURL(argv[1]).href) {
+if (argv[1] && import.meta.url === pathToFileURL(realpathSync(argv[1])).href) {
   if (argv[2] && !["sweeper", "janitor"].includes(argv[2])) throw new Error("Unknown maintenance role");
   console.log(JSON.stringify(argv[2] ? verifyProfiles([argv[2]], verifyMaintenance) : verifyCoreProfiles()));
 }

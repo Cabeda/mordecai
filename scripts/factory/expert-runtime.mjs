@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import console from "node:console";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
 import { env, argv, cwd } from "node:process";
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -79,4 +79,4 @@ function main() {
   writeFileSync(".factory-daily/runtime-preflight.json", JSON.stringify({ package: `@opencode/cli@${runtime.runtimeVersion}`, version, evaluation: "Loaded rules checked with documented V2 whole-value matching", profiles: results }, null, 2));
   console.log(`Verified ${results.length} effective factory runtime profiles without model calls`);
 }
-if (argv[1] && import.meta.url === pathToFileURL(argv[1]).href) main();
+if (argv[1] && import.meta.url === pathToFileURL(realpathSync(argv[1])).href) main();

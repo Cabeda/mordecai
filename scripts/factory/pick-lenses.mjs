@@ -41,5 +41,5 @@ if (argvIsMain()) {
 }
 
 function argvIsMain() {
-  return import.meta.url === pathToFileURL(process.argv[1] ?? "").href;
+  return import.meta.url === (process.argv[1] ? pathToFileURL(realpathSync(process.argv[1])).href : "");
 }

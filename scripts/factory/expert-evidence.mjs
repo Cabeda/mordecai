@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { argv, cwd, env } from "node:process";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -39,7 +39,7 @@ export function evidenceCommand(args, config = loadConfig(), root = cwd(), repos
   const session = createHash("sha256").update(root).digest("hex").slice(0, 12);
   return ["npm", ["exec", "--yes", "--package", `agent-browser@${version}`, "--", "agent-browser", "--session", `factory-${session}`, ...command]];
 }
-if (argv[1] && import.meta.url === pathToFileURL(argv[1]).href) {
+if (argv[1] && import.meta.url === pathToFileURL(realpathSync(argv[1])).href) {
   const [command, args] = evidenceCommand(argv.slice(2));
   mkdirSync(".factory-daily/evidence", { recursive: true });
   try { execFileSync(command, args, { stdio: "inherit" }); }
