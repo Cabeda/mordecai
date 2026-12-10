@@ -13,6 +13,10 @@ concurrency:
   cancel-in-progress: false
 jobs:
   monitor:
+    # Same activation gate as every other factory role: when paused this
+    # repo has no factory.yaml or App credentials for the token step to
+    # load, so running only manufactures a failure (see janitor/fix-loop).
+    if: vars.FACTORY_PAUSED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
