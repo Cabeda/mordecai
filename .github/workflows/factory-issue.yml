@@ -108,10 +108,7 @@ jobs:
           git -C candidate update-ref refs/remotes/origin/main "$BASE_SHA"
           printf '%s\n' '.factory-context/' >> candidate/.git/info/exclude
           mkdir candidate/.factory-context package
-          branch="$(node --input-type=module -e '
-            import { issueBranch } from "./runtime/scripts/factory/trusted-handoff.ts";
-            console.log(issueBranch(process.env.ISSUE));
-          ')"
+          branch="$(node runtime/scripts/factory/trusted-handoff.ts branch "$ISSUE")"
           git -C candidate switch --create "$branch" origin/main
       - name: Implement in an isolated workspace
         id: agent
