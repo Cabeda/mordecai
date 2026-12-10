@@ -66,6 +66,14 @@ export async function appApi(path, token, method = "GET") {
   return response.json();
 }
 
+export function verifySharedApp(repos, approved) {
+  if (repos.length < 2) return;
+  const owners = new Set(repos.map((repo) => repo.split("/")[0].toLowerCase()));
+  if (owners.size !== 1 || !approved) {
+    throw new Error("Shared App enrollment requires one repository owner and --share-app-key. Use separate Apps for separate owners.");
+  }
+}
+
 export function installationProblems(app, installation, repo) {
   const problems = [];
   if (installation.app_id !== app.id || installation.suspended_at ||

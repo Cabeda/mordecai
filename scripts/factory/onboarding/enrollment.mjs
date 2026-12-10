@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DELIVERY_LABELS, setupProblems } from "../doctor.mjs";
-import { loadConfig } from "../config.mjs";
+import { applyFactoryEnvOverrides } from "../config.mjs";
+import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { appApi, appJwt, installationProblems, installUrl } from "./github-app.mjs";
 
 const runtime = fileURLToPath(new URL("../../../", import.meta.url));
@@ -59,7 +60,11 @@ export function providerSecret(model) {
 }
 
 function git(cwd, args) {
-  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  try {
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  } catch (error) {
+    throw new Error(`git ${args[0]} failed: ${error.stderr?.toString("utf8").trim() || error.message}`);
+  }
 }
 
 function defaultTree(repo) {
@@ -88,6 +93,22 @@ export function enrollmentPlan(repo, model) {
     labels: DELIVERY_LABELS, providerSecret: secret, paused: true, automerge: false, concurrentChanges: 1 };
 }
 
+export function safeDestination(root, path, gitlinks = new Set()) {
+  const segments = path.split("/");
+  if (segments.some((part) => !part || part === "." || part === "..")) {
+    throw new Error("Invalid enrollment path");
+  }
+  for (const [index] of segments.entries()) {
+    const relative = segments.slice(0, index + 1).join("/");
+    const stat = lstatSync(join(root, relative), { throwIfNoEntry: false });
+    if (gitlinks.has(relative) || stat?.isSymbolicLink() ||
+        (stat && (index === segments.length - 1 ? !stat.isFile() : !stat.isDirectory()))) {
+      throw new Error(`Unsafe enrollment path: ${relative}`);
+    }
+  }
+  return join(root, path);
+}
+
 export function configPullRequest(repo, owner) {
   const open = JSON.parse(gh(["pr", "list", "--repo", repo, "--state", "open", "--head", branchName, "--json", "url"]));
   if (open.length) return open[0].url;
@@ -99,10 +120,16 @@ export function configPullRequest(repo, owner) {
   try {
     gh(["repo", "clone", repo, cwd, "--", "--branch", "main"]);
     git(cwd, ["switch", "--create", branchName]);
-    for (const file of templatePaths()) {
-      if (existsSync(join(cwd, file))) throw new Error(`Existing file requires an owner-reviewed integration: ${file}`);
-      mkdirSync(dirname(join(cwd, file)), { recursive: true });
-      copyFileSync(join(runtime, file), join(cwd, file));
+    const gitlinks = new Set(git(cwd, ["ls-files", "--stage", "-z"]).split("\0")
+      .filter((entry) => entry.startsWith("160000 ")).map((entry) => entry.split("\t")[1]));
+    const targets = templatePaths().map((file) => [file, safeDestination(cwd, file, gitlinks)]);
+    const ignore = safeDestination(cwd, ".gitignore", gitlinks);
+    for (const [file, target] of targets) {
+      if (lstatSync(target, { throwIfNoEntry: false })) {
+        throw new Error(`Existing file requires an owner-reviewed integration: ${file}`);
+      }
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(join(runtime, file), target);
     }
     const policy = execFileSync("git", ["show", "HEAD:factory.yaml"], { cwd: runtime, encoding: "utf8" });
     writeFileSync(join(cwd, "factory.yaml"), policy.replace(/^owner: .*$/m, `owner: ${owner}`));
@@ -201,29 +228,50 @@ export function environmentIsMainOnly({ settings, policies }) {
 }
 
 function ensureEnvironment(repo, env) {
-  const list = api(repoPath(repo, "environments")).environments;
-  if (!list.some(({ name }) => name === env)) {
-    const endpoint = repoPath(repo, `environments/${env}`);
-    api(endpoint, "PUT", { deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } });
-    api(`${endpoint}/deployment-branch-policies`, "POST", { name: "main", type: "branch" });
+  const endpoint = repoPath(repo, `environments/${env}`);
+  let settings;
+  try { settings = api(endpoint); }
+  catch (error) {
+    if (!/HTTP 404\b/.test(error.message)) throw error;
+    settings = api(endpoint, "PUT", { deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } });
+  }
+  const policy = settings.deployment_branch_policy;
+  if (policy?.custom_branch_policies === true && policy.protected_branches === false) {
+    const { branch_policies } = api(`${endpoint}/deployment-branch-policies`);
+    if (branch_policies.length === 0) api(`${endpoint}/deployment-branch-policies`, "POST", { name: "main", type: "branch" });
   }
   if (!environmentIsMainOnly(environmentPolicies(repo, env))) {
     throw new Error(`${repo}/${env} must allow only the main branch`);
   }
 }
 
+function secretRecords(repo, env) {
+  const args = ["secret", "list", "--repo", repo, "--app", "actions", "--json", "name,updatedAt"];
+  return JSON.parse(gh(env ? [...args, "--env", env] : args));
+}
+
 function secrets(repo, env) {
-  const args = ["secret", "list", "--repo", repo, "--app", "actions", "--json", "name"];
-  return new Set(JSON.parse(gh(env ? [...args, "--env", env] : args)).map(({ name }) => name));
+  return new Set(secretRecords(repo, env).map(({ name }) => name));
 }
 
 function putSecret(repo, name, env, value) {
   if (!secrets(repo, env).has(name)) gh(["secret", "set", name, "--repo", repo, "--env", env], value);
 }
 
+function variableRecords(repo) {
+  return JSON.parse(gh(["variable", "list", "--repo", repo, "--json", "name,value,updatedAt"]));
+}
+
 function variables(repo) {
-  return Object.fromEntries(JSON.parse(gh(["variable", "list", "--repo", repo, "--json", "name,value"]))
-    .map(({ name, value }) => [name, value]));
+  return Object.fromEntries(variableRecords(repo).map(({ name, value }) => [name, value]));
+}
+
+export function setupIsFresh(startedAt, settings) {
+  const started = Date.parse(startedAt);
+  return Number.isFinite(started) && settings.every(({ updatedAt }) => {
+    const changed = Date.parse(updatedAt);
+    return Number.isFinite(changed) && changed <= started;
+  });
 }
 
 function setVariable(repo, name, value) {
@@ -324,7 +372,11 @@ export function doctor(repo) {
     throw new Error("Required credentials are missing from the protected environments");
   }
   ensureRules(repo, owner.id, Number(vars.FACTORY_APP_ID), false);
-  const config = loadConfig();
+  const pinned = api(repoPath(repo, `contents/factory.yaml?ref=${vars.FACTORY_RUNTIME_SHA}`));
+  if (pinned.encoding !== "base64" || typeof pinned.content !== "string") {
+    throw new Error("The runtime pin does not contain a readable factory policy");
+  }
+  const config = applyFactoryEnvOverrides(parseSimpleYaml(Buffer.from(pinned.content, "base64").toString("utf8")), vars);
   const problems = setupProblems(config, api(repoPath(repo, "rules/branches/main")), vars.FACTORY_APP_ID);
   if (problems.length) throw new Error(problems.join("\n"));
   const policyFile = join(runtime, "scripts/factory/actions-policy.mjs");
@@ -346,6 +398,13 @@ export function activate(repo, issue, setupRun) {
   const run = api(repoPath(repo, `actions/runs/${setupRun}`));
   const jobs = api(repoPath(repo, `actions/runs/${setupRun}/jobs?per_page=100`)).jobs;
   const main = api(repoPath(repo, "branches/main")).commit.sha;
+  const relevantVariables = new Set(["FACTORY_APP_ID", "FACTORY_APP_SLUG", "FACTORY_MODEL", "FACTORY_RUNTIME_SHA", "FACTORY_OWNER"]);
+  const settings = [
+    ...variableRecords(repo).filter(({ name }) => relevantVariables.has(name)),
+    ...secretRecords(repo, "factory-publish").filter(({ name }) => name === "FACTORY_APP_KEY" || name === "FACTORY_REVIEW_KEY"),
+    ...secretRecords(repo, "factory-model").filter(({ name }) => name === providerSecret(vars.FACTORY_MODEL)),
+  ];
+  if (!setupIsFresh(run.run_started_at, settings)) throw new Error("Run setup again after changing the runtime or credentials");
   if (run.path !== ".github/workflows/factory-setup.yml" || run.head_branch !== "main" ||
       run.head_sha !== main || run.event !== "workflow_dispatch" || run.conclusion !== "success" ||
       !jobs.some(({ name, conclusion }) => name === "model" && conclusion === "success") ||
