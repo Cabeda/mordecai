@@ -90,7 +90,7 @@ jobs:
   # picker and owner/event paths hold the same workflow lock through publication.
   pick:
     if: >-
-      vars.FACTORY_PAUSED != 'true' && vars.FACTORY_APP_ID != '' &&
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != '' && inputs.pr == '' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
@@ -133,7 +133,7 @@ jobs:
     runs-on: ubuntu-latest
     if: >-
       always() && !cancelled() &&
-      vars.FACTORY_PAUSED != 'true' &&
+      vars.FACTORY_PAUSED == 'false' &&
       vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != '' &&
       (needs.pick.outputs.pr != '' ||
@@ -174,7 +174,7 @@ jobs:
   ledger:
     runs-on: ubuntu-latest
     if: >-
-      vars.FACTORY_PAUSED != 'true' &&
+      vars.FACTORY_PAUSED == 'false' &&
       vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != '' &&
       inputs.pr != '' &&
@@ -195,11 +195,11 @@ jobs:
       run: ${{ steps.budget.outputs.run }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
 
@@ -294,7 +294,7 @@ jobs:
       issues: write
     timeout-minutes: 70
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -309,19 +309,9 @@ jobs:
           git config user.name "convocarados-factory[bot]"
           git config user.email "convocarados-factory[bot]@users.noreply.github.com"
 
-      - uses: pnpm/action-setup@v6
-        with:
-          run_install: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile --prefer-offline
-      - name: Generate Prisma client
-        run: pnpm prisma generate
-        env:
-          DATABASE_URL: file:./prisma/dev.db
 
       - name: Mint a token for the round
         id: app-token
@@ -421,9 +411,7 @@ jobs:
           test "$(cat .factory-handoff/status)" = review
           node scripts/factory/round-publication.ts check-body
           test -z "$(git diff --name-only --diff-filter=U)"
-          android_args=()
-          if git diff --quiet origin/main -- android-app/; then android_args+=(--skip-android); fi
-          bash scripts/factory/gate.sh --base main "${android_args[@]}"
+          bash scripts/factory/gate.sh
 
       - name: Package the round
         if: always()
@@ -467,7 +455,7 @@ jobs:
           git bundle create .factory-handoff/round.bundle \
             "refs/heads/$branch" --not "refs/remotes/origin/$branch"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: factory-round
@@ -492,7 +480,7 @@ jobs:
     permissions: {}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
@@ -500,7 +488,7 @@ jobs:
           # which a shallow clone cannot satisfy.
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         continue-on-error: true
         with:
           name: factory-round
@@ -564,13 +552,14 @@ jobs:
             # model provider's balance). With a round left, leave the Change
             # pickable so the next scheduled round retries it — the budget, not
             # this branch, is what ends the loop.
-            kind="$(HANDOFF_DIR="$HANDOFF_DIR" node --input-type=module -e '
+            kind="$(HANDOFF_DIR="$HANDOFF_DIR" node --input-type=module <<'JS'
               import {readFileSync} from "node:fs";
               import {blockKind} from "./scripts/factory/block-report.ts";
               const dir = process.env.HANDOFF_DIR;
               const read = name => { try { return readFileSync(`${dir}/${name}`, "utf8"); } catch { return ""; } };
               console.log(blockKind(read("status"), read("agent-outcome"), read("owner-question.json")));
-            ')"
+          JS
+            )"
             if [ "$kind" = "technical" ] && node scripts/factory/attempt.ts "$PR" review > /dev/null; then
               {
                 echo "<!-- factory:retry -->"
@@ -584,7 +573,7 @@ jobs:
             fi
             gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human
             BLOCK_FACTS="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,mergeable --jq '"head " + .headRefOid[0:7] + ", mergeable=" + .mergeable' 2>/dev/null || true)"
-            BLOCK_FACTS="$BLOCK_FACTS" node --input-type=module -e '
+            BLOCK_FACTS="$BLOCK_FACTS" node --input-type=module <<'JS'
               import {readFileSync, writeFileSync} from "node:fs";
               import {blockKind, blockNotice} from "./scripts/factory/block-report.ts";
               import {loadConfig} from "./scripts/factory/config.mjs";
@@ -593,7 +582,7 @@ jobs:
               const question = read("owner-question.json");
               const report = blockNotice(blockKind(read("status"), read("agent-outcome"), question), loadConfig().owner, question, process.env.BLOCK_FACTS);
               writeFileSync(`${dir}/decision.md`, `${report}\n\nRun and retained artifacts: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}\n\n`);
-            '
+          JS
             if [ -f "$HANDOFF_DIR/reply.md" ]; then cat "$HANDOFF_DIR/reply.md" >> "$HANDOFF_DIR/decision.md"; fi
             gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$HANDOFF_DIR/decision.md"
             exit 0

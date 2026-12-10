@@ -66,3 +66,18 @@ Convocados is migrating to consume this repo as a pinned submodule at
 `factory-kit`; workflows check out submodules). This repo is proven against
 both the Convocados policy and the dotfiles example via the smoke script
 above. Converting the workflows to reusable workflows is a follow-up.
+
+## Mordecai as a consumer
+
+The root `factory.yaml` describes Mordecai's own delivery policy. Validate the
+checkout with Node.js 24 and `bash scripts/factory/gate.sh`. CI also runs
+`actionlint` and publishes the `CI` check on pull requests.
+
+Enrollment starts paused with one issue slot and manual merges. Leave
+`FACTORY_PAUSED` unset or set it to `true` until the owner has reviewed the
+trusted runtime, installed the App on this repository, configured its
+credentials and model access, and run `factory: setup check`. Keep
+`FACTORY_AUTOMERGE` unset or false. App installation and protected branch
+configuration are owner actions. Success requires a real
+`ready-for-agent` issue, an App-created pull request, and the checks on its
+head.

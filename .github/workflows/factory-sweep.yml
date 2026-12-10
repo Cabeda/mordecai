@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   sweeper:
-    if: vars.FACTORY_PAUSED != 'true' && vars.FACTORY_APP_ID != '' && vars.FACTORY_MODEL != ''
+    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_APP_ID != '' && vars.FACTORY_MODEL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -32,24 +32,14 @@ jobs:
             exit 0
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
 
-      - uses: pnpm/action-setup@v6
-        with:
-          run_install: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile --prefer-offline
-      - name: Generate Prisma client
-        run: pnpm prisma generate
-        env:
-          DATABASE_URL: file:./prisma/dev.db
 
       - name: Mint an installation token for our App
         id: app-token
