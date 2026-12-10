@@ -41,6 +41,7 @@ jobs:
 
       - name: Float the major tag
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -50,7 +51,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # Force-move v<major> (v1, v2, …) to this release's commit. Pushed
           # with the workflow token: no workflows retrigger on a tag push, and
-          # none need to — consumers pull the ref at job time.
+          # none need to — consumers pull the ref at job time. Checkout runs
+          # with persist-credentials: false, so authenticate this push here.
+          gh auth setup-git
           git tag -f "$major" "$TAG"
           git push origin "$major" --force
           echo "Floated $major -> $TAG ($GITHUB_SHA)"
