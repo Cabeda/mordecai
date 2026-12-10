@@ -1,0 +1,163 @@
+/**
+ * P0.1 baseline report (read-only): the numbers the handoff insists on
+ * before raising concurrency — lead time, queue age/depth, CI duration,
+ * blocked/owner-waiting load, merge-queue capability. No writes, no model:
+ * `gh` reads only. Run from a consumer checkout:
+ *
+ *   node scripts/factory/baseline.ts [--days 30] [--json]
+ *
+ * Output is a markdown table (plus JSON with --json) for the PR/issue that
+ * records the pilot step. Repeat after each cap change to compare.
+ */
+import { execFileSync } from "node:child_process";
+
+export interface BaselinePR {
+  number: number;
+  createdAt: string;
+  mergedAt: string | null;
+  closedAt: string | null;
+  headRefName: string;
+  state: string;
+  isDraft: boolean;
+  labels: Array<{ name: string }>;
+}
+
+export interface BaselineIssue {
+  number: number;
+  createdAt: string;
+  labels: Array<{ name: string }>;
+}
+
+export interface BaselineRun {
+  createdAt: string;
+  updatedAt: string;
+  status: string;
+  conclusion: string | null;
+}
+
+export interface BaselineInput {
+  prs: BaselinePR[];
+  readyIssues: BaselineIssue[];
+  blockedIssues: BaselineIssue[];
+  ciRuns: BaselineRun[];
+  mergeQueue: boolean;
+  now: string;
+  windowDays: number;
+}
+
+export interface Baseline {
+  windowDays: number;
+  factoryPrsMerged: number;
+  leadTimeHours: { p50: number | null; p95: number | null };
+  openFactoryPrs: number;
+  ownerWaitingPrs: number;
+  readyQueueDepth: number;
+  readyOldestAgeDays: number | null;
+  blockedIssues: number;
+  ciDurationMinutes: { p50: number | null; p95: number | null; runs: number };
+  mergeQueue: boolean;
+}
+
+const pct = (values: number[], q: number): number | null => {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1));
+  return sorted[idx];
+};
+
+const hours = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 3_600_000;
+const days = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 86_400_000;
+
+export function computeBaseline(input: BaselineInput): Baseline {
+  const cutoff = Date.parse(input.now) - input.windowDays * 86_400_000;
+  const inWindow = (iso: string) => Date.parse(iso) >= cutoff;
+  const factory = (pr: BaselinePR) => /^(factory|opencode)\//.test(pr.headRefName);
+
+  const mergedFactory = input.prs.filter(
+    (pr) => factory(pr) && pr.state === "MERGED" && pr.mergedAt && inWindow(pr.createdAt),
+  );
+  const leads = mergedFactory.map((pr) => hours(pr.createdAt, pr.mergedAt as string));
+  const openFactory = input.prs.filter((pr) => factory(pr) && pr.state === "OPEN");
+
+  const ciMinutes = input.ciRuns
+    .filter((run) => run.status === "completed" && inWindow(run.createdAt))
+    .map((run) => (Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 60_000);
+
+  const readyAges = input.readyIssues.map((i) => days(i.createdAt, input.now));
+
+  return {
+    windowDays: input.windowDays,
+    factoryPrsMerged: mergedFactory.length,
+    leadTimeHours: { p50: pct(leads, 0.5), p95: pct(leads, 0.95) },
+    openFactoryPrs: openFactory.length,
+    ownerWaitingPrs: input.prs.filter(
+      (pr) => pr.state === "OPEN" && pr.labels.some((l) => l.name === "needs-human"),
+    ).length,
+    readyQueueDepth: input.readyIssues.length,
+    readyOldestAgeDays: readyAges.length ? Math.max(...readyAges) : null,
+    blockedIssues: input.blockedIssues.length,
+    ciDurationMinutes: { p50: pct(ciMinutes, 0.5), p95: pct(ciMinutes, 0.95), runs: ciMinutes.length },
+    mergeQueue: input.mergeQueue,
+  };
+}
+
+const fmt = (value: number | null, digits = 1) => (value === null ? "n/a" : value.toFixed(digits));
+
+export function renderBaseline(b: Baseline): string {
+  return [
+    `## Factory baseline (last ${b.windowDays} days)`,
+    "",
+    "| Metric | Value |",
+    "|---|---|",
+    `| Factory PRs merged | ${b.factoryPrsMerged} |`,
+    `| Lead time created→merged (h) p50 / p95 | ${fmt(b.leadTimeHours.p50)} / ${fmt(b.leadTimeHours.p95)} |`,
+    `| Open factory PRs | ${b.openFactoryPrs} |`,
+    `| Open PRs waiting on owner (\`needs-human\`) | ${b.ownerWaitingPrs} |`,
+    `| Ready queue depth / oldest age (d) | ${b.readyQueueDepth} / ${fmt(b.readyOldestAgeDays, 2)} |`,
+    `| Blocked issues (\`factory:blocked\`) | ${b.blockedIssues} |`,
+    `| CI duration (min) p50 / p95 (${b.ciDurationMinutes.runs} runs) | ${fmt(b.ciDurationMinutes.p50)} / ${fmt(b.ciDurationMinutes.p95)} |`,
+    `| Merge queue ruleset present | ${b.mergeQueue ? "yes" : "no — serial merge fallback"} |`,
+  ].join("\n");
+}
+
+function gh<T>(args: string[]): T {
+  return JSON.parse(execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })) as T;
+}
+
+function main(args: string[]): number {
+  const daysFlag = Number(args[args.indexOf("--days") + 1] ?? 30);
+  const windowDays = Number.isInteger(daysFlag) && daysFlag > 0 ? daysFlag : 30;
+  const now = new Date().toISOString();
+
+  const prs = gh<BaselinePR[]>([
+    "pr", "list", "--state", "all", "--limit", "200",
+    "--json", "number,createdAt,mergedAt,closedAt,headRefName,state,isDraft,labels",
+  ]);
+  const readyIssues = gh<BaselineIssue[]>([
+    "issue", "list", "--state", "open", "--label", "ready-for-agent", "--limit", "200",
+    "--json", "number,createdAt,labels",
+  ]);
+  const blockedIssues = gh<BaselineIssue[]>([
+    "issue", "list", "--state", "open", "--label", "factory:blocked", "--limit", "200",
+    "--json", "number,createdAt,labels",
+  ]);
+  const ciRuns = gh<BaselineRun[]>([
+    "run", "list", "--workflow", "CI", "--limit", "100",
+    "--json", "createdAt,updatedAt,status,conclusion",
+  ]);
+  type Ruleset = { rules?: Array<{ type: string }> };
+  let mergeQueue = false;
+  try {
+    const rulesets = gh<Ruleset[]>(["api", "repos/{owner}/{repo}/rulesets"]);
+    mergeQueue = rulesets.some((r) => r.rules?.some((rule) => rule.type === "merge_queue"));
+  } catch {
+    mergeQueue = false;
+  }
+
+  const baseline = computeBaseline({ prs, readyIssues, blockedIssues, ciRuns, mergeQueue, now, windowDays });
+  if (args.includes("--json")) console.log(JSON.stringify(baseline, null, 2));
+  else console.log(renderBaseline(baseline));
+  return 0;
+}
+
+if (process.argv[1]?.endsWith("baseline.ts")) process.exitCode = main(process.argv.slice(2));

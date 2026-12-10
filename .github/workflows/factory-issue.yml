@@ -63,6 +63,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FACTORY_ACTIVE_HOURS: ${{ vars.FACTORY_ACTIVE_HOURS }}
           FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
+          FACTORY_RISK_LABELS: ${{ vars.FACTORY_RISK_LABELS }}
+          FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
         run: |
           node scripts/factory/issue-authority.ts
           node scripts/factory/admission.ts --issue "$ISSUE" --max 1
@@ -72,6 +74,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/factory/issue-attempt.ts
+      # Durable lease beside the attempt reservation: the picker stops
+      # re-offering this issue and admission counts it against the slots
+      # until the TTL expires (crash-safe). Idempotent under a live lease.
+      - name: Lease the issue to this run
+        if: steps.reserve.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
+        run: node scripts/factory/admission.ts --claim "$ISSUE"
 
   factory:
     needs: admit

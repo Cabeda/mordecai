@@ -26,6 +26,10 @@ export interface IssueRef {
   number: number;
   createdAt: string;
   labels: string[];
+  /** Newest lease-claim timestamp (ISO) for this issue, if one was ever written. */
+  leaseAt?: string;
+  /** Run id that wrote the newest lease: the fencing token for the claim. */
+  leaseRun?: string;
 }
 
 export interface OpenChange {
@@ -52,6 +56,59 @@ export interface AdmissionInput {
   waitingOnHuman?: string[];
   /** Manual dispatch: keep the cap, skip the FIFO rule. */
   force?: boolean;
+  /** Lease TTL in hours; a live lease excludes its issue and consumes a slot. */
+  leaseTtlHours?: number;
+  /** Labels marking the exclusive risk lane (schema/trust changes): one at a time. */
+  riskLabels?: string[];
+}
+
+/** A lease is a Claim comment marker: run id (fencing token) + claim time. */
+export const LEASE_MARKER = /<!-- factory:lease:([^:\s]+):([^\s]+?) -->/;
+export const DEFAULT_LEASE_TTL_HOURS = 2;
+
+export function leaseMarker(runId: string, at: string): string {
+  return `<!-- factory:lease:${runId}:${at} -->`;
+}
+
+export function parseLease(body: string): { runId: string; at: string } | null {
+  const match = LEASE_MARKER.exec(body);
+  return match ? { runId: match[1], at: match[2] } : null;
+}
+
+/** Live lease timestamp for an issue, if its newest claim is within the TTL. */
+export function liveLeaseAt(
+  issue: IssueRef,
+  now: string,
+  leaseTtlHours: number = DEFAULT_LEASE_TTL_HOURS,
+): string | undefined {
+  if (!issue.leaseAt) return undefined;
+  const age = Date.parse(now) - Date.parse(issue.leaseAt);
+  return Number.isFinite(age) && age >= 0 && age <= leaseTtlHours * 3_600_000 ? issue.leaseAt : undefined;
+}
+
+function isRisk(issue: IssueRef, riskLabels: readonly string[]): boolean {
+  return riskLabels.length > 0 && issue.labels.some((l) => riskLabels.includes(l));
+}
+
+/**
+ * The risk-lane occupant: another risk-labelled issue with an actionable
+ * Change or a live lease. Returns its number, or null when the lane is free.
+ */
+function riskLaneBusy(input: Omit<AdmissionInput, "candidate">, exclude: number): number | null {
+  const riskLabels = input.riskLabels ?? [];
+  if (!riskLabels.length) return null;
+  const byNumber = new Map(input.issues.map((i) => [i.number, i]));
+  for (const change of input.openChanges) {
+    if (!isActionable(change, input.now, input.activeHours, input.waitingOnHuman)) continue;
+    const match = /^factory\/(\d+)-/.exec(change.headRefName);
+    const owner = match ? byNumber.get(Number(match[1])) : undefined;
+    if (owner && owner.number !== exclude && isRisk(owner, riskLabels)) return owner.number;
+  }
+  for (const issue of input.issues) {
+    if (issue.number !== exclude && isRisk(issue, riskLabels) &&
+        liveLeaseAt(issue, input.now, input.leaseTtlHours)) return issue.number;
+  }
+  return null;
 }
 
 export type Admission = { run: boolean; reason: string };
@@ -92,12 +149,19 @@ export function readyIssues(
   issues: IssueRef[],
   openChanges: OpenChange[],
   waitingOnHuman: readonly string[] = DEFAULT_WAITING_ON_HUMAN,
+  opts?: { now?: string; leaseTtlHours?: number },
 ): IssueRef[] {
   const waiting = new Set(waitingOnHuman);
   return issues
     .filter((i) => !i.labels.some((l) => waiting.has(l)))
     .filter((i) => !changeForIssue(i.number, openChanges))
+    .filter((i) => !opts?.now || !liveLeaseAt(i, opts.now, opts.leaseTtlHours))
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.number - b.number);
+}
+
+/** Live leases among ready issues: each is an implementation already running. */
+export function liveLeaseCount(issues: IssueRef[], now: string, leaseTtlHours?: number): number {
+  return issues.filter((i) => liveLeaseAt(i, now, leaseTtlHours)).length;
 }
 
 export function nextReadyIssue(
@@ -118,24 +182,31 @@ export function actionableCount(
 }
 
 /**
- * The issues admissible right now: the oldest `slots` ready issues, where a
- * slot is cap minus actionable Changes. Rank is the reservation: issues still
- * implementing (no Change yet) hold their rank, so a simultaneous batch
- * admits exactly the first `slots` of them and refuses the rest.
- * shortcut: in-progress runs without a Change are not counted beyond rank;
- * a heartbeat re-offer queues behind the per-Issue lock and then skips at
- * admission ("already has Change"). Upgrade when runs carry a durable lease.
+ * The issues admissible right now: the oldest ready issues within the free
+ * slots, where a slot is cap minus actionable Changes minus live leases.
+ * Rank is the reservation for simultaneous batches; a lease is the durable
+ * reservation once written (TTL expiry frees it after a crash). The risk
+ * lane admits at most one risk-labelled issue across leases, Changes and
+ * this pick.
  */
-export function pickReadyIssues(input: {
-  issues: IssueRef[];
-  openChanges: OpenChange[];
-  maxInFlight: number;
-  activeHours: number;
-  now: string;
-  waitingOnHuman?: string[];
-}): IssueRef[] {
-  const slots = input.maxInFlight - actionableCount(input.openChanges, input.now, input.activeHours, input.waitingOnHuman);
-  return slots <= 0 ? [] : readyIssues(input.issues, input.openChanges, input.waitingOnHuman).slice(0, slots);
+export function pickReadyIssues(input: Omit<AdmissionInput, "candidate">): IssueRef[] {
+  const waitingOnHuman = input.waitingOnHuman;
+  const occupied = actionableCount(input.openChanges, input.now, input.activeHours, waitingOnHuman)
+    + liveLeaseCount(input.issues, input.now, input.leaseTtlHours);
+  const slots = input.maxInFlight - occupied;
+  if (slots <= 0) return [];
+  const ready = readyIssues(input.issues, input.openChanges, waitingOnHuman, {
+    now: input.now, leaseTtlHours: input.leaseTtlHours,
+  });
+  const riskBusy = riskLaneBusy({ ...input, candidate: -1 }, -1);
+  const picked: IssueRef[] = [];
+  for (const issue of ready) {
+    if (picked.length >= slots) break;
+    if (isRisk(issue, input.riskLabels ?? []) &&
+        (riskBusy !== null || picked.some((p) => isRisk(p, input.riskLabels ?? [])))) continue;
+    picked.push(issue);
+  }
+  return picked;
 }
 
 export function decideAdmission(input: AdmissionInput): Admission {
@@ -153,14 +224,32 @@ export function decideAdmission(input: AdmissionInput): Admission {
     return { run: false, reason: "issue is waiting on a human" };
   }
 
+  // A live lease on the candidate means another run claimed it within the TTL.
+  // Not force-bypassed: duplicate protection is safety, not scheduling. The
+  // claim is written after admission, so this run's own lease never self-blocks.
+  if (liveLeaseAt(candidate, input.now, input.leaseTtlHours)) {
+    return { run: false, reason: `issue #${candidate.number} is leased by run ${candidate.leaseRun ?? "?"}` };
+  }
+
   const inFlight = actionableCount(input.openChanges, input.now, input.activeHours, input.waitingOnHuman);
+  const leased = liveLeaseCount(input.issues, input.now, input.leaseTtlHours);
   const capReason = `${inFlight} actionable Change(s) open (cap ${input.maxInFlight})`;
   if (!input.force) {
-    if (inFlight >= input.maxInFlight) return { run: false, reason: capReason };
-    const ready = readyIssues(input.issues, input.openChanges, input.waitingOnHuman);
+    if (inFlight + leased >= input.maxInFlight) return { run: false, reason: capReason };
+    const ready = readyIssues(input.issues, input.openChanges, input.waitingOnHuman, {
+      now: input.now, leaseTtlHours: input.leaseTtlHours,
+    });
     const rank = ready.findIndex((issue) => issue.number === input.candidate);
     if (rank < 0) return { run: false, reason: "no ready issue" };
-    const slots = input.maxInFlight - inFlight;
+    if (isRisk(candidate, input.riskLabels ?? [])) {
+      const busy = riskLaneBusy(input, candidate.number);
+      if (busy !== null) return { run: false, reason: `risk lane busy: issue #${busy} in flight` };
+      const olderRisk = ready.slice(0, rank).find((i) => isRisk(i, input.riskLabels ?? []));
+      if (olderRisk) {
+        return { run: false, reason: `older risk issue #${olderRisk.number} goes first (exclusive lane)` };
+      }
+    }
+    const slots = input.maxInFlight - inFlight - leased;
     if (rank >= slots) {
       return { run: false, reason: `older issue #${ready[0].number} goes first (rank ${rank + 1}, ${slots} free slot(s))` };
     }
@@ -179,13 +268,33 @@ function flag(args: string[], name: string): string | undefined {
   return index >= 0 ? args[index + 1] : undefined;
 }
 
+/** Newest lease claim among an issue's comments, for the admission snapshot. */
+export function newestLease(comments: Array<{ body: string; createdAt: string }>): { runId: string; at: string } | null {
+  let best: { runId: string; at: string } | null = null;
+  for (const comment of comments) {
+    const lease = parseLease(comment.body);
+    if (lease && (!best || Date.parse(lease.at) > Date.parse(best.at))) best = lease;
+  }
+  return best;
+}
+
 function fetchQueue(readyLabel: string): { issues: IssueRef[]; openChanges: OpenChange[] } {
-  type RawIssue = Omit<IssueRef, "labels"> & { labels: Array<{ name: string }> };
+  type RawIssue = Omit<IssueRef, "labels" | "leaseAt" | "leaseRun"> & {
+    labels: Array<{ name: string }>;
+    comments: Array<{ body: string; createdAt: string }>;
+  };
   type RawChange = Omit<OpenChange, "labels"> & { labels: Array<{ name: string }> };
   const issues = gh<RawIssue[]>([
     "issue", "list", "--state", "open", "--label", readyLabel,
-    "--limit", "100", "--json", "number,createdAt,labels",
-  ]).map((i) => ({ ...i, labels: i.labels.map((l) => l.name) }));
+    "--limit", "100", "--json", "number,createdAt,labels,comments",
+  ]).map((i) => {
+    const lease = newestLease(i.comments ?? []);
+    return {
+      number: i.number, createdAt: i.createdAt,
+      labels: i.labels.map((l) => l.name),
+      leaseAt: lease?.at, leaseRun: lease?.runId,
+    };
+  });
   const openChanges = gh<RawChange[]>([
     "pr", "list", "--state", "open", "--limit", "100", "--json", "number,headRefName,labels,isDraft,updatedAt",
   ]).map((p) => ({ ...p, labels: p.labels.map((l) => l.name) }));
@@ -202,6 +311,34 @@ function main(args: string[]): number {
   const waitingOnHuman = ["needs-human", "ready-for-human", "wayfinder:grilling", blockedLabel];
   const queue = fetchQueue(readyLabel);
   const { openChanges } = queue;
+  const now = new Date().toISOString();
+  const leaseTtlHours = positive(process.env.FACTORY_LEASE_TTL_HOURS, DEFAULT_LEASE_TTL_HOURS);
+  const configRiskLabels = loadConfig().limits?.riskLabels;
+  const riskLabels: string[] = process.env.FACTORY_RISK_LABELS
+    ? process.env.FACTORY_RISK_LABELS.split(",").map((s) => s.trim()).filter(Boolean)
+    : Array.isArray(configRiskLabels) ? configRiskLabels.map(String) : [];
+
+  // Claim: write this run's lease after admission said run. Idempotent under a
+  // live lease (a racing duplicate claims nothing). Fencing token = run id.
+  if (args.includes("--claim")) {
+    const target = Number(flag(args, "--claim") ?? process.env.ISSUE_NUMBER ?? "");
+    if (!Number.isInteger(target) || target <= 0) {
+      console.error("admission: --claim <number> is required");
+      return 64;
+    }
+    const existing = queue.issues.find((i) => i.number === target);
+    if (existing && liveLeaseAt(existing, now, leaseTtlHours)) {
+      console.log(`already leased by run ${existing.leaseRun ?? "?"}`);
+      return 0;
+    }
+    const runId = process.env.GITHUB_RUN_ID || "manual";
+    const claimArgs = ["issue", "comment", String(target), "--body",
+      `${leaseMarker(runId, now)}\nfactory: claiming`];
+    if (process.env.GITHUB_REPOSITORY) claimArgs.push("--repo", process.env.GITHUB_REPOSITORY);
+    execFileSync("gh", claimArgs, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    console.log(`leased issue #${target} to run ${runId}`);
+    return 0;
+  }
   const repo = process.env.GITHUB_REPOSITORY;
   const pilot = process.env.FACTORY_PILOT_ISSUE;
   const owner = loadConfig().owner;
@@ -214,7 +351,7 @@ function main(args: string[]): number {
   if (args.includes("--pick")) {
     const picked = pickReadyIssues({
       issues, openChanges, maxInFlight, activeHours, waitingOnHuman,
-      now: new Date().toISOString(),
+      now, leaseTtlHours, riskLabels,
     });
     console.log(picked.map((issue) => String(issue.number)).join("\n"));
     return 0;
@@ -233,7 +370,9 @@ function main(args: string[]): number {
     maxInFlight,
     activeHours,
     waitingOnHuman,
-    now: new Date().toISOString(),
+    now,
+    leaseTtlHours,
+    riskLabels,
     force: args.includes("--force"),
   });
 

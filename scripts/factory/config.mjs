@@ -123,6 +123,10 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
   if (present(sourceEnv.FACTORY_OWNER)) {
     config.owner = String(sourceEnv.FACTORY_OWNER).trim();
   }
+  if (present(sourceEnv.FACTORY_RISK_LABELS)) {
+    config.limits.riskLabels = String(sourceEnv.FACTORY_RISK_LABELS)
+      .split(",").map((entry) => entry.trim()).filter(Boolean);
+  }
 
   return config;
 }

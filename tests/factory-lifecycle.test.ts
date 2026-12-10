@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
-import { decideAdmission, pickReadyIssues, type AdmissionInput } from "../scripts/factory/admission.ts";
+import {
+  decideAdmission, liveLeaseAt, newestLease, pickReadyIssues, type AdmissionInput, type IssueRef,
+} from "../scripts/factory/admission.ts";
+import { computeBaseline } from "../scripts/factory/baseline.ts";
+import { changesetFor, changesetMarker, parseChangeset } from "../scripts/factory/changeset.ts";
 import {
   decideFactoryMerge, REQUIRED_CHECKS, signedMessage, signedVerifier, type FactoryFacts,
 } from "../scripts/factory/automerge-eligibility.ts";
@@ -52,6 +56,98 @@ test("admission admits up to the cap by FIFO rank, and the picker matches", () =
   // Force still skips rank, never the cap.
   assert.equal(decideAdmission({ ...base, candidate: 24, force: true }).run, true);
   assert.equal(decideAdmission({ ...base, candidate: 24, force: true, openChanges: [change, full, fuller] }).run, false);
+});
+
+test("a live lease consumes a slot and excludes its issue; expiry frees both", () => {
+  const leased: IssueRef = { ...first, leaseAt: "2026-01-03T11:00:00Z", leaseRun: "777" };
+  const issues = [second, leased];
+  const base = { issues, openChanges: [], maxInFlight: 1, activeHours: 2, now };
+  assert.equal(liveLeaseAt(leased, now), leased.leaseAt);
+  assert.equal(liveLeaseAt({ ...leased, leaseAt: "2026-01-03T09:59:00Z" }, now), undefined);
+  // Candidate itself leased: refused even under force (duplicate protection).
+  assert.match(decideAdmission({ ...base, candidate: 21 }).reason, /leased by run 777/);
+  assert.equal(decideAdmission({ ...base, candidate: 21, force: true }).run, false);
+  // The lease eats the only slot; the picker offers nothing.
+  assert.deepEqual(pickReadyIssues(base), []);
+  // Cap 2: the unleased issue runs, the leased one is not re-offered.
+  assert.deepEqual(pickReadyIssues({ ...base, maxInFlight: 2 }).map((i) => i.number), [22]);
+  // Expired lease (crashed run): issue is ready again.
+  const crashed: IssueRef = { ...first, leaseAt: "2026-01-03T09:00:00Z" };
+  assert.deepEqual(pickReadyIssues({ ...base, issues: [second, crashed] }).map((i) => i.number), [21]);
+  assert.deepEqual(newestLease([
+    { body: "plain comment", createdAt: "2026-01-03T10:00:00Z" },
+    { body: "<!-- factory:lease:1:2026-01-03T10:00:00Z -->\nfactory: claiming", createdAt: "2026-01-03T10:00:00Z" },
+    { body: "<!-- factory:lease:2:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z" },
+  ]), { runId: "2", at: "2026-01-03T11:00:00Z" });
+});
+
+test("the risk lane runs one risk-labelled issue at a time", () => {
+  const schema: IssueRef = { number: 31, createdAt: "2026-01-01T09:00:00Z", labels: ["ready-for-agent", "database"] };
+  const schema2: IssueRef = { number: 32, createdAt: "2026-01-01T11:00:00Z", labels: ["ready-for-agent", "database"] };
+  const plain: IssueRef = { number: 33, createdAt: "2026-01-01T12:00:00Z", labels: ["ready-for-agent"] };
+  const base = {
+    issues: [plain, schema2, schema], openChanges: [], maxInFlight: 3, activeHours: 2, now,
+    riskLabels: ["database"],
+  };
+  assert.equal(decideAdmission({ ...base, candidate: 31 }).run, true);
+  assert.match(decideAdmission({ ...base, candidate: 32 }).reason, /older risk issue #31 goes first/);
+  // An actionable Change for #31 makes the lane busy for #32, not for #33.
+  const schemaChange = { number: 40, updatedAt: now, labels: [], headRefName: "factory/31-schema", isDraft: false };
+  assert.match(decideAdmission({ ...base, candidate: 32, openChanges: [schemaChange] }).reason, /risk lane busy/);
+  assert.equal(decideAdmission({ ...base, candidate: 33, openChanges: [schemaChange] }).run, true);
+  // Picker admits at most one risk issue, plus the plain one.
+  assert.deepEqual(pickReadyIssues(base).map((i) => i.number), [31, 33]);
+  assert.deepEqual(pickReadyIssues({ ...base, openChanges: [schemaChange] }).map((i) => i.number), [33]);
+  // Force bypasses the lane (owner hand-dispatch), as it bypasses rank.
+  assert.equal(decideAdmission({ ...base, candidate: 32, force: true, openChanges: [schemaChange] }).run, true);
+});
+
+test("changeset identity is stable per issue+base and revises with head", () => {
+  const base = "a".repeat(40);
+  const head1 = "b".repeat(40);
+  const head2 = "c".repeat(40);
+  assert.equal(changesetFor(21, base, head1).id, changesetFor(21, base, head2).id);
+  assert.notEqual(changesetFor(21, base, head1).revision, changesetFor(21, base, head2).revision);
+  assert.equal(parseChangeset(`body\n${changesetMarker(21, base, head1)}\n`), changesetFor(21, base, head1).revision);
+  assert.equal(parseChangeset("no marker"), null);
+});
+
+test("baseline math: lead time, queue, blocked, CI, merge-queue capability", () => {
+  const pr = (n: number, createdAt: string, mergedAt: string | null, headRefName: string, labels: string[] = []) => ({
+    number: n, createdAt, mergedAt, closedAt: mergedAt, headRefName,
+    state: mergedAt ? "MERGED" : "OPEN", isDraft: false, labels: labels.map((name) => ({ name })),
+  });
+  const b = computeBaseline({
+    now: "2026-01-31T00:00:00Z", windowDays: 30, mergeQueue: false,
+    prs: [
+      pr(1, "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z", "factory/1-a"),
+      pr(2, "2026-01-02T00:00:00Z", "2026-01-05T00:00:00Z", "factory/2-b"),
+      pr(3, "2026-01-02T00:00:00Z", "2026-01-04T00:00:00Z", "feature/human"),
+      pr(4, "2026-01-30T00:00:00Z", null, "factory/4-d", ["needs-human"]),
+      pr(5, "2025-01-02T00:00:00Z", "2025-01-03T00:00:00Z", "factory/5-old"),
+    ],
+    readyIssues: [
+      { number: 9, createdAt: "2026-01-11T00:00:00Z", labels: [] },
+      { number: 10, createdAt: "2026-01-21T00:00:00Z", labels: [] },
+    ],
+    blockedIssues: [{ number: 11, createdAt: "2026-01-01T00:00:00Z", labels: [] }],
+    ciRuns: [
+      { createdAt: "2026-01-30T00:00:00Z", updatedAt: "2026-01-30T00:10:00Z", status: "completed", conclusion: "success" },
+      { createdAt: "2026-01-30T01:00:00Z", updatedAt: "2026-01-30T01:20:00Z", status: "completed", conclusion: "failure" },
+      { createdAt: "2026-01-30T02:00:00Z", updatedAt: "2026-01-30T02:00:00Z", status: "in_progress", conclusion: null },
+    ],
+  });
+  assert.equal(b.factoryPrsMerged, 2);
+  assert.equal(b.leadTimeHours.p50, 24);
+  assert.equal(b.leadTimeHours.p95, 72);
+  assert.equal(b.openFactoryPrs, 1);
+  assert.equal(b.ownerWaitingPrs, 1);
+  assert.equal(b.readyQueueDepth, 2);
+  assert.equal(b.readyOldestAgeDays, 20);
+  assert.equal(b.blockedIssues, 1);
+  assert.equal(b.ciDurationMinutes.p50, 10);
+  assert.equal(b.ciDurationMinutes.runs, 2);
+  assert.equal(b.mergeQueue, false);
 });
 
 test("a missing or crashed handoff cannot open a pull request", () => {
