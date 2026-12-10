@@ -40,6 +40,8 @@ export interface BaselineInput {
   readyIssues: BaselineIssue[];
   blockedIssues: BaselineIssue[];
   ciRuns: BaselineRun[];
+  /** Reviewer workflow runs; optional so older callers keep working. */
+  reviewRuns?: BaselineRun[];
   mergeQueue: boolean;
   now: string;
   windowDays: number;
@@ -55,6 +57,7 @@ export interface Baseline {
   readyOldestAgeDays: number | null;
   blockedIssues: number;
   ciDurationMinutes: { p50: number | null; p95: number | null; runs: number };
+  reviewDurationMinutes: { p50: number | null; p95: number | null; runs: number };
   mergeQueue: boolean;
 }
 
@@ -83,6 +86,10 @@ export function computeBaseline(input: BaselineInput): Baseline {
     .filter((run) => run.status === "completed" && inWindow(run.createdAt))
     .map((run) => (Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 60_000);
 
+  const reviewMinutes = (input.reviewRuns ?? [])
+    .filter((run) => run.status === "completed" && inWindow(run.createdAt))
+    .map((run) => (Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 60_000);
+
   const readyAges = input.readyIssues.map((i) => days(i.createdAt, input.now));
 
   return {
@@ -97,6 +104,7 @@ export function computeBaseline(input: BaselineInput): Baseline {
     readyOldestAgeDays: readyAges.length ? Math.max(...readyAges) : null,
     blockedIssues: input.blockedIssues.length,
     ciDurationMinutes: { p50: pct(ciMinutes, 0.5), p95: pct(ciMinutes, 0.95), runs: ciMinutes.length },
+    reviewDurationMinutes: { p50: pct(reviewMinutes, 0.5), p95: pct(reviewMinutes, 0.95), runs: reviewMinutes.length },
     mergeQueue: input.mergeQueue,
   };
 }
@@ -116,6 +124,7 @@ export function renderBaseline(b: Baseline): string {
     `| Ready queue depth / oldest age (d) | ${b.readyQueueDepth} / ${fmt(b.readyOldestAgeDays, 2)} |`,
     `| Blocked issues (\`factory:blocked\`) | ${b.blockedIssues} |`,
     `| CI duration (min) p50 / p95 (${b.ciDurationMinutes.runs} runs) | ${fmt(b.ciDurationMinutes.p50)} / ${fmt(b.ciDurationMinutes.p95)} |`,
+    `| Review duration (min) p50 / p95 (${b.reviewDurationMinutes.runs} runs) | ${fmt(b.reviewDurationMinutes.p50)} / ${fmt(b.reviewDurationMinutes.p95)} |`,
     `| Merge queue ruleset present | ${b.mergeQueue ? "yes" : "no — serial merge fallback"} |`,
   ].join("\n");
 }
@@ -145,6 +154,10 @@ function main(args: string[]): number {
     "run", "list", "--workflow", "CI", "--limit", "100",
     "--json", "createdAt,updatedAt,status,conclusion",
   ]);
+  const reviewRuns = gh<BaselineRun[]>([
+    "run", "list", "--workflow", "factory-reviewer.yml", "--limit", "100",
+    "--json", "createdAt,updatedAt,status,conclusion",
+  ]);
   type Ruleset = { rules?: Array<{ type: string }> };
   let mergeQueue = false;
   try {
@@ -154,7 +167,7 @@ function main(args: string[]): number {
     mergeQueue = false;
   }
 
-  const baseline = computeBaseline({ prs, readyIssues, blockedIssues, ciRuns, mergeQueue, now, windowDays });
+  const baseline = computeBaseline({ prs, readyIssues, blockedIssues, ciRuns, reviewRuns, mergeQueue, now, windowDays });
   if (args.includes("--json")) console.log(JSON.stringify(baseline, null, 2));
   else console.log(renderBaseline(baseline));
   return 0;

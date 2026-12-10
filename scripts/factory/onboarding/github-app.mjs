@@ -25,9 +25,12 @@ export function buildManifest(name, callback) {
   if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== "/callback" || !url.port) {
     throw new Error("The callback must use the installer's loopback listener");
   }
+  const homepage = `${github}/Cabeda/mordecai`;
   return {
-    name, url: `${github}/Cabeda/mordecai`, redirect_url: url.href,
-    hook_attributes: { active: false }, public: false,
+    name, url: homepage, redirect_url: url.href,
+    // GitHub requires hook_attributes.url whenever hook_attributes is present,
+    // even with the webhook inactive; omitting it yields: Error "url" wasn't supplied.
+    hook_attributes: { active: false, url: homepage }, public: false,
     default_permissions: APP_PERMISSIONS, default_events: [],
   };
 }

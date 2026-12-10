@@ -4,6 +4,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { latestReview, reviewEntries, signedMessage, signedVerifier } from "./automerge-eligibility.ts";
+import { currentPatchId } from "./patch-id.ts";
 
 const sha = /^[a-f0-9]{40}$/;
 
@@ -34,22 +35,37 @@ function main(): void {
   };
   const latest = latestReview(reviewEntries(pr), signedVerifier(FACTORY_REVIEW_KEY));
   const existing = latest?.head === EXPECTED_HEAD ? latest : null;
+  // Recomputed here, under the publishing credential — never taken from the
+  // reviewer job's artifact. A signed verdict for this same diff on an
+  // earlier head carries over a merge-only push: no new comment, but the
+  // check below still lands on this exact head.
+  const patchId = currentPatchId(GITHUB_REPOSITORY, Number(PR));
+  const carried = !existing && latest?.patchId && patchId && latest.patchId === patchId
+    ? latest : null;
   const body = read("review.md")
     .replace(/<!--\s*factory:(?:reviewed|verdict):[^>]*-->/g, "").trim();
-  const verdict = existing?.verdict ?? completedVerdict(REVIEW_OUTCOME ?? "", read("verdict"), body);
-  const complete = REVIEW_OUTCOME === "success" && body !== "" && /^(approve|refuse)$/.test(read("verdict").trim());
-  if (!existing && complete) {
+  // Runner-written outcome rides the artifact (each parallel reviewer
+  // instance binds its own); the env value remains for manual invocation.
+  const outcome = read("agent-outcome").trim() || (REVIEW_OUTCOME ?? "");
+  const verdict = existing?.verdict ?? carried?.verdict
+    ?? completedVerdict(outcome, read("verdict"), body);
+  const complete = outcome === "success" && body !== "" && /^(approve|refuse)$/.test(read("verdict").trim());
+  if (!existing && !carried && complete) {
     const post = body || "The review did not produce findings. This head requires a completed review.";
-    const signature = createHmac("sha256", FACTORY_REVIEW_KEY).update(signedMessage(EXPECTED_HEAD, verdict)).digest("hex");
+    const signature = createHmac("sha256", FACTORY_REVIEW_KEY)
+      .update(signedMessage(EXPECTED_HEAD, verdict, patchId)).digest("hex");
+    const marker = patchId
+      ? `<!-- factory:reviewed:${EXPECTED_HEAD}:${patchId}:${signature} -->`
+      : `<!-- factory:reviewed:${EXPECTED_HEAD}:${signature} -->`;
     gh("pr", "comment", PR, "--repo", GITHUB_REPOSITORY, "--body",
-      `${post}\n\n<!-- factory:verdict:${verdict} -->\n<!-- factory:reviewed:${EXPECTED_HEAD}:${signature} -->`);
+      `${post}\n\n<!-- factory:verdict:${verdict} -->\n${marker}`);
   }
 
   gh("api", "--method", "POST", `repos/${GITHUB_REPOSITORY}/check-runs`,
     "-f", "name=Factory Review", "-f", `head_sha=${EXPECTED_HEAD}`, "-f", "status=completed",
     "-f", `conclusion=${verdict === "approve" ? "success" : "failure"}`,
     "-f", `details_url=https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`,
-    "-f", `output[title]=${existing || complete ? verdict : "Incomplete review"}`, "-f", "output[summary]=See the signed review on the pull request.");
+    "-f", `output[title]=${existing || carried || complete ? verdict : "Incomplete review"}`, "-f", "output[summary]=See the signed review on the pull request.");
   if (verdict === "refuse") process.exitCode = 1;
 }
 

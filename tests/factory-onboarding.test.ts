@@ -14,6 +14,7 @@ test("the manifest uses a local callback and grants only factory permissions", (
   assert.deepEqual(manifest.default_permissions, APP_PERMISSIONS);
   assert.equal(manifest.public, false);
   assert.equal(manifest.hook_attributes.active, false);
+  assert.equal(manifest.hook_attributes.url, manifest.url);
   assert.equal(Object.hasOwn(manifest.default_permissions, "administration"), false);
   assert.equal(Object.hasOwn(manifest.default_permissions, "workflows"), false);
   assert.throws(() => buildManifest("Invalid", "https://example.invalid/callback"));

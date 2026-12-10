@@ -108,6 +108,9 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
   if (present(sourceEnv.FACTORY_CONCURRENT_CHANGES)) {
     config.limits.concurrentChanges = parseCount(sourceEnv, "FACTORY_CONCURRENT_CHANGES", 1);
   }
+  if (present(sourceEnv.FACTORY_CONCURRENT_REVIEWS)) {
+    config.limits.concurrentReviews = parseCount(sourceEnv, "FACTORY_CONCURRENT_REVIEWS", 1);
+  }
   if (present(sourceEnv.FACTORY_ATTEMPTS_PER_TASK)) {
     config.limits.attemptsPerTask = parseCount(sourceEnv, "FACTORY_ATTEMPTS_PER_TASK", 1);
   }

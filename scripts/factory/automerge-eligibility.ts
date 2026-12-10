@@ -189,7 +189,13 @@ export function explain(pr: PullRequestFacts, verdict: Verdict): string {
 // human gate they always had.
 
 export const FACTORY_AUTHOR = "app/convocarados-factory";
-export const REVIEWED_MARKER = /<!-- factory:reviewed:([0-9a-f]{7,40}):([0-9a-f]{64}) -->/;
+/**
+ * Current marker carries the diff's stable patch-id between head and
+ * signature, so a merge-only head with the same diff can inherit the verdict
+ * (see `decideFactoryMerge`). Legacy two-part markers still match, with the
+ * patch-id group absent.
+ */
+export const REVIEWED_MARKER = /<!-- factory:reviewed:([0-9a-f]{7,40}):(?:([0-9a-f]{40}):)?([0-9a-f]{64}) -->/;
 /** Legacy two-part marker, accepted only so an old comment cannot crash a run. */
 const UNSIGNED_MARKER = /<!-- factory:reviewed:([0-9a-f]{7,40}) -->/;
 export const VERDICT_MARKER = /<!-- factory:verdict:(approve|refuse) -->/;
@@ -256,6 +262,8 @@ export function isTwoWayDoor(files: string[]): Verdict {
 
 export interface ReviewRecord {
   head: string;
+  /** Stable patch-id of the reviewed diff; null on legacy head-only markers. */
+  patchId: string | null;
   signature: string | null;
   verdict: "approve" | "refuse" | null;
   /** The entry's body, so a caller can read the findings marker. */
@@ -265,20 +273,27 @@ export interface ReviewRecord {
 /**
  * A signature covers the head **and** the verdict. Covering only the head let a
  * refusal's signature be replayed with an `approve` marker — same head, same
- * bytes, opposite decision.
+ * bytes, opposite decision. When the marker carries a patch-id the signature
+ * covers that too, which is what makes carrying the verdict onto a merge-only
+ * head sound: the verdict is bound to the diff, not just to a dead head SHA.
  */
-export type SignatureCheck = (head: string, verdict: string, signature: string) => boolean;
+export type SignatureCheck = (
+  head: string,
+  verdict: string,
+  signature: string,
+  patchId?: string | null,
+) => boolean;
 
 /** The exact bytes both the Reviewer's job and the Merge job sign. */
-export function signedMessage(head: string, verdict: string): string {
-  return `${head}|${verdict}`;
+export function signedMessage(head: string, verdict: string, patchId?: string | null): string {
+  return patchId ? `${head}|${patchId}|${verdict}` : `${head}|${verdict}`;
 }
 
-/** One verifier for the gate and both pickers: HMAC over head|verdict. */
+/** One verifier for the gate and both pickers: HMAC over head[|patchId]|verdict. */
 export function signedVerifier(key: string): SignatureCheck {
-  return (head, verdict, signature) => {
+  return (head, verdict, signature, patchId) => {
     if (!key) return false;
-    const expected = createHmac("sha256", key).update(signedMessage(head, verdict)).digest("hex");
+    const expected = createHmac("sha256", key).update(signedMessage(head, verdict, patchId)).digest("hex");
     if (signature.length !== expected.length) return false;
     return timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(expected, "hex"));
   };
@@ -317,13 +332,14 @@ export function latestReview(
     const unsigned = UNSIGNED_MARKER.test(entry.body ?? "");
     if (!signed && !unsigned) continue;
     const head = signed?.[1] ?? UNSIGNED_MARKER.exec(entry.body ?? "")?.[1] ?? "";
-    const signature = signed?.[2] ?? null;
+    const patchId = signed?.[2] ?? null;
+    const signature = signed?.[3] ?? null;
     const verdict = lastMatch(VERDICT_MARKER, entry.body ?? "") as ReviewRecord["verdict"];
 
     // When a verifier is supplied, an unsigned marker — or one whose signature
     // does not cover this head **and** this verdict — is not a review at all.
-    if (verify && (!signature || !verdict || !verify(head, verdict, signature))) continue;
-    return { head, signature, verdict: verdict ?? null, body: entry.body ?? "" };
+    if (verify && (!signature || !verdict || !verify(head, verdict, signature, patchId))) continue;
+    return { head, patchId, signature, verdict: verdict ?? null, body: entry.body ?? "" };
   }
   return null;
 }
@@ -332,6 +348,12 @@ export interface FactoryFacts extends PullRequestFacts {
   files: string[];
   reviews: ReviewEntry[];
   headRefOid: string;
+  /**
+   * Stable patch-id of the current head's diff, computed by the trusted merge
+   * runner. Lets a verdict signed for an identical diff on an older head
+   * carry over a merge-only push; absent means exact-head only.
+   */
+  headPatchId?: string | null;
   /** Required for a merge: without it an unsigned marker is ignored. */
   verify?: SignatureCheck;
 }
@@ -375,9 +397,16 @@ export function decideFactoryMerge(pr: FactoryFacts): Verdict {
     reasons.push("no signature check is configured — an unsigned marker is not a review");
   }
   const review = latestReview(pr.reviews, pr.verify);
+  // Exact-head approval, or a verdict signed for this same diff (patch-id)
+  // carried over a merge-only head. The signature covers the patch-id, so
+  // the carry-over cannot be forged without the review key; a tree change
+  // changes the patch-id and demands a fresh review.
+  const carried = Boolean(
+    review?.patchId && pr.headPatchId && review.patchId === pr.headPatchId,
+  );
   if (!review) {
     reasons.push("no review has named its head");
-  } else if (!pr.headRefOid.startsWith(review.head)) {
+  } else if (!pr.headRefOid.startsWith(review.head) && !carried) {
     reasons.push(`the newest review named ${review.head}, not the current head`);
   } else if (review.verdict !== "approve") {
     reasons.push(`the Reviewer's verdict on this head is ${review.verdict ?? "missing"}`);
@@ -407,7 +436,8 @@ export function reviewEntries(raw: {
 }
 
 /**
- * True when the factory App reviewed this exact head — approved or refused.
+ * True when the factory App reviewed this exact head — approved or refused —
+ * or signed this same diff (patch-id) on an earlier head.
  *
  * With a verifier, only a signed review counts: an unsigned marker lets the
  * Fixer (same App identity) suppress a review it does not want.
@@ -416,7 +446,11 @@ export function reviewedAt(
   entries: ReviewEntry[],
   headOid: string,
   verify?: SignatureCheck,
+  headPatchId?: string | null,
 ): boolean {
   const review = latestReview(entries, verify);
-  return review !== null && headOid.startsWith(review.head);
+  return review !== null && (
+    headOid.startsWith(review.head)
+    || Boolean(headPatchId && review.patchId && review.patchId === headPatchId)
+  );
 }

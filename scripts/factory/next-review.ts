@@ -1,19 +1,22 @@
-/** Select a same-repository pull request that still needs a current-head review. */
+/** Select same-repository pull requests that still need a current-head review. */
 import { appendFileSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  latestReview,
   type ReviewEntry,
   reviewEntries,
   reviewedAt,
   type SignatureCheck,
   signedVerifier,
 } from "./automerge-eligibility.ts";
+import { loadConfig } from "./config.mjs";
+import { currentPatchId } from "./patch-id.ts";
 
 /** Only a marker the Reviewer's job could sign counts, even for picking. */
-const verify: SignatureCheck = (head, verdict, signature) =>
-  signedVerifier(process.env.FACTORY_APP_KEY ?? "")(head, verdict, signature);
+const verify: SignatureCheck = (head, verdict, signature, patchId) =>
+  signedVerifier(process.env.FACTORY_APP_KEY ?? "")(head, verdict, signature, patchId);
 
 export interface ReviewCandidate {
   number: number;
@@ -24,24 +27,40 @@ export interface ReviewCandidate {
   isDraft?: boolean;
   isCrossRepository?: boolean;
   hasPublishedCheck?: boolean;
+  /** Stable patch-id of the current diff; enables verdict carry-over. */
+  headPatchId?: string | null;
 }
 
 /**
- * Only a review by the factory App that names this exact head counts. Formal
- * reviews and issue comments both count — the Reviewer posts either way.
+ * Only a review by the factory App that names this exact head (or signed this
+ * same diff on an earlier head) counts. Formal reviews and issue comments
+ * both count — the Reviewer posts either way.
  */
 export function needsReview(pr: ReviewCandidate): boolean {
-  return pr.hasPublishedCheck === false || !reviewedAt(pr.entries ?? [], pr.headRefOid, verify);
+  return pr.hasPublishedCheck === false
+    || !reviewedAt(pr.entries ?? [], pr.headRefOid, verify, pr.headPatchId);
 }
 
-export function pickReview(candidates: ReviewCandidate[]): ReviewCandidate | null {
-  const next = candidates
+export function pickReviews(candidates: ReviewCandidate[], cap = 3): ReviewCandidate[] {
+  const limit = Number.isInteger(cap) && cap > 0 ? cap : 3;
+  return candidates
     // The scheduled reviewer only accepts heads from this repository. Require
     // explicit metadata so an unknown or fork head cannot monopolise the queue.
     .filter((pr) => !pr.isDraft && pr.isCrossRepository === false)
     .filter(needsReview)
-    .sort((a, b) => a.number - b.number)[0];
-  return next ?? null;
+    .sort((a, b) => a.number - b.number)
+    .slice(0, limit);
+}
+
+export function pickReview(candidates: ReviewCandidate[]): ReviewCandidate | null {
+  return pickReviews(candidates, 1)[0] ?? null;
+}
+
+/** How many reviews one run fans out to: `limits.concurrentReviews`, clamped. */
+export function reviewCap(): number {
+  const configured = Number(loadConfig().limits?.concurrentReviews ?? 3);
+  if (!Number.isInteger(configured) || configured < 1) return 3;
+  return Math.min(configured, 10);
 }
 
 function gh<T>(args: string[]): T {
@@ -56,6 +75,12 @@ function main(): number {
   const appId = Number(process.env.FACTORY_REVIEW_APP_ID ?? 0);
   const nextCandidate = (pr: ReviewCandidate): ReviewCandidate[] => {
     if (pilot && !pr.headRefName.startsWith(`factory/${pilot}-`)) return [];
+    // Patch-id fetch only where carry-over can matter: a signed review exists
+    // for a different head. Everywhere else the exact-head predicate decides.
+    const latest = latestReview(pr.entries ?? [], verify);
+    if (latest?.patchId && !pr.headRefOid.startsWith(latest.head)) {
+      pr = { ...pr, headPatchId: currentPatchId(repo, pr.number) };
+    }
     if (!appId || pr.isDraft || pr.isCrossRepository !== false) return [pr];
     const checks = gh<{ check_runs: Array<{ app: { id: number }; status: string; output?: { title?: string } }> }>([
       "api", `repos/${repo}/commits/${pr.headRefOid}/check-runs?check_name=Factory%20Review&filter=all`,
@@ -82,9 +107,7 @@ function main(): number {
       number: pr.number, isDraft: pr.isDraft, isCrossRepository: pr.isCrossRepository,
       headRefName: pr.headRefName, headRefOid: pr.headRefOid, entries: reviewEntries(pr as never),
     }));
-    const file = process.env.GITHUB_OUTPUT;
-    if (file) appendFileSync(file, `pr=${next?.number ?? ""}\n`);
-    else console.log(next?.number ?? "");
+    emit(next ? [next.number] : []);
     return 0;
   }
   const raw = gh<
@@ -102,14 +125,18 @@ function main(): number {
     entries: reviewEntries(pr as never),
   }));
 
-  const next = pickReview(prs.flatMap(nextCandidate));
-  const file = process.env.GITHUB_OUTPUT;
-  if (file) {
-    appendFileSync(file, `pr=${next?.number ?? ""}\n`);
-  } else {
-    console.log(next?.number ?? "");
-  }
+  emit(pickReviews(prs.flatMap(nextCandidate), reviewCap()).map((pr) => pr.number));
   return 0;
+}
+
+/**
+ * `pr` stays the legacy first pick (single-PR callers); `prs` is the fan-out
+ * list the reviewer workflow matrices over. Stdout prints the JSON list.
+ */
+function emit(numbers: number[]): void {
+  const file = process.env.GITHUB_OUTPUT;
+  if (file) appendFileSync(file, `pr=${numbers[0] ?? ""}\nprs=${JSON.stringify(numbers)}\n`);
+  else console.log(JSON.stringify(numbers));
 }
 
 if (process.argv[1] && realpathSync(path.resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {

@@ -110,7 +110,8 @@ Configuration precedence, highest first (see `scripts/factory/config.mjs`):
    Empty values count as unset. Mapped keys: `FACTORY_MODEL_CHAIN` (whole
    chain, comma-separated), `FACTORY_MODEL` (replaces only the chain head,
    keeping committed fallbacks), `FACTORY_CONCURRENT_CHANGES`,
-   `FACTORY_ATTEMPTS_PER_TASK`, `FACTORY_ISSUES_PER_DAY`, `FACTORY_OWNER`.
+   `FACTORY_CONCURRENT_REVIEWS`, `FACTORY_ATTEMPTS_PER_TASK`,
+   `FACTORY_ISSUES_PER_DAY`, `FACTORY_OWNER`.
    Admission knobs (`FACTORY_MAX_IN_FLIGHT`, `FACTORY_ACTIVE_HOURS`, label
    overrides) and the `FACTORY_PAUSED` kill switch are env-only by design.
 2. **`factory.yaml`** at the project root — the canonical committed policy,
@@ -398,6 +399,21 @@ unrelated comment or check suite can no longer take the single pending slot of a
 unrelated label can no longer take an Issue's slot and cancel the `ready-for-agent` run waiting there. The
 legacy explored-Issue worker has no automatic trigger and its queue is disabled.
 The heartbeat dispatches implementation only through `factory-issue.yml`.
+
+**Review throughput.** The reviewer pick fans out to `limits.concurrentReviews`
+(default 3, `FACTORY_CONCURRENT_REVIEWS` to override): one run matrices the picked
+PRs three at a time, each with its own per-PR artifact and runner-bound head, so
+parallel instances can neither overwrite each other's review nor sign for the
+wrong head. Inside a review, a deterministic pre-pass (`review-plan.ts`, trusted
+runner) computes changed paths, checks, the prior review and the diff's stable
+patch-id before the agent starts; on a large diff the picked `daily/*` lenses run
+in parallel as subagents and the Reviewer — sole judge — verifies every claim
+against the diff. A merge-only head whose diff patch-id matches a signed verdict
+skips the agent entirely: the publisher recomputes the patch-id under its own
+credential and re-issues the carried verdict's check on the new head, and the
+merge gate accepts the carried approval. Any tree change changes the patch-id
+and demands a fresh review. `baseline.ts` reports review duration next to CI;
+compare before raising caps.
 
 **A full queue waits.** `admission.ts` enforces the configured concurrent-Change cap and
 reports why a ready Issue waits. Up to the cap, the oldest ready Issues run at once

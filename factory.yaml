@@ -55,6 +55,7 @@ autonomy:
   resolveConflicts: false
 limits:
   concurrentChanges: 1
+  concurrentReviews: 3
   attemptsPerTask: 2
   issuesPerDay: 1
 experts:
