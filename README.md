@@ -84,3 +84,21 @@ head.
 
 Use the [local App installer and self-delivery runbook](docs/factory/self-delivery.md)
 to enroll Mordecai or another selected repository.
+
+## CI and GitHub Releases
+
+Runtime checks and workflow lint run on pull requests, merge-queue changes,
+and pushes to `main`. The required `CI` check reports both job results.
+Pull requests cancel superseded runs.
+
+After CI passes on protected `main`, the release job publishes a GitHub Release
+with generated notes and a tag pinned to the tested commit. Conventional
+Commits determine the SemVer bump. `feat` increments the minor version,
+`fix`, `perf`, and `revert` increment the patch version, and breaking changes
+increment the major version. Internal-only commits wait for the next release.
+
+Preview the local plan with `node scripts/release.mjs --plan`. To recover a
+failed publication while its commit is still at the tip of `main`, rerun the
+failed job or dispatch **CI** on `main` with **publish** selected. The publisher
+reuses a matching tag and leaves existing releases intact. GitHub supplies the
+source archives for each release.

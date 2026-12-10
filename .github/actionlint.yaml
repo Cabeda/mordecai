@@ -3,3 +3,7 @@ paths:
     ignore:
       # GitHub.com supports queue: max. actionlint 1.7.12 predates that key.
       - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/ci.yml:
+    ignore:
+      # Serialize publishers without discarding earlier queued runs.
+      - 'unexpected key "queue" for "concurrency" section'

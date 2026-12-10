@@ -29,9 +29,9 @@ for config in examples/*.factory.yaml; do
   node "$runtime/scripts/smoke-config.mjs" "$config"
 done
 
-(cd "$runtime" && node --test tests/*.test.ts)
+(cd "$runtime" && node --test tests/*.test.ts tests/*.test.mjs)
 if [[ "$runtime" != "$root" ]]; then
-  node --test tests/*.test.ts
+  node --test tests/*.test.ts tests/*.test.mjs
 fi
 
 echo "Gate 1 passed"

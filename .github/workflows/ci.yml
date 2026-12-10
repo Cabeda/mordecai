@@ -1,15 +1,28 @@
 name: CI
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
-permissions:
-  contents: read
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a GitHub Release if protected main passes CI
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  validate:
-    name: CI
+  runtime:
+    name: Runtime checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -19,9 +32,66 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: bash scripts/factory/gate.sh
+
+  workflows:
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Validate GitHub Actions workflows
         env:
           GOBIN: ${{ runner.temp }}
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           "$GOBIN/actionlint"
+
+  gate:
+    name: CI
+    if: always()
+    needs: [runtime, workflows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require each check to succeed
+        env:
+          RUNTIME_RESULT: ${{ needs.runtime.result }}
+          WORKFLOWS_RESULT: ${{ needs.workflows.result }}
+        run: |
+          printf 'Runtime checks: %s\nWorkflow lint: %s\n' "$RUNTIME_RESULT" "$WORKFLOWS_RESULT"
+          [[ "$RUNTIME_RESULT" == success && "$WORKFLOWS_RESULT" == success ]]
+
+  release:
+    name: GitHub Release
+    needs: gate
+    if: >-
+      needs.gate.result == 'success' &&
+      github.repository == 'Cabeda/mordecai' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: mordecai-github-release
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Tag and publish the verified commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release.mjs --publish
