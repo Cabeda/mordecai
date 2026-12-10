@@ -33,7 +33,7 @@ jobs:
     # The validated ready queue is drained by factory-issue.yml.
     if: >-
       false &&
-      vars.FACTORY_PAUSED == 'false' &&
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' &&
       vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != ''
     permissions:
@@ -81,10 +81,11 @@ jobs:
   # 110 — minting it here is how #937 finished a green change and lost it to
   # `Bad credentials` while the job still reported success.
   fix:
+    environment: factory-publish
     needs: queue
     if: >-
       needs.queue.outputs.issue != '' &&
-      vars.FACTORY_PAUSED == 'false' &&
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' &&
       vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != ''
     runs-on: ubuntu-latest
@@ -253,11 +254,12 @@ jobs:
   # has finished, so it is valid for the few seconds this takes no matter how
   # long the work took.
   deliver:
+    environment: factory-publish
     needs: [queue, fix]
     if: >-
       always() &&
       needs.queue.outputs.issue != '' &&
-      vars.FACTORY_PAUSED == 'false' &&
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' &&
       vars.FACTORY_APP_ID != '' &&
       vars.FACTORY_MODEL != ''
     runs-on: ubuntu-latest
