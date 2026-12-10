@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -143,6 +144,6 @@ async function main(): Promise<void> {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((error: unknown) => { console.error(`Operations controller failed: ${recoveryError(error)}`); process.exitCode = 1; });
 }

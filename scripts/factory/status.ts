@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_READY_LABEL, DEFAULT_WAITING_ON_HUMAN, type IssueRef } from "./admission.ts";
@@ -117,7 +118,7 @@ function main(): void {
   console.log(formatFactoryStatus(fetchFactoryStatus(repo, policy), policy.waitingLabels));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     main();
   } catch (error) {

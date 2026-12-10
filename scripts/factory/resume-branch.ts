@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 /**
  * The branch a retried implementer should continue.
  *
@@ -39,7 +40,7 @@ function deliveryId(name: string): number {
   return Number(name.match(DELIVERY)?.[1] ?? 0);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const issue = Number(process.argv[2]);
   if (!Number.isInteger(issue) || issue < 1) {
     console.error("Usage: resume-branch.ts <issue-number>");

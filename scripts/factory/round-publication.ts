@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CLOSING_KEYWORD, hasClosingKeyword } from "../check-pr-closing-keyword.mjs";
@@ -51,7 +51,7 @@ export function repairBody(dir: string, target: RepairTarget, run: Command = exe
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const action = process.argv[2];
   if (action === "clean-generated") cleanGenerated(JSON.parse(process.env.FACTORY_GENERATED_PATHS ?? "[]"), process.env.FACTORY_GENERATED_BASE ?? "origin/main");
   else if (["check-body", "publish-body"].includes(action)) repairBody(process.env.HANDOFF_DIR ?? ".factory-handoff", JSON.parse(process.env.REPAIR_STATE ?? "null"), execute, action === "publish-body");
