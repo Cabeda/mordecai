@@ -16,15 +16,20 @@ export function ownerOffered(events: IssueEvent[], owner: string): boolean {
   return latest?.event === "labeled" && latest.actor?.login?.toLowerCase() === owner.toLowerCase();
 }
 
-function main(): void {
-  const issue = process.env.ISSUE ?? "";
+export function issueHasOwnerOffer(repository: string, issue: string, owner: string): boolean {
   issueBranch(issue);
-  const repository = process.env.GITHUB_REPOSITORY;
-  if (!repository) throw new Error("GITHUB_REPOSITORY is required");
   const events = JSON.parse(execFileSync("gh", [
     "api", "--paginate", "--slurp", `repos/${repository}/issues/${issue}/events`,
   ], { encoding: "utf8" })).flat() as IssueEvent[];
-  if (!ownerOffered(events, loadConfig().owner)) throw new Error("The current offer must come from the configured owner");
+  return ownerOffered(events, owner);
+}
+
+function main(): void {
+  const repository = process.env.GITHUB_REPOSITORY;
+  if (!repository) throw new Error("GITHUB_REPOSITORY is required");
+  if (!issueHasOwnerOffer(repository, process.env.ISSUE ?? "", loadConfig().owner)) {
+    throw new Error("The current offer must come from the configured owner");
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();
