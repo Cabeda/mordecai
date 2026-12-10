@@ -81,8 +81,10 @@ reason. Any feature that adds ceremony for the organizer is a defect, not a feat
    claims before selecting. If a live claim exists, do not start; you have nothing to add.
 3. **Start from the work that exists.** `node scripts/factory/resume-branch.ts <issue>` prints
    the `factory/<issue>-*` branch a previous attempt left behind, or nothing.
-   - **Retained branch:** check it out (`git fetch origin <branch>`, `git switch -c <branch>
-     FETCH_HEAD`), merge `origin/main`, and continue it. The handoff you read in step 1 says what
+   - **Retained branch:** check it out (`git fetch origin <branch>`, then
+     `git switch --recurse-submodules -c <branch> FETCH_HEAD` — plain `git switch` leaves
+     `.factory-runtime` at main's pin while the branch may carry its own), merge
+     `origin/main`, and continue it. The handoff you read in step 1 says what
      was already tried. A merge conflict, or an ambiguous list of branches, is Blocked with the
      paths or branches named — never an improvised resolution.
    - **Nothing retained:** branch from `origin/main` as `factory/<issue-number>-<slug>`.
