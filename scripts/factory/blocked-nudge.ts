@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 /**
  * Nudge a Blocked Issue that has waited for a human — and only then.
  *
@@ -148,6 +149,6 @@ function main(): number {
   return 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(path.resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {
   process.exitCode = main();
 }

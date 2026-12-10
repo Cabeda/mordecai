@@ -9,7 +9,7 @@
  * This is a module, not a workflow step, because the ordering rules decide which
  * Issue a machine spends an hour on. A regex typo inside a workflow ships green.
  */
-import { appendFileSync } from "node:fs";
+import { appendFileSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -154,6 +154,6 @@ function main(): number {
   return 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(path.resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {
   process.exitCode = main();
 }
