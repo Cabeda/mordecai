@@ -198,7 +198,7 @@ export function pickReadyIssues(input: Omit<AdmissionInput, "candidate">): Issue
   const ready = readyIssues(input.issues, input.openChanges, waitingOnHuman, {
     now: input.now, leaseTtlHours: input.leaseTtlHours,
   });
-  const riskBusy = riskLaneBusy({ ...input, candidate: -1 }, -1);
+  const riskBusy = riskLaneBusy(input, -1);
   const picked: IssueRef[] = [];
   for (const issue of ready) {
     if (picked.length >= slots) break;
