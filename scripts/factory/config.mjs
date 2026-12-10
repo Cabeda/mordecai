@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { env } from "node:process";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { parseSimpleYaml } from "./factory-yaml.mjs";
 import { parseModelChain } from "./model-chain.mjs";
@@ -54,7 +54,13 @@ function resolveConfigFile(file, sourceEnv) {
   // Submodule consumption: this loader lives at <consumer>/.factory-runtime/,
   // so the consumer root is the runtime root's parent. Subprocesses spawned
   // with a temp cwd (tests, handoffs) still find the consumer policy there.
-  return existingInDirectory(process.cwd()) ?? existingInDirectory(ROOT) ?? existingInDirectory(join(ROOT, "..")) ?? inDirectory(ROOT);
+  const orderedRoots =
+    basename(ROOT) === ".factory-runtime" ? [process.cwd(), join(ROOT, ".."), ROOT] : [process.cwd(), ROOT];
+  for (const directory of orderedRoots) {
+    const hit = existingInDirectory(directory);
+    if (hit) return hit;
+  }
+  return inDirectory(ROOT);
 }
 
 const present = (value) => value !== undefined && String(value).trim() !== "";
