@@ -29,6 +29,10 @@ for config in examples/*.factory.yaml; do
   node "$runtime/scripts/smoke-config.mjs" "$config"
 done
 
+# Workflow files GitHub can actually load: YAML-valid is not loadable (a
+# childless `with:` is null locally and a load-time rejection remotely).
+node "$runtime/scripts/factory/check-workflows.mjs"
+
 (cd "$runtime" && node --test tests/*.test.ts)
 if [[ "$runtime" != "$root" ]]; then
   node --test tests/*.test.ts
