@@ -61,7 +61,8 @@ GATE 1 in `scripts/factory/gate.sh` to that repo's validation commands
 
 ## Status
 
-Extraction in progress. Convocados still runs its embedded copy; this repo is
-proven against both the Convocados policy and the dotfiles example via the
-smoke script above. Moving Convocados' workflows to consume this repo at a
-pinned ref is the next step, not yet done.
+Convocados is migrating to consume this repo as a pinned submodule at
+`.factory-runtime/` (symlinks for `scripts/factory`, `.opencode`, and
+`factory-kit`; workflows check out submodules). This repo is proven against
+both the Convocados policy and the dotfiles example via the smoke script
+above. Converting the workflows to reusable workflows is a follow-up.
