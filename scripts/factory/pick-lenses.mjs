@@ -1,4 +1,5 @@
 import console from "node:console";
+import { realpathSync } from "node:fs";
 import { stdin } from "node:process";
 import { pathToFileURL } from "node:url";
 

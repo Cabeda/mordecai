@@ -51,7 +51,10 @@ function resolveConfigFile(file, sourceEnv) {
 
   const explicit = file ?? sourceEnv.FACTORY_CONFIG;
   if (explicit) return isDirectory(explicit) ? inDirectory(explicit) : explicit;
-  return existingInDirectory(process.cwd()) ?? inDirectory(ROOT);
+  // Submodule consumption: this loader lives at <consumer>/.factory-runtime/,
+  // so the consumer root is the runtime root's parent. Subprocesses spawned
+  // with a temp cwd (tests, handoffs) still find the consumer policy there.
+  return existingInDirectory(process.cwd()) ?? existingInDirectory(ROOT) ?? existingInDirectory(join(ROOT, "..")) ?? inDirectory(ROOT);
 }
 
 const present = (value) => value !== undefined && String(value).trim() !== "";
