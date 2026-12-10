@@ -140,3 +140,6 @@ credentials and model access, and run `factory: setup check`. Keep
 configuration are owner actions. Success requires a real
 `ready-for-agent` issue, an App-created pull request, and the checks on its
 head.
+
+Use the [local App installer and self-delivery runbook](docs/factory/self-delivery.md)
+to enroll Mordecai or another selected repository.
