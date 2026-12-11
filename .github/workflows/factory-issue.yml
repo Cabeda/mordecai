@@ -330,10 +330,15 @@ jobs:
           node scripts/factory/issue-authority.ts
           test "$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq .state)" = open
           if [[ -z "$VALIDATED_HEAD" ]]; then
-            # Work that produced a handoff which failed validation is Blocked.
-            # A run that did no work is not: it produced nothing, and
-            # `deliver.ts` releases its lease and leaves the Issue ready.
-            if [[ "$WORKED" == 'true' ]]; then
+            # Two different things can sit in `handoff/` here, and neither may be
+            # published without a validated head:
+            #  - this attempt worked and either the gate failed or the artifact
+            #    did not download (`WORKED=true`);
+            #  - a handoff left by an *earlier attempt of the same run* — re-runs
+            #    share the run's artifacts, so a no-work attempt can see the
+            #    previous attempt's work (`WORKED` is false, files exist).
+            # Only an empty handoff with no work is settled silently below.
+            if [[ "$WORKED" == 'true' ]] || compgen -G 'handoff/*' >/dev/null; then
               mkdir -p handoff
               rm -f handoff/change.bundle
               printf 'blocked\n' > handoff/status

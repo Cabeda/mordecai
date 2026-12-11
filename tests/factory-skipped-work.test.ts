@@ -91,8 +91,13 @@ test("a work job that declined publishes no work for the gate to validate (#57)"
   const deliver = job("deliver");
   assert.match(deliver, /WORKED: \$\{\{ needs\.factory\.outputs\.worked \}\}/,
     "delivery must read the work job's verdict");
-  assert.match(deliver, /if \[\[ "\$WORKED" == 'true' \]\]/,
-    "and only a run that worked may be reported Blocked");
+  // …and a handoff that IS present — including a stale one from an earlier
+  // attempt of the same run, which shares its artifacts — may never be
+  // published without a validated head, whatever `worked` says.
+  assert.match(deliver, /if \[\[ "\$WORKED" == 'true' \]\] \|\| compgen -G 'handoff\/\*' >\/dev\/null/,
+    "any handoff without a validated head must be reported Blocked, not published");
+  assert.match(deliver, /rm -f handoff\/change\.bundle/,
+    "and its bundle must not survive to be pushed");
 });
 
 test("delivery requires the work job to have run, and covers a skipped one explicitly (#57)", () => {
