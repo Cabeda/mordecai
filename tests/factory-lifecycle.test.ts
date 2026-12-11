@@ -136,8 +136,13 @@ test("the risk lane runs one risk-labelled issue at a time", () => {
   // Picker admits at most one risk issue, plus the plain one.
   assert.deepEqual(pickReadyIssues(base).map((i) => i.number), [31, 33]);
   assert.deepEqual(pickReadyIssues({ ...base, openChanges: [schemaChange] }).map((i) => i.number), [33]);
-  // Force bypasses the lane (owner hand-dispatch), as it bypasses rank.
-  assert.equal(decideAdmission({ ...base, candidate: 32, force: true, openChanges: [schemaChange] }).run, true);
+  // Force bypasses FIFO rank (incl. older-risk-ahead) but never a busy lane:
+  // the heartbeat dispatches with --force, so the lane must hold there too.
+  assert.equal(decideAdmission({ ...base, candidate: 32, force: true }).run, true);
+  assert.match(
+    decideAdmission({ ...base, candidate: 32, force: true, openChanges: [schemaChange] }).reason,
+    /risk lane busy/,
+  );
 });
 
 test("picker and admission agree: a lane-blocked risk issue ahead consumes no slot", () => {

@@ -54,7 +54,10 @@ export interface AdmissionInput {
   now: string;
   /** Label names from the repo's own vocabulary; the defaults are this repo's. */
   waitingOnHuman?: string[];
-  /** Manual dispatch: keep the cap, skip the FIFO rule. */
+  /**
+   * Manual/heartbeat dispatch: skip the FIFO rank rule only. Cap, leases,
+   * ready/blocked state and the exclusive risk lane still apply.
+   */
   force?: boolean;
   /** Lease TTL in hours; a live lease excludes its issue and consumes a slot. */
   leaseTtlHours?: number;
@@ -290,10 +293,17 @@ export function decideAdmission(input: AdmissionInput): Admission {
     if (effectiveRank >= slots) {
       return { run: false, reason: `older issue #${firstBlocking.number} goes first (rank ${effectiveRank + 1}, ${slots} free slot(s))` };
     }
-  } else if (inFlight + leased >= input.maxInFlight) {
-    // Force skips rank and the risk lane, never the cap — leases included:
-    // the heartbeat dispatches with --force, so this branch is automatic.
-    return { run: false, reason: capReason };
+  } else {
+    // Force skips FIFO rank only — never the cap, leases, or the exclusive
+    // risk lane. The heartbeat dispatches with --force, so this branch is
+    // the automatic path: a forced second schema change must still refuse
+    // while the lane is busy. (Owner override of the lane is a separate,
+    // deliberate decision, not a dispatch-mode side effect.)
+    if (inFlight + leased >= input.maxInFlight) return { run: false, reason: capReason };
+    if (isRisk(candidate, input.riskLabels ?? [])) {
+      const busy = riskLaneBusy(input, candidate.number);
+      if (busy !== null) return { run: false, reason: `risk lane busy: issue #${busy} in flight` };
+    }
   }
   return { run: true, reason: input.force ? "ready issue, under the cap" : "ready issue within the free slots, under the cap" };
 }
