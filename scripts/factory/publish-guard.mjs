@@ -6,9 +6,12 @@
  * re-scan (which would match this run's own just-posted marker):
  *
  *   node publish-guard.mjs          → prior-verdict check (see prior-verdict.mjs)
- *                                     exit 0: proceed; exit 10: stood down
- *                                     (superseded + outcome=superseded written;
- *                                     indeterminate state also stands down)
+ *                                     exit 0: proceed; exit 10: stood down.
+ *                                     Signed-exists writes superseded +
+ *                                     outcome=superseded; indeterminate writes
+ *                                     outcome=indeterminate ONLY (no superseded
+ *                                     marker — the record step must go red,
+ *                                     never a silent green stand-down)
  *   node publish-guard.mjs posted   → record outcome=posted after the sign
  *                                     step's comment lands
  *
@@ -29,6 +32,10 @@ if (process.argv.includes("posted")) {
 
 const rc = priorVerdictExitCode(process.env);
 if (rc === 1) process.exit(0);
-writeFileSync(join(dir, "superseded"), "superseded\n");
-writeFileSync(join(dir, "publish-outcome"), "superseded\n");
+if (rc === 0) {
+  writeFileSync(join(dir, "superseded"), "superseded\n");
+  writeFileSync(join(dir, "publish-outcome"), "superseded\n");
+} else {
+  writeFileSync(join(dir, "publish-outcome"), "indeterminate\n");
+}
 process.exit(10);
