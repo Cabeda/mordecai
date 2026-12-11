@@ -124,7 +124,8 @@ export function decideReport(
     const count = (reportedCount(open.body) || report.count) + 1;
     return { action: "update", number: open.number, report: { ...report, count } };
   }
-  const createdToday = existing.filter((entry) => entry.createdAt.startsWith(today)).length;
+  const createdToday = existing.filter((entry) =>
+    entry.createdAt.startsWith(today) && reportedFingerprint(entry.body)).length;
   if (createdToday >= MAX_PER_DAY) return { action: "skip", reason: `daily cap ${MAX_PER_DAY}` };
   return { action: "create" };
 }

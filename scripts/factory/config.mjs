@@ -153,10 +153,6 @@ export function loadConfig(file, sourceEnv = env) {
   const text = readFileSync(target, "utf8");
   const extension = extname(String(target)).toLowerCase();
   const config = extension === ".yaml" || extension === ".yml" ? parseSimpleYaml(text) : JSON.parse(text);
-  const report = config.feedback?.reportFactoryDefects;
-  if (report !== undefined && typeof report !== "boolean") {
-    throw new Error("Invalid feedback.reportFactoryDefects: expected a boolean");
-  }
   return applyFactoryEnvOverrides(config, sourceEnv);
 }
 

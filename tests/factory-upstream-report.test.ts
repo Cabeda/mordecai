@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../scripts/factory/config.mjs";
-import { runtimeDefect } from "../scripts/factory/deliver.ts";
 import { setupProblems } from "../scripts/factory/doctor.mjs";
 import {
   buildReport, CATEGORY, decideReport, MAX_PER_DAY, publishReport, reportBody, reportDefect,
-  reportedCount, reportedFingerprint, reportTitle, runtimeRevision, upstreamFeedbackEnabled,
+  reportedCount, reportedFingerprint, reportTitle, upstreamFeedbackEnabled,
   type ExistingDiscussion,
 } from "../scripts/factory/upstream-report.ts";
 
@@ -79,31 +78,28 @@ test("a closed revision is a human no without suppressing another revision", () 
   assert.equal(decideReport(old, [closedOld], today).action, "skip");
 });
 
-test("the daily cap holds and resets", () => {
+test("the daily cap counts only reports, not every discussion", () => {
   const report = buildReport("delivery-failed", facts)!;
-  const full = Array.from({ length: MAX_PER_DAY }, (_, index) =>
-    discussion({ number: 100 + index, title: `[factory] draft-${index}` }));
-  assert.equal(decideReport(report, full, today).action, "skip");
-  assert.equal(decideReport(report, full, "2026-12-10").action, "create");
+  const human = Array.from({ length: MAX_PER_DAY }, (_, index) =>
+    discussion({ number: 100 + index, title: `human thread ${index}` }));
+  assert.equal(decideReport(report, human, today).action, "create");
+  const reports = Array.from({ length: MAX_PER_DAY }, (_, index) =>
+    discussion({ number: 200 + index, body: reportBody({ ...report, fingerprint: `${report.fingerprint}:${index}` }) }));
+  assert.equal(decideReport(report, reports, today).action, "skip");
+  assert.equal(decideReport(report, reports, "2026-12-10").action, "create");
 });
 
-test("only a technical block is a runtime defect", () => {
-  assert.equal(runtimeDefect("technical", "no-deliverable"), "no-deliverable");
-  assert.equal(runtimeDefect("decision", "no-deliverable"), null);
-  assert.equal(runtimeDefect("unknown", "no-deliverable"), null);
-  assert.equal(runtimeDefect("decision", "delivery-failed"), "delivery-failed");
-  assert.equal(runtimeDefect("technical", undefined), null);
-});
-
-test("the flag is a committed boolean and absent means off", () => {
+test("the flag is a committed boolean and anything else is off", () => {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-feedback-"));
   const path = join(dir, "factory.yaml");
   writeFileSync(path, "identity: master\n");
   assert.equal(upstreamFeedbackEnabled(loadConfig(path)), false);
   writeFileSync(path, "feedback:\n  reportFactoryDefects: true\n");
   assert.equal(upstreamFeedbackEnabled(loadConfig(path)), true);
+  // A quoted value stays invalid rather than throwing: the shared loader also
+  // mints tokens, and a bad opt-in must not break delivery.
   writeFileSync(path, "feedback:\n  reportFactoryDefects: yes-please\n");
-  assert.throws(() => loadConfig(path), /reportFactoryDefects/);
+  assert.equal(upstreamFeedbackEnabled(loadConfig(path)), false);
 });
 
 test("doctor fails setup when the flag is on and the role cannot write Discussions", () => {
@@ -173,18 +169,102 @@ test("a first report creates the discussion, a repeat edits its count", () => {
   assert.equal(publishReport(report, today, empty).url, "https://github.com/o/r/discussions/10");
 });
 
-test("the runtime revision is read from the runtime checkout, not the consumer", () => {
-  const runtime = mkdtempSync(join(tmpdir(), "mordecai-runtime-"));
-  const g = (...args: string[]) => execFileSync("git", ["-C", runtime, ...args], { encoding: "utf8" });
-  g("init", "-q");
-  writeFileSync(join(runtime, "marker"), "runtime\n");
-  g("add", ".");
-  g("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "runtime");
-  const sha = g("rev-parse", "HEAD").trim();
+test("a consumer HEAD never enters the runtime revision", () => {
+  const consumer = mkdtempSync(join(tmpdir(), "mordecai-consumer-"));
+  const runtime = join(consumer, ".factory-runtime");
+  mkdirSync(join(runtime, "scripts/factory"), { recursive: true });
+  copyFileSync(join(process.cwd(), "scripts/factory/upstream-report.ts"),
+    join(runtime, "scripts/factory/upstream-report.ts"));
 
-  const revision = runtimeRevision(runtime);
-  assert.equal(revision.sha, sha);
-  assert.match(revision.ref, /^[a-f0-9]{7,}$/);
-  // The default root is this module's own checkout, never the process cwd.
-  assert.match(runtimeRevision().sha, /^[a-f0-9]{40}$/);
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+  for (const repo of [runtime, consumer]) {
+    git(repo, "init", "-q");
+    writeFileSync(join(repo, "marker"), "x\n");
+    git(repo, "add", "marker");
+    git(repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init");
+  }
+  const consumerFirst = git(consumer, "rev-parse", "HEAD");
+  const runtimeSha = git(runtime, "rev-parse", "HEAD");
+  mkdirSync(join(consumer, "scripts"), { recursive: true });
+  symlinkSync("../.factory-runtime/scripts/factory", join(consumer, "scripts/factory"));
+
+  const read = () => JSON.parse(execFileSync(process.execPath, [
+    "--disable-warning=ExperimentalWarning", "--input-type=module", "-e",
+    'import { runtimeRevision } from "./scripts/factory/upstream-report.ts"; console.log(JSON.stringify(runtimeRevision()));',
+  ], { cwd: consumer, encoding: "utf8" }));
+
+  assert.equal(read().sha, runtimeSha);
+  writeFileSync(join(consumer, "marker"), "y\n");
+  git(consumer, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qam", "consumer moves");
+  assert.notEqual(git(consumer, "rev-parse", "HEAD"), consumerFirst);
+  assert.equal(read().sha, runtimeSha);
+  assert.notEqual(read().sha, git(consumer, "rev-parse", "HEAD"));
+});
+
+test("a failed PR label reports delivery-failed when the flag is on", () => {
+  const temp = mkdtempSync(join(tmpdir(), "mordecai-feedback-delivery-"));
+  const bin = join(temp, "bin");
+  const handoff = join(temp, "handoff");
+  const calls = join(temp, "calls.log");
+  mkdirSync(bin);
+  mkdirSync(handoff);
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const query = args.find((arg) => arg.startsWith("query=")) ?? "";
+appendFileSync(process.env.GH_CALLS, args.join(" ") + "\\n");
+if (args[0] === "api" && args[1] === "graphql") {
+  if (query.includes("discussionCategories")) {
+    console.log(JSON.stringify({ data: { repository: { id: "R_1", hasDiscussionsEnabled: true,
+      discussionCategories: { nodes: [{ id: "C_1", name: "Factory feedback" }] } } } }));
+  } else if (query.includes("discussions(first")) {
+    console.log(JSON.stringify({ data: { repository: { discussions: { nodes: [] } } } }));
+  } else {
+    console.log(JSON.stringify({ data: { createDiscussion: { discussion: {
+      url: "https://github.invalid/discussions/1" } } } }));
+  }
+  process.exit(0);
+}
+if (args[0] === "pr" && args[1] === "create") { console.log("https://github.invalid/pr/33"); process.exit(0); }
+if (args[0] === "pr" && args[1] === "edit") process.exit(1);
+process.exit(0);
+`);
+  chmodSync(join(bin, "gh"), 0o755);
+
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const bare = join(temp, "origin.git");
+  const trusted = join(temp, "trusted");
+  const candidate = join(temp, "candidate");
+  git(temp, "init", "--bare", "--initial-branch=main", bare);
+  git(temp, "clone", bare, candidate);
+  git(candidate, "config", "user.name", "Fixture");
+  git(candidate, "config", "user.email", "fixture@example.invalid");
+  writeFileSync(join(candidate, "README.md"), "# Fixture\n");
+  git(candidate, "add", "README.md");
+  git(candidate, "commit", "-m", "Init");
+  const base = git(candidate, "rev-parse", "HEAD");
+  git(candidate, "push", "origin", "main");
+  git(temp, "clone", bare, trusted);
+  writeFileSync(join(trusted, "factory.yaml"), "owner: fixture\nfeedback:\n  reportFactoryDefects: true\n");
+  const branch = "factory/21-fixture";
+  git(candidate, "switch", "-c", branch);
+  writeFileSync(join(candidate, "README.md"), "# Updated\n");
+  git(candidate, "commit", "-am", "Implement");
+  git(candidate, "bundle", "create", join(handoff, "change.bundle"), `${base}..${branch}`);
+  for (const [file, value] of Object.entries({ status: "review", branch, "pr-body.md": "Closes #21" })) {
+    writeFileSync(join(handoff, file), value);
+  }
+
+  const result = spawnSync(process.execPath, [join(process.cwd(), "scripts/factory/deliver.ts")], {
+    cwd: trusted, encoding: "utf8", env: {
+      ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_CALLS: calls,
+      GITHUB_REPOSITORY: "fixture/factory", ISSUE: "21", HANDOFF_DIR: handoff, GH_TOKEN: "",
+    },
+  });
+  assert.equal(result.status, 1, result.stderr);
+  const log = readFileSync(calls, "utf8");
+  assert.match(log, /api graphql/);
+  assert.match(log, /issue comment 21 .*Factory feedback: https:\/\/github\.invalid\/discussions\/1/s);
 });

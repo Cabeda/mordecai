@@ -114,15 +114,11 @@ export function readHandoff(dir: string): Handoff {
 }
 
 /**
- * A Blocked run is a runtime defect only when the harness, not the work or the
- * owner, ended it. `blockKind` already separates those: a decision hold and a
- * failed Gate both arrive as `no-deliverable` and must never be reported.
+ * Reports come only from failures the runtime itself owns: the handoff
+ * violated its contract, or delivery could not push, open or label the Change.
+ * An agent that failed, timed out or chose not to deliver is the model's
+ * outcome and is never a Mordecai defect.
  */
-export function runtimeDefect(kind: BlockKind, defectKind?: ReportKind): ReportKind | null {
-  if (!defectKind) return null;
-  return defectKind === "no-deliverable" && kind !== "technical" ? null : defectKind;
-}
-
 function run(command: string, args: string[], env?: NodeJS.ProcessEnv): string {
   return execFileSync(command, args, {
     encoding: "utf8",
@@ -181,8 +177,7 @@ function main(): number {
   };
 
   const blocked = (why: string, kind: BlockKind = "technical", defectKind?: ReportKind): number => {
-    const reported = runtimeDefect(kind, defectKind);
-    const report = reported ? upstream(reported) : null;
+    const report = defectKind ? upstream(defectKind) : null;
     comment([
       blockNotice(kind, owner, read(dir, "owner-question.json")),
       summary,
@@ -213,7 +208,6 @@ function main(): number {
     return blocked(
       ["**Blocked.** The run ended without a deliverable Change.", agentNote].filter(Boolean).join(" "),
       blockKind(read(dir, "status"), agentOutcome, read(dir, "owner-question.json")),
-      "no-deliverable",
     );
   }
 
