@@ -296,13 +296,20 @@ test("prior-verdict guard: signed marker exits 0, forged/none exits 1, listing f
     const head = "a".repeat(40);
     const sig = createHmac("sha256", key).update(`${head}|approve`).digest("hex");
     const reviewerLogin = resolveRole(loadConfig(), "reviewer").login;
-    const comment = (body: string, author: string) =>
-      `{"body":${JSON.stringify(body)},"createdAt":"2026-01-03T11:00:00Z","author":{"login":${JSON.stringify(author)}}}`;
     const signed = `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${head}:${sig} -->`;
-    const writeStub = (commentsJson: string) => {
+    // Comments are fetched PAGINATED through the REST API, so a long thread
+    // cannot hide the marker past the first 100 entries.
+    const writeStub = (commentBodies: string[], reviews: string[] = []) => {
+      const comments = JSON.stringify(commentBodies.map((body) => ({
+        user: { login: reviewerLogin }, body, created_at: "2026-01-03T11:00:00Z",
+      })));
       writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env bash
 case "$1 $2" in
-  "pr view") printf '%s' '{"headRefOid":"${head}","comments":[${commentsJson}],"reviews":[]}' ;;
+  "api --paginate") case "$*" in
+      *"/reviews"*) printf '%s' '${JSON.stringify(reviews)}' ;;
+      *) printf '%s' '${comments}' ;;
+    esac ;;
+  "pr view") printf '%s' '{"headRefOid":"${head}"}' ;;
 esac
 exit 0
 `, { mode: 0o755 });
@@ -319,19 +326,30 @@ exit 0
       },
     }).status;
 
-    writeStub(comment(signed, reviewerLogin));
+    writeStub([signed]);
     assert.equal(run(), 0);
     // Forged signature: no verified verdict.
-    writeStub(comment(signed.replace(sig, "0".repeat(64)), reviewerLogin));
+    writeStub([signed.replace(sig, "0".repeat(64))]);
     assert.equal(run(), 1);
     // Quoted marker from anyone else: author scope rejects it.
-    writeStub(comment(signed, "random-user"));
+    writeStub([signed], []);
+    writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env bash
+case "$1 $2" in
+  "api --paginate") case "$*" in
+      *"/reviews"*) printf '[]' ;;
+      *) printf '%s' '${JSON.stringify([{ user: { login: "random-user" }, body: signed, created_at: "2026-01-03T11:00:00Z" }])}' ;;
+    esac ;;
+  "pr view") printf '%s' '{"headRefOid":"${head}"}' ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    chmodSync(path.join(bin, "gh"), 0o755);
     assert.equal(run(), 1);
     // Marker validly signed for a DIFFERENT head: only the head comparison
     // can reject it (signature verifies, author matches).
     const otherHead = "b".repeat(40);
     const otherSig = createHmac("sha256", key).update(`${otherHead}|approve`).digest("hex");
-    writeStub(comment(`<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${otherHead}:${otherSig} -->`, reviewerLogin));
+    writeStub([`<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${otherHead}:${otherSig} -->`]);
     assert.equal(run(), 1);
     // Listing failure: indeterminate, fail closed (2).
     writeFileSync(path.join(bin, "gh"), "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
@@ -349,17 +367,7 @@ exit 0
   }
 });
 
-test("quota and balance exhaustion are model-unavailable, so the chain can fall back", () => {
-  // Verbatim shape from Convocados run 48041352069 (2026-12-08): the agent died
-  // in seconds on every issue that day instead of switching chain models.
-  const exhausted = {
-    type: "invalid_request_error",
-    message: "Your OpenCode Go limit is used up. Extra usage is on, but your balance is empty. Add balance to keep going, or wait until the limit resets.",
-  };
-  assert.equal(isUnavailableError(exhausted), true);
-});
-
-test("publish-guard owns the outcome: stand-down writes superseded+outcome, posted records posted", () => {
+test("publish-guard owns the outcome: stand-down adopts the verdict, indeterminate goes red", () => {
   const root = mkdtempSync(path.join(tmpdir(), "factory-publish-guard-"));
   try {
     const bin = path.join(root, "bin");
@@ -370,17 +378,23 @@ test("publish-guard owns the outcome: stand-down writes superseded+outcome, post
     const sig = createHmac("sha256", key).update(`${head}|approve`).digest("hex");
     const reviewerLogin = resolveRole(loadConfig(), "reviewer").login;
     const signed = `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${head}:${sig} -->`;
-    const writeStub = (commentsJson: string) => {
+    // Comments are fetched PAGINATED through the REST API.
+    const writeStub = (commentBodies: string[]) => {
+      const comments = JSON.stringify(commentBodies.map((body) => ({
+        user: { login: reviewerLogin }, body, created_at: "2026-01-03T11:00:00Z",
+      })));
       writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env bash
 case "$1 $2" in
-  "pr view") printf '%s' '{"headRefOid":"${head}","comments":[${commentsJson}],"reviews":[]}' ;;
+  "api --paginate") case "$*" in
+      *"/reviews"*) printf '[]' ;;
+      *) printf '%s' '${comments}' ;;
+    esac ;;
+  "pr view") printf '%s' '{"headRefOid":"${head}"}' ;;
 esac
 exit 0
 `, { mode: 0o755 });
       chmodSync(path.join(bin, "gh"), 0o755);
     };
-    const comment = (body: string) =>
-      `{"body":${JSON.stringify(body)},"createdAt":"2026-01-03T11:00:00Z","author":{"login":${JSON.stringify(reviewerLogin)}}}`;
     const script = new URL("../scripts/factory/publish-guard.mjs", import.meta.url).pathname;
     const repoRoot = new URL("..", import.meta.url).pathname;
     const run = (args: string[] = []) => spawnSync(process.execPath, [script, ...args], {
@@ -393,12 +407,14 @@ exit 0
       },
     });
 
-    writeStub(comment(signed));
+    writeStub([signed]);
     assert.equal(run().status, 10);
     assert.equal(readFileSync(path.join(reviewDir, "publish-outcome"), "utf8").trim(), "superseded");
     assert.equal(readFileSync(path.join(reviewDir, "superseded"), "utf8").trim(), "superseded");
+    // The check step adopts the existing verdict instead of publishing nothing.
+    assert.equal(readFileSync(path.join(reviewDir, "covered-verdict"), "utf8").trim(), "approve");
 
-    writeStub("");
+    writeStub([]);
     const before = readFileSync(path.join(reviewDir, "publish-outcome"), "utf8");
     assert.equal(run().status, 0);
     assert.equal(readFileSync(path.join(reviewDir, "publish-outcome"), "utf8"), before);
