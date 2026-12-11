@@ -113,6 +113,11 @@ export function readHandoff(dir: string): Handoff {
   };
 }
 
+/**
+ * Reports come only from failures the runtime itself owns: delivery could not
+ * push, open or label the Change. An agent that failed, timed out or chose not
+ * to deliver is the model's outcome and is never a Mordecai defect.
+ */
 function run(command: string, args: string[], env?: NodeJS.ProcessEnv): string {
   return execFileSync(command, args, {
     encoding: "utf8",
@@ -150,17 +155,19 @@ function main(): number {
   };
 
   /**
-   * Opt-in, never fatal: reads the config lazily so a broken policy cannot
-   * start failing deliveries that succeeded before the flag existed.
+   * Opt-in, never fatal. The policy is resolved once: a broken config must not
+   * fail delivery, and the block notice must survive it too.
    */
+  let config: any = null;
+  try {
+    config = loadConfig();
+  } catch {
+    config = null;
+  }
+  const owner = config?.owner ?? process.env.FACTORY_OWNER ?? "owner";
+
   const upstream = (kind: ReportKind): string | null => {
-    let enabled = false;
-    try {
-      enabled = upstreamFeedbackEnabled(loadConfig());
-    } catch {
-      return null;
-    }
-    if (!enabled) return null;
+    if (!upstreamFeedbackEnabled(config)) return null;
     const result = reportDefect(kind, {
       enabled: true,
       facts: { run: runUrl, workflow: process.env.GITHUB_WORKFLOW ?? "", step: "deliver" },
@@ -171,7 +178,7 @@ function main(): number {
   const blocked = (why: string, kind: BlockKind = "technical", defectKind?: ReportKind): number => {
     const report = defectKind ? upstream(defectKind) : null;
     comment([
-      blockNotice(kind, loadConfig().owner, read(dir, "owner-question.json")),
+      blockNotice(kind, owner, read(dir, "owner-question.json")),
       summary,
       why,
       report ? `Factory feedback: ${report}` : "",
@@ -209,7 +216,6 @@ function main(): number {
     return blocked(
       ["**Blocked.** The run ended without a deliverable Change.", agentNote].filter(Boolean).join(" "),
       blockKind(read(dir, "status"), agentOutcome, read(dir, "owner-question.json")),
-      "no-deliverable",
     );
   }
 
@@ -255,7 +261,6 @@ function main(): number {
     return blocked(
       `**Blocked.** The handoff had no Change body, so there is no Change to open. Work is on \`${branch}\`.`,
       "technical",
-      "no-deliverable",
     );
   }
 
@@ -291,7 +296,9 @@ function main(): number {
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    comment([summary, `**Delivery failed.** ${message}`, runUrl ? `Run: ${runUrl}` : ""]
+    const report = upstream("delivery-failed");
+    comment([summary, `**Delivery failed.** ${message}`, report ? `Factory feedback: ${report}` : "",
+      runUrl ? `Run: ${runUrl}` : ""]
       .filter(Boolean)
       .join("\n\n"));
     throw error;

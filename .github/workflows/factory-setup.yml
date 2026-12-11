@@ -34,13 +34,17 @@ jobs:
           role: ${{ matrix.role }}
           legacy-id: ${{ vars.FACTORY_APP_ID }}
           legacy-key: ${{ secrets.FACTORY_APP_KEY }}
+      # Reviewer: the App signing key and required checks. Implementer: the
+      # role the delivery mint and the feedback detector use, so the App
+      # installation grant is read against the right identity.
       - name: Validate single-bot activation
-        if: matrix.role == 'reviewer'
+        if: matrix.role == 'reviewer' || matrix.role == 'implementer'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REVIEWER_APP_ID: ${{ steps.app-token.outputs.app-id }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           FACTORY_REVIEW_KEY: ${{ secrets.FACTORY_REVIEW_KEY }}
+          FACTORY_DOCTOR_ROLE: ${{ matrix.role }}
         run: node scripts/factory/doctor.mjs
   model:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)

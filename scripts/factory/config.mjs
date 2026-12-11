@@ -153,15 +153,6 @@ export function loadConfig(file, sourceEnv = env) {
   const text = readFileSync(target, "utf8");
   const extension = extname(String(target)).toLowerCase();
   const config = extension === ".yaml" || extension === ".yml" ? parseSimpleYaml(text) : JSON.parse(text);
-  const feedback = config.feedback;
-  if (feedback !== undefined &&
-      (typeof feedback !== "object" || feedback === null || Array.isArray(feedback))) {
-    throw new Error("Invalid feedback: expected a mapping");
-  }
-  const report = feedback?.reportFactoryDefects;
-  if (report !== undefined && typeof report !== "boolean") {
-    throw new Error("Invalid feedback.reportFactoryDefects: expected a boolean");
-  }
   return applyFactoryEnvOverrides(config, sourceEnv);
 }
 
