@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { DEFAULT_READY_LABEL, DEFAULT_WAITING_ON_HUMAN, type IssueRef } from "./admission.ts";
 import { loadConfig, resolveRole } from "./config.mjs";
 import { activeAttempts } from "./decisions.ts";
-import { REVIEWED_MARKER, VERDICT_MARKER } from "./automerge-eligibility.ts";
+import { REVIEWED_MARKER, VERDICT_MARKER } from "./verdict-ledger.ts";
 import { formatFactoryStatus, type StatusPull, type StatusSnapshot } from "./status-view.ts";
 
 interface StatusPolicy {

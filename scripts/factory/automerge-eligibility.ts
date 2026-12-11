@@ -1,5 +1,5 @@
 import { roleLogin } from "./config.mjs";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { coversHead, latestSignedVerdict, type ReviewEntry, type SignatureCheck } from "./verdict-ledger.ts";
 
 /**
  * Auto-merge eligibility.
@@ -189,17 +189,6 @@ export function explain(pr: PullRequestFacts, verdict: Verdict): string {
 // human gate they always had.
 
 export const FACTORY_AUTHOR = "app/convocarados-factory";
-/**
- * Current marker carries the diff's stable patch-id between head and
- * signature, so a merge-only head with the same diff can inherit the verdict
- * (see `decideFactoryMerge`). Legacy two-part markers still match, with the
- * patch-id group absent.
- */
-export const REVIEWED_MARKER = /<!-- factory:reviewed:([0-9a-f]{7,40}):(?:([0-9a-f]{40}):)?([0-9a-f]{64}) -->/;
-/** Legacy two-part marker, accepted only so an old comment cannot crash a run. */
-const UNSIGNED_MARKER = /<!-- factory:reviewed:([0-9a-f]{7,40}) -->/;
-export const VERDICT_MARKER = /<!-- factory:verdict:(approve|refuse) -->/;
-
 /** A path whose merge outlives a revert. Every entry is a real blast radius. */
 export const ONE_WAY_PATHS: Array<{ match: RegExp; why: string }> = [
   { match: /^factory\.(ya?ml|json)$/, why: "the factory authority configuration" },
@@ -259,91 +248,6 @@ export function isTwoWayDoor(files: string[]): Verdict {
   }
   return { eligible: reasons.length === 0, reasons };
 }
-
-export interface ReviewRecord {
-  head: string;
-  /** Stable patch-id of the reviewed diff; null on legacy head-only markers. */
-  patchId: string | null;
-  signature: string | null;
-  verdict: "approve" | "refuse" | null;
-  /** The entry's body, so a caller can read the findings marker. */
-  body: string;
-}
-
-/**
- * A signature covers the head **and** the verdict. Covering only the head let a
- * refusal's signature be replayed with an `approve` marker — same head, same
- * bytes, opposite decision. When the marker carries a patch-id the signature
- * covers that too, which is what makes carrying the verdict onto a merge-only
- * head sound: the verdict is bound to the diff, not just to a dead head SHA.
- */
-export type SignatureCheck = (
-  head: string,
-  verdict: string,
-  signature: string,
-  patchId?: string | null,
-) => boolean;
-
-/** The exact bytes both the Reviewer's job and the Merge job sign. */
-export function signedMessage(head: string, verdict: string, patchId?: string | null): string {
-  return patchId ? `${head}|${patchId}|${verdict}` : `${head}|${verdict}`;
-}
-
-/** One verifier for the gate and both pickers: HMAC over head[|patchId]|verdict. */
-export function signedVerifier(key: string): SignatureCheck {
-  return (head, verdict, signature, patchId) => {
-    if (!key) return false;
-    const expected = createHmac("sha256", key).update(signedMessage(head, verdict, patchId)).digest("hex");
-    if (signature.length !== expected.length) return false;
-    return timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(expected, "hex"));
-  };
-}
-
-export interface ReviewEntry {
-  author: string;
-  body: string;
-  createdAt: string;
-}
-
-/** The last of a marker that may be quoted earlier in the same body. */
-function lastMatch(re: RegExp, body: string): string | null {
-  const all = [...body.matchAll(new RegExp(re.source, "g"))];
-  return all.at(-1)?.[1] ?? null;
-}
-
-/**
- * The newest review by the factory App that names a head.
- *
- * Author-scoped because the marker was unauthenticated: any GitHub user could
- * comment `verdict:approve` and the gate would merge. Sorted by time because
- * comments and formal reviews arrive in two lists and concatenating them puts a
- * newer comment *before* an older review. Last marker wins because the prompt
- * hands the agent both literals and a review may quote the one it rejected.
- */
-export function latestReview(
-  entries: ReviewEntry[],
-  verify?: SignatureCheck,
-): ReviewRecord | null {
-  const ordered = [...entries].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  for (let i = ordered.length - 1; i >= 0; i -= 1) {
-    const entry = ordered[i];
-    if ((entry.author ?? "").replace(/^app\//, "").replace(/\[bot\]$/, "") !== roleLogin("reviewer").replace(/\[bot\]$/, "")) continue;
-    const signed = [...(entry.body ?? "").matchAll(new RegExp(REVIEWED_MARKER.source, "g"))].at(-1);
-    const unsigned = UNSIGNED_MARKER.test(entry.body ?? "");
-    if (!signed && !unsigned) continue;
-    const head = signed?.[1] ?? UNSIGNED_MARKER.exec(entry.body ?? "")?.[1] ?? "";
-    const patchId = signed?.[2] ?? null;
-    const signature = signed?.[3] ?? null;
-    const verdict = lastMatch(VERDICT_MARKER, entry.body ?? "") as ReviewRecord["verdict"];
-
-    // When a verifier is supplied, an unsigned marker — or one whose signature
-    // does not cover this head **and** this verdict — is not a review at all.
-    if (verify && (!signature || !verdict || !verify(head, verdict, signature, patchId))) continue;
-    return { head, patchId, signature, verdict: verdict ?? null, body: entry.body ?? "" };
-  }
-  return null;
-}
-
 export interface FactoryFacts extends PullRequestFacts {
   files: string[];
   reviews: ReviewEntry[];
@@ -396,61 +300,18 @@ export function decideFactoryMerge(pr: FactoryFacts): Verdict {
   if (!pr.verify) {
     reasons.push("no signature check is configured — an unsigned marker is not a review");
   }
-  const review = latestReview(pr.reviews, pr.verify);
+  const review = latestSignedVerdict(pr.reviews, { verify: pr.verify ?? null });
   // Exact-head approval, or a verdict signed for this same diff (patch-id)
   // carried over a merge-only head. The signature covers the patch-id, so
   // the carry-over cannot be forged without the review key; a tree change
   // changes the patch-id and demands a fresh review.
-  const carried = Boolean(
-    review?.patchId && pr.headPatchId && review.patchId === pr.headPatchId,
-  );
   if (!review) {
     reasons.push("no review has named its head");
-  } else if (!pr.headRefOid.startsWith(review.head) && !carried) {
+  } else if (!coversHead(review, pr.headRefOid, pr.headPatchId)) {
     reasons.push(`the newest review named ${review.head}, not the current head`);
   } else if (review.verdict !== "approve") {
     reasons.push(`the Reviewer's verdict on this head is ${review.verdict ?? "missing"}`);
   }
 
   return { eligible: reasons.length === 0, reasons };
-}
-
-/** Normalise `gh pr view --json comments,reviews` into one time-ordered list. */
-export function reviewEntries(raw: {
-  comments?: Array<{ body?: string; createdAt?: string; author?: { login?: string } | null }>;
-  reviews?: Array<{ body?: string; submittedAt?: string; createdAt?: string; author?: { login?: string } | null }>;
-}): ReviewEntry[] {
-  const entries: ReviewEntry[] = [
-    ...(raw.comments ?? []).map((c) => ({
-      author: c.author?.login ?? "",
-      body: c.body ?? "",
-      createdAt: c.createdAt ?? "",
-    })),
-    ...(raw.reviews ?? []).map((r) => ({
-      author: r.author?.login ?? "",
-      body: r.body ?? "",
-      createdAt: r.submittedAt ?? r.createdAt ?? "",
-    })),
-  ];
-  return entries.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-}
-
-/**
- * True when the factory App reviewed this exact head — approved or refused —
- * or signed this same diff (patch-id) on an earlier head.
- *
- * With a verifier, only a signed review counts: an unsigned marker lets the
- * Fixer (same App identity) suppress a review it does not want.
- */
-export function reviewedAt(
-  entries: ReviewEntry[],
-  headOid: string,
-  verify?: SignatureCheck,
-  headPatchId?: string | null,
-): boolean {
-  const review = latestReview(entries, verify);
-  return review !== null && (
-    headOid.startsWith(review.head)
-    || Boolean(headPatchId && review.patchId && review.patchId === headPatchId)
-  );
 }
