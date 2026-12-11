@@ -328,6 +328,21 @@ exit 0
 
     writeStub([signed]);
     assert.equal(run(), 0);
+    // Multi-page thread: gh prints one document per page; only --slurp+flat
+    // reads all of them. The marker sits on the SECOND page, past the old
+    // 100-entry window — the guard must still find it and exit 0.
+    writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env bash
+case "$1 $2" in
+  "api --paginate") case "$*" in
+      *"/reviews"*) printf '%s' '[]' ;;
+      *) printf '%s' '${JSON.stringify([[{ user: { login: reviewerLogin }, body: "unrelated comment", created_at: "2026-01-03T10:00:00Z" }], [{ user: { login: reviewerLogin }, body: signed, created_at: "2026-01-03T11:00:00Z" }]])}' ;;
+    esac ;;
+  "pr view") printf '%s' '{"headRefOid":"${head}"}' ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    chmodSync(path.join(bin, "gh"), 0o755);
+    assert.equal(run(), 0);
     // Forged signature: no verified verdict.
     writeStub([signed.replace(sig, "0".repeat(64))]);
     assert.equal(run(), 1);
@@ -433,6 +448,16 @@ exit 0
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("quota and balance exhaustion are model-unavailable, so the chain can fall back", () => {
+  // Verbatim shape from Convocados run 48041352069 (2026-12-08): the agent died
+  // in seconds on every issue that day instead of switching chain models.
+  const exhausted = {
+    type: "invalid_request_error",
+    message: "Your OpenCode Go limit is used up. Extra usage is on, but your balance is empty. Add balance to keep going, or wait until the limit resets.",
+  };
+  assert.equal(isUnavailableError(exhausted), true);
 });
 
 test("a missing or crashed handoff cannot open a pull request", () => {

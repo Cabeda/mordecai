@@ -25,18 +25,22 @@ function ghJson(args) {
 
 /** Every comment and review on the PR, normalised and time-ordered. */
 export function fetchReviewEntries(repo, pr) {
+  // --slurp: gh prints one JSON document PER PAGE, so a multi-page thread is
+  // `[...]\n[...]` and a bare JSON.parse would throw (fail-closed to
+  // "indeterminate", i.e. the guard stops publishing on ordinary threads).
   const comments = ghJson([
-    "api", "--paginate", `repos/${repo}/issues/${pr}/comments`,
-  ]).map((c) => ({
+    "api", "--paginate", "--slurp", `repos/${repo}/issues/${pr}/comments?per_page=100`,
+  ]).flat().map((c) => ({
     author: c.user?.login ?? "",
     body: c.body ?? "",
     createdAt: c.created_at ?? "",
   }));
   const reviews = ghJson([
-    "api", "--paginate", `repos/${repo}/pulls/${pr}/reviews`,
-  ]).map((r) => ({
+    "api", "--paginate", "--slurp", `repos/${repo}/pulls/${pr}/reviews?per_page=100`,
+  ]).flat().map((r) => ({
     author: r.user?.login ?? "",
     body: r.body ?? "",
+    // Pending reviews have no submitted_at: order them first, never NaN.
     createdAt: r.submitted_at ?? "",
   }));
   return [...comments, ...reviews].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
