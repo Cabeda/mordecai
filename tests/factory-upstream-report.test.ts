@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,12 +12,10 @@ import {
   type ExistingDiscussion,
 } from "../scripts/factory/upstream-report.ts";
 
-const sha = "9f2c1a7b3d4e5f60718293a4b5c6d7e8f9012345";
-const otherSha = "a".repeat(40);
 const today = "2026-12-11";
 process.env.GITHUB_REPOSITORY ??= "o/r";
 
-const facts = { sha, run: "https://github.com/o/r/actions/runs/1", workflow: "factory-issue", step: "deliver" };
+const facts = { run: "https://github.com/o/r/actions/runs/1", workflow: "factory-issue", step: "deliver" };
 
 function discussion(overrides: Partial<ExistingDiscussion> = {}): ExistingDiscussion {
   return { id: "D_1", number: 7, title: "", body: "", closed: false, createdAt: `${today}T08:00:00Z`, ...overrides };
@@ -27,23 +25,17 @@ test("the payload carries exactly the allowlisted fields", () => {
   const report = buildReport("delivery-failed", facts);
   assert.ok(report);
   assert.deepEqual(Object.keys(report).sort(),
-    ["count", "fingerprint", "kind", "observed", "point", "runtime"]);
+    ["count", "fingerprint", "kind", "observed", "point"]);
   assert.deepEqual(Object.keys(report.observed).sort(), ["run", "step", "workflow"]);
   assert.equal(report.point.path, "scripts/factory/deliver.ts");
   assert.equal(report.count, 1);
 });
 
-test("no runtime revision means no report", () => {
-  assert.equal(buildReport("delivery-failed", { ...facts, sha: "not-a-sha" }), null);
-  assert.equal(buildReport("delivery-failed", { ...facts, sha: "" }), null);
-});
-
-test("the fingerprint ignores the consumer and changes with the runtime", () => {
+test("a defect is one fingerprint, whatever the consumer or run", () => {
   const first = buildReport("delivery-failed", facts)!;
   const same = buildReport("delivery-failed", { ...facts, run: "https://elsewhere" })!;
-  const next = buildReport("delivery-failed", { ...facts, sha: otherSha })!;
   assert.equal(first.fingerprint, same.fingerprint);
-  assert.notEqual(first.fingerprint, next.fingerprint);
+  assert.equal(first.fingerprint, "delivery-failed:scripts/factory/deliver.ts");
 });
 
 test("the body is one sentence and the JSON, and the count round-trips", () => {
@@ -69,12 +61,13 @@ test("an open report aggregates and matching reads the fingerprint, not the titl
   assert.equal(decideReport(report, [human], today).action, "create");
 });
 
-test("a closed revision is a human no without suppressing another revision", () => {
-  const old = buildReport("delivery-failed", { ...facts, sha: otherSha })!;
-  const current = buildReport("delivery-failed", facts)!;
-  const closedOld = discussion({ title: reportTitle(old), body: reportBody(old), closed: true });
-  assert.equal(decideReport(current, [closedOld], today).action, "create");
-  assert.equal(decideReport(old, [closedOld], today).action, "skip");
+test("a closed thread is a human no for the defect", () => {
+  const report = buildReport("delivery-failed", facts)!;
+  const closed = discussion({ title: reportTitle(report), body: reportBody(report), closed: true });
+  assert.equal(decideReport(report, [closed], today).action, "skip");
+  // A human thread that merely quotes our title is not the defect's thread.
+  const quoted = discussion({ title: reportTitle(report), body: "I saw this once" });
+  assert.equal(decideReport(report, [quoted], today).action, "create");
 });
 
 test("the daily cap counts only reports, not every discussion", () => {
@@ -181,40 +174,6 @@ test("a first report creates the discussion, a repeat edits its count", () => {
   };
   assert.equal(publishReport(report, today, empty).url, "https://github.com/o/r/discussions/10");
 });
-
-test("a consumer HEAD never enters the runtime revision", () => {
-  const consumer = mkdtempSync(join(tmpdir(), "mordecai-consumer-"));
-  const runtime = join(consumer, ".factory-runtime");
-  mkdirSync(join(runtime, "scripts/factory"), { recursive: true });
-  copyFileSync(join(process.cwd(), "scripts/factory/upstream-report.ts"),
-    join(runtime, "scripts/factory/upstream-report.ts"));
-
-  const git = (cwd: string, ...args: string[]) =>
-    execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
-  for (const repo of [runtime, consumer]) {
-    git(repo, "init", "-q");
-    writeFileSync(join(repo, "marker"), "x\n");
-    git(repo, "add", "marker");
-    git(repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init");
-  }
-  const consumerFirst = git(consumer, "rev-parse", "HEAD");
-  const runtimeSha = git(runtime, "rev-parse", "HEAD");
-  mkdirSync(join(consumer, "scripts"), { recursive: true });
-  symlinkSync("../.factory-runtime/scripts/factory", join(consumer, "scripts/factory"));
-
-  const read = () => JSON.parse(execFileSync(process.execPath, [
-    "--disable-warning=ExperimentalWarning", "--input-type=module", "-e",
-    'import { runtimeRevision } from "./scripts/factory/upstream-report.ts"; console.log(JSON.stringify(runtimeRevision()));',
-  ], { cwd: consumer, encoding: "utf8" }));
-
-  assert.equal(read().sha, runtimeSha);
-  writeFileSync(join(consumer, "marker"), "y\n");
-  git(consumer, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qam", "consumer moves");
-  assert.notEqual(git(consumer, "rev-parse", "HEAD"), consumerFirst);
-  assert.equal(read().sha, runtimeSha);
-  assert.notEqual(read().sha, git(consumer, "rev-parse", "HEAD"));
-});
-
 
 const FAKE_GH = `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";

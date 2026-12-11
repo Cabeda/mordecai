@@ -10,8 +10,6 @@
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 export const REPORT_KINDS = ["delivery-failed"] as const;
 export type ReportKind = (typeof REPORT_KINDS)[number];
@@ -19,15 +17,12 @@ export type ReportKind = (typeof REPORT_KINDS)[number];
 export interface DefectReport {
   kind: ReportKind;
   fingerprint: string;
-  runtime: { ref: string; sha: string };
   observed: { run: string; workflow: string; step: string };
   point: { path: string; symbol: string };
   count: number;
 }
 
 export interface DefectFacts {
-  sha?: string;
-  ref?: string;
   run?: string;
   workflow?: string;
   step?: string;
@@ -44,14 +39,13 @@ export const MAX_PER_DAY = 3;
 
 export function buildReport(kind: ReportKind, facts: DefectFacts, count = 1): DefectReport | null {
   const point = POINTS[kind];
-  const sha = String(facts.sha ?? "").trim().toLowerCase();
-  if (!point || !/^[0-9a-f]{40}$/.test(sha)) return null;
+  if (!point) return null;
   return {
     kind,
-    // Deliberately omits repo and consumer SHA: the same defect reads as the
-    // same defect, and count is per consumer.
-    fingerprint: `${kind}:${sha}:${point.path}`,
-    runtime: { ref: facts.ref?.trim() || sha.slice(0, 7), sha },
+    // Deliberately carries no revision and no repo: revision identifiers are
+    // the consumer's checkout in the layout enrollment produces, and a defect
+    // that recurs across versions is one thread, not one thread per commit.
+    fingerprint: `${kind}:${point.path}`,
     observed: {
       run: String(facts.run ?? "").trim(),
       workflow: String(facts.workflow ?? "").trim(),
@@ -225,24 +219,6 @@ function brief(error: unknown): string {
   return text.split("\n")[0].slice(0, 200);
 }
 
-function git(dir: string[], args: string[]): string {
-  try {
-    return execFileSync("git", [...dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return "";
-  }
-}
-
-/**
- * The runtime checkout, not the consumer's: the module path resolves through
- * the consumer's `scripts/factory` symlink into `.factory-runtime`, so the
- * consumer's own HEAD never enters the fingerprint.
- */
-export function runtimeRevision(root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")): { sha: string; ref: string } {
-  const sha = git(["-C", root], ["rev-parse", "HEAD"]).toLowerCase();
-  return { sha, ref: git(["-C", root], ["describe", "--tags", "--always"]) || sha.slice(0, 7) };
-}
-
 function stepSummary(line: string): void {
   const file = process.env.GITHUB_STEP_SUMMARY;
   if (!file) return;
@@ -265,12 +241,10 @@ export function reportDefect(kind: ReportKind, context: ReportContext): PublishR
   if (!context.enabled) return {};
   let result: PublishResult;
   try {
-    const revision = context.facts?.sha ? undefined : runtimeRevision();
-    const facts = { ...context.facts, sha: context.facts?.sha || revision?.sha, ref: context.facts?.ref || revision?.ref };
-    const report = buildReport(kind, facts);
+    const report = buildReport(kind, context.facts ?? {});
     result = report
       ? publishReport(report, context.today ?? new Date().toISOString().slice(0, 10), context.run)
-      : { warning: "upstream feedback skipped: no runtime revision" };
+      : { warning: "upstream feedback skipped: no known call site" };
   } catch (error) {
     result = { warning: `upstream feedback skipped: ${brief(error)}` };
   }

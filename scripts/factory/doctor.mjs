@@ -70,6 +70,7 @@ function main() {
   const labels = gh("--paginate", "--slurp", `repos/${GITHUB_REPOSITORY}/labels`).flat().map((label) => label.name);
   for (const label of DELIVERY_LABELS) if (!labels.includes(label)) problems.push(`Create the ${label} label`);
   if ((FACTORY_REVIEW_KEY ?? "").length < 32) problems.push("Configure a separate repository review signing key");
+  let verified = true;
   if (config.feedback?.reportFactoryDefects === true) {
     const [owner, name] = GITHUB_REPOSITORY.split("/");
     const query = "query($o:String!,$n:String!){repository(owner:$o,name:$n){hasDiscussionsEnabled discussionCategories(first:100){nodes{name}}}}";
@@ -80,11 +81,13 @@ function main() {
       // endpoint needs an App JWT, which this job does not hold.
       permissions = gh("installation").permissions;
     } catch (error) {
+      verified = false;
       console.warn(`Could not verify the App installation: ${error instanceof Error ? error.message : String(error)}`);
     }
     try {
       repository = gh("graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`).data.repository;
     } catch (error) {
+      verified = false;
       console.warn(`Could not verify Discussions: ${error instanceof Error ? error.message : String(error)}`);
     }
     const feedback = feedbackProblems(config, permissions, repository);
@@ -93,7 +96,8 @@ function main() {
   }
   for (const problem of problems) console.error(problem);
   if (problems.length) process.exitCode = 1;
-  else console.log("App permissions, labels, protected branch and review signing are configured.");
+  else if (verified) console.log("App permissions, labels, protected branch and review signing are configured.");
+  else console.log("Configured what could be read; the feedback checks were not verified.");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();

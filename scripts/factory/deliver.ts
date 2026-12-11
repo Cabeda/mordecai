@@ -114,10 +114,9 @@ export function readHandoff(dir: string): Handoff {
 }
 
 /**
- * Reports come only from failures the runtime itself owns: the handoff
- * violated its contract, or delivery could not push, open or label the Change.
- * An agent that failed, timed out or chose not to deliver is the model's
- * outcome and is never a Mordecai defect.
+ * Reports come only from failures the runtime itself owns: delivery could not
+ * push, open or label the Change. An agent that failed, timed out or chose not
+ * to deliver is the model's outcome and is never a Mordecai defect.
  */
 function run(command: string, args: string[], env?: NodeJS.ProcessEnv): string {
   return execFileSync(command, args, {

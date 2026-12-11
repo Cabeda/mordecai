@@ -73,26 +73,24 @@ Fixed schema. No free text, no model output, no error message.
 ```json
 {
   "kind": "delivery-failed",
-  "fingerprint": "delivery-failed:9f2c1a7b3d4e5f60718293a4b5c6d7e8f9012345:scripts/factory/deliver.ts",
-  "runtime": { "ref": "v1.6.0", "sha": "9f2c1a7b3d4e5f60718293a4b5c6d7e8f9012345" },
+  "fingerprint": "delivery-failed:scripts/factory/deliver.ts",
   "observed": { "run": "<run url>", "workflow": "factory: issue", "step": "deliver" },
   "point": { "path": "scripts/factory/deliver.ts", "symbol": "main" },
   "count": 1
 }
 ```
 
-**Allowlist**, and nothing else: `kind`, `fingerprint`, `runtime.ref`,
-`runtime.sha`, `observed.run`, `observed.workflow`, `observed.step`,
-`point.path`, `point.symbol`, `count`.
+**Allowlist**, and nothing else: `kind`, `fingerprint`, `observed.run`,
+`observed.workflow`, `observed.step`, `point.path`, `point.symbol`, `count`.
 
 Never: environment values, secrets, model transcript, issue or PR body text,
 source file contents, error messages.
 
-`fingerprint` is `<kind>:<runtime sha>:<point.path>`. The runtime SHA comes
-from the module's own checkout — the consumer's `scripts/factory` symlink
-resolves into `.factory-runtime` — so neither the consumer’s HEAD nor its
-branch ever enters the fingerprint. `count` is not part of it and is kept per
-consumer.
+`fingerprint` is `<kind>:<point.path>` — no revision and no repository. A
+revision identifier would be the consumer's own checkout in the layout
+enrollment produces, so it would split one defect into a thread per consumer
+commit. A defect that recurs across versions is one thread whose `count` is
+the evidence. `count` is kept per consumer.
 
 ## Destination
 
@@ -100,13 +98,13 @@ A Discussion in the **consumer's** repository, category `Factory feedback`:
 
 - title: `[factory] <kind>: <point.path>`
 - body: one human sentence, then the JSON in a fenced block
-- one open Discussion per fingerprint per consumer; a repeat edits `count`
+- one open Discussion per consumer for a given defect; a repeat edits `count`
 - a one-line pointer appended to the comment `deliver.ts` already posts, so a
   human sees it without hunting
 
 Matching reads the **body fingerprint**, never the title. A human Discussion
-with the same title is never matched or overwritten; a Discussion closed for
-one runtime revision does not suppress the next revision.
+with the same title is never matched or overwritten. A closed Discussion is a
+human's "no" for that defect until someone reopens it.
 
 No label, no admission, no queue entry, never reopened or commented on once
 closed. The tracking queue stays `ready-for-agent` / `factory:blocked` /
@@ -125,7 +123,7 @@ stated at `opencode.mjs:49-50`: telemetry that gates is telemetry nobody keeps.
 
 Capped at 3 reports per consumer per day, counting only discussions that carry
 a fingerprint — human threads in the category never consume the cap. A closed
-Discussion is a human's "no" for that revision.
+Discussion is a human's "no" for that defect.
 
 ## Verifiability
 
@@ -138,13 +136,10 @@ defect.
 ## Tests
 
 - the payload carries exactly the allowlisted fields.
-- a missing runtime revision reports nothing.
-- fingerprint is stable across consumers and moves with the runtime SHA.
+- fingerprint is stable across consumers, runs and steps.
 - matching reads the body fingerprint: a human thread is not matched, a closed
-  revision does not suppress another revision.
+  thread suppresses the defect.
 - the daily cap counts fingerprint-bearing reports only.
-- the runtime revision comes from `.factory-runtime` through a consumer’s
-  symlinked `scripts/factory`, and survives a consumer commit.
 - the flag is off when absent or non-boolean, on only for boolean `true`.
 - `doctor` fails when the role or the installation cannot write Discussions,
   and warns when Discussions or the category is missing.
