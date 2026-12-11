@@ -199,6 +199,21 @@ export function actionableCount(
  * lane admits at most one risk-labelled issue across leases, Changes and
  * this pick.
  */
+/**
+ * A live lease occupies a slot only while its Issue has no actionable Change.
+ * Delivery leaves the lease live beside the Change it published, so counting
+ * both would charge the same Issue twice and idle a free slot until the TTL.
+ * The run's own lease is the resumption path, never a second occupant.
+ */
+function leaseOccupiesSlot(
+  input: Omit<AdmissionInput, "candidate">,
+  issue: IssueRef,
+): boolean {
+  if (liveLeaseAt(issue, input.now, input.leaseTtlHours) === undefined) return false;
+  if (issue.leaseRun !== undefined && issue.leaseRun === input.liveRunToken) return false;
+  return changeForIssue(issue.number, input.openChanges) === undefined;
+}
+
 export function pickReadyIssues(input: Omit<AdmissionInput, "candidate">): IssueRef[] {
   const waitingOnHuman = input.waitingOnHuman;
   const ownLeased = (i: IssueRef) =>
@@ -207,7 +222,7 @@ export function pickReadyIssues(input: Omit<AdmissionInput, "candidate">): Issue
   // Own live leases do not occupy slots against the picker either: the same
   // run resuming its claim must be pickable (picked ⟹ admitted).
   const occupied = actionableCount(input.openChanges, input.now, input.activeHours, waitingOnHuman)
-    + input.issues.filter((i) => liveLeaseAt(i, input.now, input.leaseTtlHours) && !ownLeased(i)).length;
+    + input.issues.filter((i) => leaseOccupiesSlot(input, i)).length;
   const slots = input.maxInFlight - occupied;
   if (slots <= 0) return [];
   const ready = readyIssues(input.issues, input.openChanges, waitingOnHuman, {
@@ -253,7 +268,7 @@ export function decideAdmission(input: AdmissionInput): Admission {
   }
 
   const inFlight = actionableCount(input.openChanges, input.now, input.activeHours, input.waitingOnHuman);
-  const leased = liveLeaseCount(input.issues, input.now, input.leaseTtlHours) - (ownLease ? 1 : 0);
+  const leased = input.issues.filter((i) => leaseOccupiesSlot(input, i)).length;
   const capReason = leased > 0
     ? `${inFlight} actionable Change(s) + ${leased} live lease(s) open (cap ${input.maxInFlight})`
     : `${inFlight} actionable Change(s) open (cap ${input.maxInFlight})`;

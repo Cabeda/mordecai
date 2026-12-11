@@ -70,6 +70,29 @@ test("admission admits up to the cap by FIFO rank, and the picker matches", () =
   assert.equal(decideAdmission({ ...base, candidate: 24, force: true, openChanges: [change, full, fuller] }).run, false);
 });
 
+test("a delivered Change and its own live lease occupy one slot, not two", () => {
+  // Delivery leaves the lease live beside the Change it published. Counting
+  // both charged the same Issue twice and idled the second slot until the TTL.
+  const leased: IssueRef = { ...first, leaseAt: "2026-01-03T11:00:00Z", leaseRun: "777" };
+  const base = { issues: [second, leased], openChanges: [change], maxInFlight: 2, activeHours: 2, now };
+  assert.deepEqual(pickReadyIssues(base).map((i) => i.number), [22]);
+  assert.equal(decideAdmission({ ...base, candidate: 22 }).run, true);
+  // At one slot the delivered Change is the occupant; nothing else may start.
+  assert.deepEqual(pickReadyIssues({ ...base, maxInFlight: 1 }), []);
+  assert.equal(decideAdmission({ ...base, candidate: 22, maxInFlight: 1 }).run, false);
+  // A lease whose Issue has no Change still occupies its slot.
+  const stranded: IssueRef = { ...second, leaseAt: "2026-01-03T11:00:00Z", leaseRun: "888" };
+  assert.deepEqual(pickReadyIssues({ ...base, issues: [stranded, first], openChanges: [] }).map((i) => i.number), [21]);
+});
+
+test("the admit step reads the same cap source as the picker", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/factory-issue.yml", import.meta.url), "utf8");
+  // A hard-coded --max wins over the configuration, so the picker would offer
+  // an Issue the admitter then refuses at the older cap.
+  assert.doesNotMatch(workflow, /admission\.ts --issue \"\$ISSUE\" --max/);
+  assert.match(workflow, /FACTORY_MAX_IN_FLIGHT: \$\{\{ vars\.FACTORY_MAX_IN_FLIGHT \}\}/);
+});
+
 test("a live lease consumes a slot and excludes its issue; expiry frees both", () => {
   const leased: IssueRef = { ...first, leaseAt: "2026-01-03T11:00:00Z", leaseRun: "777" };
   const issues = [second, leased];
