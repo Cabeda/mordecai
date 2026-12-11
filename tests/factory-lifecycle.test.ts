@@ -109,6 +109,22 @@ test("the risk lane runs one risk-labelled issue at a time", () => {
   assert.equal(decideAdmission({ ...base, candidate: 32, force: true, openChanges: [schemaChange] }).run, true);
 });
 
+test("picker and admission agree: a lane-blocked risk issue ahead consumes no slot", () => {
+  const leasedDb: IssueRef = { ...{ number: 31, createdAt: "2026-01-01T09:00:00Z", labels: ["ready-for-agent", "database"] }, leaseAt: now, leaseRun: "1" };
+  const leasedPlain: IssueRef = { ...{ number: 32, createdAt: "2026-01-01T10:00:00Z", labels: ["ready-for-agent"] }, leaseAt: now, leaseRun: "2" };
+  const db2: IssueRef = { number: 33, createdAt: "2026-01-01T11:00:00Z", labels: ["ready-for-agent", "database"] };
+  const plain2: IssueRef = { number: 34, createdAt: "2026-01-01T12:00:00Z", labels: ["ready-for-agent"] };
+  const input = {
+    issues: [plain2, db2, leasedPlain, leasedDb], openChanges: [], maxInFlight: 3,
+    activeHours: 2, now, riskLabels: ["database"],
+  };
+  // One free slot (cap 3, two live leases). The picker skips lane-blocked
+  // #33 and offers #34; label admission must agree, not rank #34 behind #33.
+  assert.deepEqual(pickReadyIssues(input).map((i) => i.number), [34]);
+  assert.equal(decideAdmission({ ...input, candidate: 34 }).run, true);
+  assert.match(decideAdmission({ ...input, candidate: 33 }).reason, /risk lane busy/);
+});
+
 test("changeset identity is stable per issue+base and revises with head", () => {
   const base = "a".repeat(40);
   const head1 = "b".repeat(40);
