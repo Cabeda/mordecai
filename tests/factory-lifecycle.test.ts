@@ -217,6 +217,10 @@ test("FACTORY_MODEL override never manufactures a duplicated chain", () => {
   assert.deepEqual(applied.runtime.modelChain, ["prov/b", "prov/c"]);
   const head = applyFactoryEnvOverrides(config(), { FACTORY_MODEL: "prov/a" });
   assert.deepEqual(head.runtime.modelChain, ["prov/a", "prov/b", "prov/c"]);
+  // Bare alias resolves against the committed chain by model id.
+  const alias = applyFactoryEnvOverrides(config(), { FACTORY_MODEL: "b" });
+  assert.deepEqual(alias.runtime.modelChain, ["prov/b", "prov/c"]);
+  assert.throws(() => applyFactoryEnvOverrides(config(), { FACTORY_MODEL: "noslash" }), /FACTORY_MODEL/);
 });
 
 test("a missing or crashed handoff cannot open a pull request", () => {
