@@ -67,9 +67,10 @@ test("the real delivery command resumes after a partial publication without dupl
   });
 });
 
-test("delivery with no handoff evidence leaves the issue ready instead of blocking it", (context) => {
+test("delivery with no handoff evidence releases this run's lease instead of blocking", (context) => {
   // Convocados 2026-12-11: the factory job was skipped, no artifact was
   // uploaded, and delivery still labelled eight ready issues factory:blocked.
+  // It must instead leave the Issue ready and free the lease it took (#57).
   const temp = mkdtempSync(join(tmpdir(), "mordecai-delivery-"));
   context.after(() => rmSync(temp, { recursive: true, force: true }));
   const bin = join(temp, "bin");
@@ -78,17 +79,48 @@ test("delivery with no handoff evidence leaves the issue ready instead of blocki
   mkdirSync(bin);
   mkdirSync(handoff);
   const gh = join(bin, "gh");
-  writeFileSync(gh, '#!/usr/bin/env node\nimport { appendFileSync } from "node:fs";\nappendFileSync(process.env.GH_CALLS, process.argv.slice(2).join(" ") + "\\n");\n');
+  writeFileSync(gh, `#!/usr/bin/env node
+import { appendFileSync, readFileSync } from "node:fs";
+const [one, two] = process.argv.slice(2);
+appendFileSync(process.env.GH_CALLS, process.argv.slice(2).join(" ") + "\\n");
+if (one === "issue" && two === "list") process.stdout.write(readFileSync(process.env.FIXTURE_ISSUES, "utf8"));
+if (one === "pr" && two === "list") process.stdout.write("[]");
+`, { mode: 0o755 });
   chmodSync(gh, 0o755);
   const runtime = fileURLToPath(new URL("../scripts/factory/deliver.ts", import.meta.url));
-  const result = spawnSync(process.execPath, [runtime], {
-    cwd: temp, encoding: "utf8", env: {
-      ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_CALLS: calls,
-      GITHUB_REPOSITORY: "fixture/factory", ISSUE: "21", HANDOFF_DIR: handoff,
-    },
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(existsSync(calls) ? readFileSync(calls, "utf8") : "", "");
+  const deliver = (runId: string, leaser: string) => {
+    writeFileSync(join(temp, "issues.json"), JSON.stringify([{
+      number: 21, createdAt: "2026-12-11T19:20:27Z", labels: [{ name: "ready-for-agent" }],
+      comments: [{
+        body: `<!-- factory:lease:${leaser}:${new Date().toISOString()} -->`,
+        createdAt: new Date().toISOString(),
+        author: { login: "github-actions[bot]" },
+      }],
+    }]));
+    return spawnSync(process.execPath, [runtime], {
+      cwd: temp, encoding: "utf8", env: {
+        ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_CALLS: calls,
+        FIXTURE_ISSUES: join(temp, "issues.json"),
+        GITHUB_REPOSITORY: "fixture/factory", ISSUE: "21", HANDOFF_DIR: handoff,
+        GITHUB_RUN_ID: runId,
+      },
+    });
+  };
+
+  const own = deliver("4001", "4001");
+  assert.equal(own.status, 0, own.stderr);
+  const log = readFileSync(calls, "utf8");
+  assert.match(log, /issue comment 21 --body <!-- factory:lease:released:1970-01-01T00:00:00\.000Z -->/,
+    "the run frees the lease it took");
+  assert.doesNotMatch(log, /--add-label factory:blocked/, "and blocks nothing");
+
+  // A fresher run holds the Issue: ending must not free it.
+  writeFileSync(calls, "");
+  const foreign = deliver("4002", "4999");
+  assert.equal(foreign.status, 0, foreign.stderr);
+  const after = readFileSync(calls, "utf8");
+  assert.doesNotMatch(after, /issue comment 21 /);
+  assert.doesNotMatch(after, /--add-label factory:blocked/);
 });
 
 test("the standard issue entry point serializes attempts through publication", () => {

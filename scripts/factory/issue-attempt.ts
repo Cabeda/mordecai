@@ -5,7 +5,25 @@ import { loadConfig } from "./config.mjs";
 import { issueBranch } from "./trusted-handoff.ts";
 
 const marker = /^<!-- factory:issue-attempt:([1-9]\d*):([1-9]\d*):([1-9]\d*) -->$/;
-const ledgerActor = "github-actions[bot]";
+export const ATTEMPT_LEDGER_ACTOR = "github-actions[bot]";
+
+export interface Reservation {
+  issue: number;
+  runId: string;
+  attempt: string;
+}
+
+/**
+ * An attempt-ledger marker, or null. The ledger is trusted by author only: on a
+ * public repo anyone can post a marker, and a forged one must not convince a
+ * later step that this run's attempt was reserved.
+ */
+export function parseAttempt(body: string | undefined, author?: { login?: string }): Reservation | null {
+  if (author?.login !== ATTEMPT_LEDGER_ACTOR) return null;
+  const parsed = marker.exec(body ?? "");
+  if (!parsed) return null;
+  return { issue: Number(parsed[1]), runId: parsed[2], attempt: parsed[3] };
+}
 
 export interface AttemptComment {
   id: number;
@@ -22,7 +40,7 @@ export function issueBudget(
   today: AttemptComment[],
 ): string | null {
   const match = (comment: AttemptComment) =>
-    comment.user?.login === ledgerActor ? marker.exec(comment.body ?? "") : null;
+    comment.user?.login === ATTEMPT_LEDGER_ACTOR ? marker.exec(comment.body ?? "") : null;
   const resume = history.reduce((id, comment) =>
     comment.user?.login?.toLowerCase() === owner.toLowerCase() &&
     comment.body?.trim() === "/factory resume" ? Math.max(id, comment.id) : id, 0);

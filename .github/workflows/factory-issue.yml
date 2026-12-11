@@ -104,13 +104,26 @@ jobs:
 
   factory:
     needs: admit
-    if: needs.admit.outputs.run == 'true' && vars.FACTORY_PAUSED == 'false'
+    # NOT gated on `needs.admit.outputs.run` (#57): on a dispatch the same value
+    # read as true for `deliver` and left this job skipped, so the resume path
+    # started nothing while delivery re-leased the Issue. The job re-derives the
+    # decision in `Re-check admission`; every step that costs or produces is
+    # gated on that, so a declined run is a clean no-op instead of a skip.
+    if: vars.FACTORY_PAUSED == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 55
     environment: factory-model
     permissions:
       contents: read
       issues: read
+      # `admission.ts` builds its queue with `gh pr list`; an explicit block
+      # leaves every unlisted scope `none`, and the re-check would fail there.
+      pull-requests: read
+    outputs:
+      # Read by `validate` and `deliver`: the claim, not the admission decision.
+      # Admission can pass and the fence still decline (expired or foreign
+      # claim), and then no handoff exists to validate.
+      worked: ${{ steps.claim.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -127,7 +140,37 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      # #57: the job-level gate on admit's output skipped this job while the
+      # same output let `deliver` run. Re-derive the decision here, from the
+      # same scripts the admit job ran. Admission alone is not enough: admit
+      # publishes `steps.reserve.outputs.run`, and the claim is written only
+      # after the attempt was reserved, so the work job also proves it holds
+      # the claim — otherwise a refused reservation runs the full agent with no
+      # attempt recorded and no lease (`--verify` is the fence, not a re-spend).
+      - name: Re-check admission
+        id: admission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_ACTIVE_HOURS: ${{ vars.FACTORY_ACTIVE_HOURS }}
+          FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
+          FACTORY_RISK_LABELS: ${{ vars.FACTORY_RISK_LABELS }}
+          FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
+          # Same cap source and same invocation as `admit`: a hard-coded --max
+          # here would refuse the second Change the picker just offered.
+          FACTORY_MAX_IN_FLIGHT: ${{ vars.FACTORY_MAX_IN_FLIGHT }}
+        run: |
+          node runtime/scripts/factory/issue-authority.ts
+          node runtime/scripts/factory/admission.ts --issue "$ISSUE"
+      - name: Confirm this run holds the claim
+        id: claim
+        if: steps.admission.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
+          FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
+        run: node runtime/scripts/factory/admission.ts --verify "$ISSUE"
       - name: Fetch issue context outside the model container
+        if: steps.claim.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -141,6 +184,7 @@ jobs:
           git -C candidate switch --create "$branch" origin/main
       - name: Implement in an isolated workspace
         id: agent
+        if: steps.claim.outputs.run == 'true'
         continue-on-error: true
         timeout-minutes: 45
         env:
@@ -168,7 +212,7 @@ jobs:
 
           $(cat runtime/VISION.md)"
       - name: Package the candidate without credentials
-        if: steps.agent.outcome != '' && !cancelled()
+        if: steps.claim.outputs.run == 'true' && steps.agent.outcome != '' && !cancelled()
         env:
           RUN_OUTCOME: ${{ steps.agent.outcome }}
         run: |
@@ -181,7 +225,7 @@ jobs:
             -v "$PWD/runtime:/runtime:ro" -v "$PWD/candidate:/candidate" -v "$PWD/package:/package" \
             -w /candidate "$RUNNER_IMAGE" bash /runtime/scripts/factory/package-issue.sh
       - name: Stage bounded handoff files
-        if: always() && !cancelled()
+        if: always() && !cancelled() && steps.claim.outputs.run == 'true'
         env:
           RUN_OUTCOME: ${{ steps.agent.outcome }}
         run: |
@@ -193,7 +237,7 @@ jobs:
           done
           if [[ "$RUN_OUTCOME" != "success" ]]; then printf '%s\n' blocked > handoff/status; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && !cancelled()
+        if: always() && !cancelled() && steps.claim.outputs.run == 'true'
         with:
           name: factory-handoff
           path: handoff/
@@ -201,7 +245,11 @@ jobs:
 
   validate:
     needs: [admit, factory]
-    if: always() && !cancelled() && needs.admit.outputs.run == 'true'
+    # A declined re-check produced no handoff: running the gate here would fail
+    # downloading an artifact the work job deliberately skipped uploading.
+    if: >-
+      always() && !cancelled() && needs.admit.outputs.run == 'true' &&
+      needs.factory.outputs.worked == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -244,8 +292,12 @@ jobs:
 
   deliver:
     needs: [admit, factory, validate]
+    # #57: an admitted run is not a run that worked. Delivery also requires the
+    # work job to have run — a skipped one has nothing to publish or report, and
+    # is settled by `release` below instead.
     if: >-
       always() && !cancelled() && needs.admit.outputs.run == 'true' &&
+      needs.factory.result != 'skipped' &&
       vars.FACTORY_PAUSED == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -272,14 +324,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VALIDATED_HEAD: ${{ needs.validate.outputs.head }}
+          # The work job's own verdict. A failed artifact download of an
+          # existing handoff looks exactly like "no work" on disk, so the
+          # decision reads this, not the directory (#57 review 2).
+          WORKED: ${{ needs.factory.outputs.worked }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           node scripts/factory/issue-authority.ts
           test "$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq .state)" = open
           if [[ -z "$VALIDATED_HEAD" ]]; then
-            mkdir -p handoff
-            rm -f handoff/change.bundle
-            printf 'blocked\n' > handoff/status
+            # Two different things can sit in `handoff/` here, and neither may be
+            # published without a validated head:
+            #  - this attempt worked and either the gate failed or the artifact
+            #    did not download (`WORKED=true`);
+            #  - a handoff left by an *earlier attempt of the same run* — re-runs
+            #    share the run's artifacts, so a no-work attempt can see the
+            #    previous attempt's work (`WORKED` is false, files exist).
+            # Only an empty handoff with no work is settled silently below.
+            if [[ "$WORKED" == 'true' ]] || compgen -G 'handoff/*' >/dev/null; then
+              mkdir -p handoff
+              rm -f handoff/change.bundle
+              printf 'blocked\n' > handoff/status
+            fi
             exit 0
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/$DEFAULT_BRANCH" --jq .commit.sha)" = "$BASE_SHA"
@@ -296,4 +362,43 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HANDOFF_DIR: handoff
+          # `deliver.ts` frees the lease through `admission.ts`, whose queue
+          # reads this label and judges liveness with this TTL.
+          FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
+          FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
         run: node scripts/factory/deliver.ts
+
+  # #57: a lease taken by a run that produced no work must not outlive the run.
+  # `deliver` cannot settle it — a refused re-run has `admit.outputs.run = false`
+  # (the reservation was declined) and `validate`/`deliver` are gated on that, so
+  # neither runs. This job settles every run whose work job produced nothing:
+  # a declined re-check, a skipped work job, or the unexplained skip this issue
+  # is about (run 48864667075). It frees the lease and posts no Blocked notice.
+  release:
+    needs: [admit, factory]
+    if: >-
+      always() && !cancelled() && needs.admit.result == 'success' &&
+      needs.factory.outputs.worked != 'true' &&
+      vars.FACTORY_PAUSED == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      # `admission.ts` reads open Changes to build its queue.
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.RUNTIME_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Release the lease this run took without working
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
+          FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
+        run: node scripts/factory/admission.ts --release "$ISSUE"
