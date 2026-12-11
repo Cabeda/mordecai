@@ -27,8 +27,9 @@ export function setupProblems(config, rules, appId) {
   if (!checks.some((check) => check.context === "Factory Review" && check.integration_id === Number(appId))) {
     problems.push("Require Factory Review from the configured Reviewer App on the default branch");
   }
-  if (config.autonomy?.mergeTwoWayDoors || config.limits?.concurrentChanges !== 1) {
-    problems.push("Bootstrap requires manual merges and exactly one active change");
+  const cap = config.limits?.concurrentChanges;
+  if (config.autonomy?.mergeTwoWayDoors || !(Number.isInteger(cap) && cap >= 1)) {
+    problems.push("Bootstrap requires manual merges and at least one active change");
   }
   return problems;
 }

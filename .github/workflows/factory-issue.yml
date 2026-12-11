@@ -74,7 +74,10 @@ jobs:
           FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
         run: |
           node scripts/factory/issue-authority.ts
-          node scripts/factory/admission.ts --issue "$ISSUE" --max 1
+          # The cap is the configuration's (FACTORY_MAX_IN_FLIGHT overrides it
+          # in the janitor picker). A hard-coded --max here would refuse the
+          # second Change the picker just offered.
+          node scripts/factory/admission.ts --issue "$ISSUE"
       - name: Reserve the attempt before inference
         id: reserve
         if: steps.admit.outputs.run == 'true'

@@ -160,4 +160,6 @@ each app and install it through GitHub's consent screens.
 After the pilot PR merges and its run evidence is recorded, pause and remove
 the pilot issue restriction before admitting roadmap issues. Offer #5 through
 #12 in numeric order, one at a time after the preceding change has merged.
-Keep manual merges and the one-change limit during this rollout.
+Keep manual merges during this rollout; the number of concurrent changes is
+whatever `limits.concurrentChanges` in `factory.yaml` says (the owner raised it
+to two on 2026-12-11, still one Change per Issue).

@@ -12,9 +12,10 @@ manual](docs/factory/README.md) when changing admission, review, repair, or merg
   artifacts between jobs.
 - Changes to workflow execution, authority, validation, signing, or runtime
   pins require an explicit owner decision. Keep the existing gates in force
-  while testing or proposing a replacement. A diff under `.github/workflows/**`
-  or `scripts/factory/**` needs the owner's own approval in the pull request
-  thread before merge — a reviewer's approve is not that approval, and an
-  admin merge is not a shortcut.
+  while testing or proposing a replacement. A one-way door needs the owner's own
+  approval in the pull request thread before merge — a reviewer's approve is
+  not that approval, and an admin merge is not a shortcut. The paths are code,
+  in `ONE_WAY_PATHS` (`scripts/factory/automerge-eligibility.ts`); read it,
+  never this sentence.
 - Keep provider-specific behavior behind adapters. Use the existing GitHub
   issue, pull request, and check interfaces for operational state.
