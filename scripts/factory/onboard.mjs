@@ -7,7 +7,7 @@ import { activate, doctor, enroll, enrollmentApp, enrollmentPlan, startSetupChec
 
 const usage = `Mordecai GitHub App onboarding
   register-url [--name NAME] [--no-open] [--dry-run]  open GitHub's pre-filled registration form (URL-parameter template)
-  register --name NAME --key-file PATH [--organization ORG] [--dry-run]  manifest flow; captures the PEM automatically
+  register [--manifest --name NAME --key-file PATH [--organization ORG]] [--dry-run]  URL template by default; --manifest captures the PEM automatically
   existing --app-slug SLUG
   enroll --repo OWNER/REPO [--repo OWNER/REPO] --model PROVIDER/MODEL [--dry-run]
   enroll --apply --repo OWNER/REPO --model PROVIDER/MODEL --app-id ID --key-file PATH [--model-key-file PATH]
@@ -27,12 +27,13 @@ const { values, positionals } = parseArgs({
     "key-file": { type: "string" }, "model-key-file": { type: "string" },
     model: { type: "string" }, "dry-run": { type: "boolean" }, "no-open": { type: "boolean" },
     apply: { type: "boolean" }, "share-app-key": { type: "boolean" }, pilot: { type: "string" }, "setup-run": { type: "string" },
+    manifest: { type: "boolean" },
   },
 });
 
 function openBrowser(url) {
   const [command, args] = process.platform === "darwin" ? ["open", [url]]
-    : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]]
+    : process.platform === "win32" ? ["cmd", ["/c", "start", "", `"${url}"`]]
     : ["xdg-open", [url]];
   const child = spawn(command, args, { detached: true, stdio: "ignore" });
   child.on("error", () => console.log(`Could not open a browser; visit: ${url}`));
@@ -50,7 +51,10 @@ async function main() {
   const print = (value) => console.log(JSON.stringify(value, null, 2));
   if (values.help || !command) { console.log(usage); return; }
   if (positionals.length !== 1 || (values.apply && values["dry-run"])) throw new Error(usage);
-  if (command === "register-url") {
+  if (command === "register-url" || (command === "register" && !values.manifest)) {
+    if (values["key-file"] || values.organization) {
+      throw new Error("register-url takes no --key-file/--organization (no PEM is captured); use register --manifest --name NAME --key-file PATH [--organization ORG]");
+    }
     const url = registrationUrl(values.name ?? "Mordecai Factory");
     console.log(url);
     console.log([

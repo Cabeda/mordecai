@@ -160,7 +160,13 @@ export function branchRules(ownerId, appId) {
     conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } } };
   return [
     { ...common, name: "Mordecai owner updates",
-      bypass_actors: [{ actor_type: "User", actor_id: ownerId, bypass_mode: "pull_request" }],
+      // pull_request-mode bypass only permits electing bypass, so normal
+      // merges stay BLOCKED ("Cannot update this protected ref"); always
+      // auto-applies on sync merges. This ruleset carries only the update
+      // rule — content stays gated by the required-checks ruleset, which
+      // keeps an empty bypass list.
+      bypass_actors: [{ actor_type: "User", actor_id: ownerId, bypass_mode: "always" },
+        { actor_type: "Integration", actor_id: appId, bypass_mode: "always" }],
       // GitHub drops the default update_allows_fetch_and_merge=false on
       // read-back, so the canonical expected form carries no parameters.
       rules: [{ type: "update" }] },
