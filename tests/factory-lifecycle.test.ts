@@ -12,7 +12,7 @@ import { computeBaseline, successMetrics } from "../scripts/factory/baseline.ts"
 import { applyFactoryEnvOverrides, loadConfig, resolveRole } from "../scripts/factory/config.mjs";
 import { changesetFor, changesetMarker, parseChangeset } from "../scripts/factory/changeset.ts";
 import { latestBlockedBy } from "../scripts/factory/block-report.ts";
-import { netAttempts } from "../scripts/factory/decisions.ts";
+import { netAttempts, refundCount } from "../scripts/factory/decisions.ts";
 import { deletableFactoryBranches } from "../scripts/factory/housekeep.ts";
 import { permissionExceeds } from "../scripts/factory/role-permissions.mjs";
 import {
@@ -706,6 +706,8 @@ test("only ledger writers can spend or refund an Attempt", () => {
   assert.equal(netAttempts([spend, guestSpend, guestRefund], "Cabeda", "factory: attempt"), 1);
   const ownRefund = { body: "factory:attempt-refund", author: { login: "github-actions[bot]" } };
   assert.equal(netAttempts([spend, ownRefund], "Cabeda", "factory: attempt"), 0);
+  assert.equal(refundCount([guestRefund, guestRefund, guestRefund], "Cabeda"), 0);
+  assert.equal(refundCount([ownRefund, guestRefund], "Cabeda"), 1);
 });
 
 test("only a resolved factory Change makes its branch deletable", () => {

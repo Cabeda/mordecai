@@ -62,6 +62,16 @@ test("an open report aggregates, a closed one is a human no, and the cap holds",
   const closed = discussion({ title: reportTitle(report), closed: true });
   assert.equal(decideReport(report, [closed], today).action, "skip");
 
+  // A closed report for one runtime does not suppress the same defect at a
+  // later runtime: the body fingerprint, not the title, is the identity.
+  const nextRuntime = buildReport("delivery-failed", { ...facts, sha: "a".repeat(40) })!;
+  const closedOther = discussion({ title: reportTitle(nextRuntime), body: reportBody(nextRuntime), closed: true });
+  assert.equal(decideReport(report, [closedOther], today).action, "create");
+
+  // A human discussion today is not a factory report against the cap.
+  const human = discussion({ number: 11, title: "How do I configure this?" });
+  assert.equal(decideReport(report, [human], today).action, "create");
+
   const other = discussion({ number: 8, title: "[factory] other" });
   assert.equal(decideReport(report, [], today).action, "create");
   const full = Array.from({ length: MAX_PER_DAY }, (_, index) =>

@@ -67,6 +67,17 @@ export function netAttempts<T extends Comment>(
   return Math.max(0, spent - refunded);
 }
 
+/** The writer-filtered refund count, for the workflow's own three-refund cap. */
+export function refundCount<T extends Comment>(
+  comments: T[],
+  owner: string,
+  writers: ReadonlySet<string> = ledgerWriters(owner),
+): number {
+  return activeAttempts(comments, owner)
+    .filter((c) => writers.has(c.author?.login ?? "") && (c.body ?? "").includes("factory:attempt-refund"))
+    .length;
+}
+
 function main(): void {
   const config = loadConfig();
   const { owner } = config;
@@ -182,7 +193,8 @@ function main(): void {
         gh("issue", "edit", String(issue.number), "--repo", repo, "--add-label", pendingLabel);
       }
       const ack = `<!-- factory:resuming:${lastBlock?.id ?? issue.number} -->`;
-      if (!comments.some((comment: { body: string }) => comment.body.includes(ack))) {
+      if (!comments.some((comment: { body: string; user: { login: string } }) =>
+        writerSet.has(comment.user.login) && comment.body.includes(ack))) {
         gh("issue", "comment", String(issue.number), "--repo", repo, "--body", `${ack}\nOwner decision received. Resuming this work with a renewed attempt budget.`);
       }
       for (const label of heldLabels) {

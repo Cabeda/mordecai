@@ -83,6 +83,18 @@ export function reportedCount(body: string): number {
   }
 }
 
+/** The fingerprint a discussion body was created with, if it has one. */
+export function reportedFingerprint(body: string): string | null {
+  const match = body.match(/```json\s*\n([\s\S]*?)\n```/);
+  if (!match) return null;
+  try {
+    const fingerprint = JSON.parse(match[1])?.fingerprint;
+    return typeof fingerprint === "string" && fingerprint.length > 0 ? fingerprint : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface ExistingDiscussion {
   id: string;
   number: number;
@@ -104,14 +116,21 @@ export function decideReport(
   today: string,
 ): Decision {
   const title = reportTitle(report);
-  const matches = existing.filter((entry) => entry.title === title);
+  // New reports carry the fingerprint in the body; an old discussion without
+  // one falls back to the title. A closed discussion for one runtime must not
+  // suppress the same defect at a later runtime.
+  const matches = existing.filter((entry) => {
+    const fingerprint = reportedFingerprint(entry.body);
+    return fingerprint ? fingerprint === report.fingerprint : entry.title === title;
+  });
   if (matches.some((entry) => entry.closed)) return { action: "skip", reason: "closed by a human" };
   const open = matches.find((entry) => !entry.closed);
   if (open) {
     const count = (reportedCount(open.body) || report.count) + 1;
     return { action: "update", number: open.number, report: { ...report, count } };
   }
-  const createdToday = existing.filter((entry) => entry.createdAt.startsWith(today)).length;
+  const createdToday = existing.filter((entry) =>
+    entry.createdAt.startsWith(today) && entry.title.startsWith("[factory] ")).length;
   if (createdToday >= MAX_PER_DAY) return { action: "skip", reason: `daily cap ${MAX_PER_DAY}` };
   return { action: "create" };
 }
@@ -213,6 +232,8 @@ function brief(error: unknown): string {
 }
 
 function runtimeSha(): string {
+  const pinned = (process.env.FACTORY_RUNTIME_SHA ?? "").trim().toLowerCase();
+  if (/^[0-9a-f]{40}$/.test(pinned)) return pinned;
   try {
     return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   } catch {

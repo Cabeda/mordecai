@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { ownerOffered } from "../scripts/factory/issue-authority.ts";
 import { completedVerdict } from "../scripts/factory/review-publication.ts";
 import { inspectHandoff, issueBranch, stageHandoff, assertPublishable } from "../scripts/factory/trusted-handoff.ts";
@@ -101,6 +102,13 @@ test("a repair range may merge main without treating main's workflow as branch-a
   f.git("merge", "main", "-m", "Merge main");
   const merged = f.git("rev-parse", "HEAD");
   assert.doesNotThrow(() => assertPublishable(f.repo, branchTip, merged, mainTip));
+  // The workflow invokes the CLI from its own checkout; prove the command
+  // exists and succeeds before the guard is wired into the push job.
+  const cli = fileURLToPath(new URL("../scripts/factory/trusted-handoff.ts", import.meta.url));
+  const guard = spawnSync(process.execPath, [cli, "guard", branchTip, merged, mainTip], {
+    cwd: f.repo, encoding: "utf8",
+  });
+  assert.equal(guard.status, 0, guard.stderr);
   // The same guard still rejects a branch-authored protected change.
   mkdirSync(join(f.repo, ".github"), { recursive: true });
   writeFileSync(join(f.repo, ".github", "branch.yml"), "fixture: true\n");

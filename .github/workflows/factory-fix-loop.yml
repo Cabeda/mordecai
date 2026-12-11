@@ -361,7 +361,13 @@ jobs:
         run: |
           exclude="$(git rev-parse --git-path info/exclude)"
           mkdir -p "$(dirname "$exclude")"
-          grep -qxF '/.factory-runtime/' "$exclude" 2>/dev/null || printf '/.factory-runtime/\n' >> "$exclude"
+          add() { grep -qxF "$1" "$exclude" 2>/dev/null || printf '%s\n' "$1" >> "$exclude"; }
+          add '/.factory-runtime/'
+          # The action may have linked these entry points; staging a symlink
+          # would make the guard (correctly) reject the whole round.
+          for link in scripts/factory .opencode factory-kit; do
+            [ -L "$link" ] && add "/$link"
+          done
 
       # Only a conflicting Change is integrated here. Merging main into every
       # round minted a merge commit per round (63 across 37 factory Changes;
@@ -641,7 +647,7 @@ jobs:
               console.log(blockKind(read("status"), read("agent-outcome"), read("owner-question.json")));
           JS
             )"
-            refunds="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json comments --jq '[.comments[].body | select(contains("factory:attempt-refund"))] | length')"
+            refunds="$(node scripts/factory/refund-count.ts)"
             if [ "$kind" = "technical" ] && [ "$refunds" -lt 3 ] && node scripts/factory/attempt.ts "$PR" review > /dev/null; then
               {
                 echo "<!-- factory:retry -->"
@@ -693,7 +699,7 @@ jobs:
             # The round may not publish workflows, the runtime pin, links or
             # submodules: that is the owner-publication invariant the issue
             # path enforces. Refuse before the write token touches the remote.
-            node .factory-runtime/scripts/factory/trusted-handoff.ts guard "origin/$BRANCH" "$BRANCH" "origin/main"
+            node scripts/factory/trusted-handoff.ts guard "origin/$BRANCH" "$BRANCH" "origin/main"
             if [ "$(git rev-list --count "origin/$BRANCH..$BRANCH")" != "0" ]; then
               gh auth setup-git
               git push origin "$BRANCH"
