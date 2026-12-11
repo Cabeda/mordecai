@@ -60,6 +60,12 @@ export interface AdmissionInput {
   leaseTtlHours?: number;
   /** Labels marking the exclusive risk lane (schema/trust changes): one at a time. */
   riskLabels?: string[];
+  /**
+   * This workflow run's id (GITHUB_RUN_ID). A live lease written by this same
+   * run (a re-run attempt resuming its own claim) does not self-block and
+   * does not consume a slot against its own candidate.
+   */
+  liveRunToken?: string;
 }
 
 /** A lease is a Claim comment marker: run id (fencing token) + claim time. */
@@ -149,13 +155,14 @@ export function readyIssues(
   issues: IssueRef[],
   openChanges: OpenChange[],
   waitingOnHuman: readonly string[] = DEFAULT_WAITING_ON_HUMAN,
-  opts?: { now?: string; leaseTtlHours?: number },
+  opts?: { now?: string; leaseTtlHours?: number; liveRunToken?: string },
 ): IssueRef[] {
   const waiting = new Set(waitingOnHuman);
   return issues
     .filter((i) => !i.labels.some((l) => waiting.has(l)))
     .filter((i) => !changeForIssue(i.number, openChanges))
-    .filter((i) => !opts?.now || !liveLeaseAt(i, opts.now, opts.leaseTtlHours))
+    .filter((i) => !opts?.now || !liveLeaseAt(i, opts.now, opts.leaseTtlHours) ||
+      (i.leaseRun !== undefined && i.leaseRun === opts.liveRunToken))
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.number - b.number);
 }
 
@@ -191,19 +198,26 @@ export function actionableCount(
  */
 export function pickReadyIssues(input: Omit<AdmissionInput, "candidate">): IssueRef[] {
   const waitingOnHuman = input.waitingOnHuman;
+  const ownLeased = (i: IssueRef) =>
+    liveLeaseAt(i, input.now, input.leaseTtlHours) !== undefined &&
+    i.leaseRun !== undefined && i.leaseRun === input.liveRunToken;
+  // Own live leases do not occupy slots against the picker either: the same
+  // run resuming its claim must be pickable (picked ⟹ admitted).
   const occupied = actionableCount(input.openChanges, input.now, input.activeHours, waitingOnHuman)
-    + liveLeaseCount(input.issues, input.now, input.leaseTtlHours);
+    + input.issues.filter((i) => liveLeaseAt(i, input.now, input.leaseTtlHours) && !ownLeased(i)).length;
   const slots = input.maxInFlight - occupied;
   if (slots <= 0) return [];
   const ready = readyIssues(input.issues, input.openChanges, waitingOnHuman, {
-    now: input.now, leaseTtlHours: input.leaseTtlHours,
+    now: input.now, leaseTtlHours: input.leaseTtlHours, liveRunToken: input.liveRunToken,
   });
   const riskBusy = riskLaneBusy(input, -1);
   const picked: IssueRef[] = [];
   for (const issue of ready) {
     if (picked.length >= slots) break;
+    // An own-leased risk issue is not lane-blocked by itself.
+    const laneBusy = ownLeased(issue) ? riskLaneBusy(input, issue.number) : riskBusy;
     if (isRisk(issue, input.riskLabels ?? []) &&
-        (riskBusy !== null || picked.some((p) => isRisk(p, input.riskLabels ?? [])))) continue;
+        (laneBusy !== null || picked.some((p) => isRisk(p, input.riskLabels ?? [])))) continue;
     picked.push(issue);
   }
   return picked;
@@ -226,18 +240,24 @@ export function decideAdmission(input: AdmissionInput): Admission {
 
   // A live lease on the candidate means another run claimed it within the TTL.
   // Not force-bypassed: duplicate protection is safety, not scheduling. The
-  // claim is written after admission, so this run's own lease never self-blocks.
-  if (liveLeaseAt(candidate, input.now, input.leaseTtlHours)) {
+  // claim is written after admission, so this run's own lease never self-blocks
+  // within one attempt; a re-run attempt of the SAME workflow run resumes its
+  // own claim (run id matches) instead of stalling until TTL expiry.
+  const ownLease = liveLeaseAt(candidate, input.now, input.leaseTtlHours) !== undefined &&
+    candidate.leaseRun !== undefined && candidate.leaseRun === input.liveRunToken;
+  if (liveLeaseAt(candidate, input.now, input.leaseTtlHours) && !ownLease) {
     return { run: false, reason: `issue #${candidate.number} is leased by run ${candidate.leaseRun ?? "?"}` };
   }
 
   const inFlight = actionableCount(input.openChanges, input.now, input.activeHours, input.waitingOnHuman);
-  const leased = liveLeaseCount(input.issues, input.now, input.leaseTtlHours);
-  const capReason = `${inFlight} actionable Change(s) open (cap ${input.maxInFlight})`;
+  const leased = liveLeaseCount(input.issues, input.now, input.leaseTtlHours) - (ownLease ? 1 : 0);
+  const capReason = leased > 0
+    ? `${inFlight} actionable Change(s) + ${leased} live lease(s) open (cap ${input.maxInFlight})`
+    : `${inFlight} actionable Change(s) open (cap ${input.maxInFlight})`;
   if (!input.force) {
     if (inFlight + leased >= input.maxInFlight) return { run: false, reason: capReason };
     const ready = readyIssues(input.issues, input.openChanges, input.waitingOnHuman, {
-      now: input.now, leaseTtlHours: input.leaseTtlHours,
+      now: input.now, leaseTtlHours: input.leaseTtlHours, liveRunToken: input.liveRunToken,
     });
     const rank = ready.findIndex((issue) => issue.number === input.candidate);
     if (rank < 0) return { run: false, reason: "no ready issue" };
@@ -270,7 +290,9 @@ export function decideAdmission(input: AdmissionInput): Admission {
     if (effectiveRank >= slots) {
       return { run: false, reason: `older issue #${firstBlocking.number} goes first (rank ${effectiveRank + 1}, ${slots} free slot(s))` };
     }
-  } else if (inFlight >= input.maxInFlight) {
+  } else if (inFlight + leased >= input.maxInFlight) {
+    // Force skips rank and the risk lane, never the cap — leases included:
+    // the heartbeat dispatches with --force, so this branch is automatic.
     return { run: false, reason: capReason };
   }
   return { run: true, reason: input.force ? "ready issue, under the cap" : "ready issue within the free slots, under the cap" };
@@ -343,12 +365,13 @@ function main(args: string[]): number {
       console.error("admission: --claim <number> is required");
       return 64;
     }
+    const runId = process.env.GITHUB_RUN_ID || "manual";
     const existing = queue.issues.find((i) => i.number === target);
-    if (existing && liveLeaseAt(existing, now, leaseTtlHours)) {
+    if (existing && liveLeaseAt(existing, now, leaseTtlHours) && existing.leaseRun !== runId) {
       console.log(`already leased by run ${existing.leaseRun ?? "?"}`);
       return 0;
     }
-    const runId = process.env.GITHUB_RUN_ID || "manual";
+    // Own live lease (re-run attempt): fall through and refresh the timestamp.
     const claimArgs = ["issue", "comment", String(target), "--body",
       `${leaseMarker(runId, now)}\nfactory: claiming`];
     if (process.env.GITHUB_REPOSITORY) claimArgs.push("--repo", process.env.GITHUB_REPOSITORY);
@@ -369,6 +392,7 @@ function main(args: string[]): number {
     const picked = pickReadyIssues({
       issues, openChanges, maxInFlight, activeHours, waitingOnHuman,
       now, leaseTtlHours, riskLabels,
+      liveRunToken: process.env.GITHUB_RUN_ID || undefined,
     });
     console.log(picked.map((issue) => String(issue.number)).join("\n"));
     return 0;
@@ -390,6 +414,7 @@ function main(args: string[]): number {
     now,
     leaseTtlHours,
     riskLabels,
+    liveRunToken: process.env.GITHUB_RUN_ID || undefined,
     force: args.includes("--force"),
   });
 

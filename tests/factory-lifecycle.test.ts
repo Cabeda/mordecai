@@ -88,6 +88,37 @@ test("a live lease consumes a slot and excludes its issue; expiry frees both", (
   ]), { runId: "2", at: "2026-01-03T11:00:00Z" });
 });
 
+test("force counts leases against the cap; a same-run re-run resumes its own lease", () => {
+  const leasesOn = (n: number): IssueRef[] => Array.from({ length: n }, (_, i) => ({
+    number: 40 + i, createdAt: "2026-01-01T10:00:00Z", labels: ["ready-for-agent"],
+    leaseAt: now, leaseRun: String(900 + i),
+  }));
+  const candidate: IssueRef = { number: 21, createdAt: "2026-01-01T10:00:00Z", labels: ["ready-for-agent"] };
+  const atCap = { issues: [...leasesOn(3), candidate], openChanges: [], maxInFlight: 3, activeHours: 2, now };
+  // Force (the heartbeat's dispatch mode) must not breach the cap via leases.
+  const forced = decideAdmission({ ...atCap, candidate: 21, force: true });
+  assert.equal(forced.run, false);
+  assert.match(forced.reason, /3 live lease\(s\)/);
+  const underCap = { ...atCap, issues: [...leasesOn(2), candidate] };
+  assert.equal(decideAdmission({ ...underCap, candidate: 21, force: true }).run, true);
+  // Re-run attempt of the same workflow run: own lease does not self-block,
+  // and does not consume a slot against itself even at cap 1.
+  const own: IssueRef = { ...candidate, leaseAt: now, leaseRun: "777" };
+  const rerun = { issues: [own], openChanges: [], maxInFlight: 1, activeHours: 2, now, liveRunToken: "777" };
+  assert.equal(decideAdmission({ ...rerun, candidate: 21 }).run, true);
+  assert.equal(decideAdmission({ ...rerun, candidate: 21, liveRunToken: "888" }).run, false);
+  assert.equal(decideAdmission({ ...rerun, candidate: 21, liveRunToken: "888", force: true }).run, false);
+  // The picker shares the predicate: at cap 1 it offers the own-leased issue.
+  const { liveRunToken: _token, ...rerunNoToken } = rerun;
+  assert.deepEqual(pickReadyIssues({ ...rerunNoToken, liveRunToken: "777" }).map((i) => i.number), [21]);
+  assert.deepEqual(pickReadyIssues(rerunNoToken), []);
+  // A lease with no run id is never treated as own when no token is supplied.
+  const runless: IssueRef = { ...candidate, leaseAt: now };
+  assert.deepEqual(pickReadyIssues({
+    issues: [runless], openChanges: [], maxInFlight: 2, activeHours: 2, now,
+  }), []);
+});
+
 test("the risk lane runs one risk-labelled issue at a time", () => {
   const schema: IssueRef = { number: 31, createdAt: "2026-01-01T09:00:00Z", labels: ["ready-for-agent", "database"] };
   const schema2: IssueRef = { number: 32, createdAt: "2026-01-01T11:00:00Z", labels: ["ready-for-agent", "database"] };
