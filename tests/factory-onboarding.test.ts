@@ -158,7 +158,7 @@ test("bootstrap accepts the owner-approved change cap but never auto-merges a on
       { context: "Factory Review", integration_id: 123 },
     ] } },
   ];
-  const withLimits = (limits, autonomy = { mergeTwoWayDoors: false }) => ({
+  const withLimits = (limits: Record<string, number>, autonomy = { mergeTwoWayDoors: false }) => ({
     ...base, autonomy, limits,
   });
 
