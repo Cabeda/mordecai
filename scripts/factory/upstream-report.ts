@@ -10,6 +10,8 @@
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const REPORT_KINDS = ["no-deliverable", "delivery-failed"] as const;
 export type ReportKind = (typeof REPORT_KINDS)[number];
@@ -34,7 +36,7 @@ export interface DefectFacts {
 /** Runtime-owned call sites only. A consumer path here would make the
  *  boundary a guess instead of a property of this map. */
 const POINTS: Record<ReportKind, { path: string; symbol: string }> = {
-  "no-deliverable": { path: "scripts/factory/deliver.ts", symbol: "deliveryPlan" },
+  "no-deliverable": { path: "scripts/factory/deliver.ts", symbol: "main" },
   "delivery-failed": { path: "scripts/factory/deliver.ts", symbol: "main" },
 };
 
@@ -72,15 +74,27 @@ export function reportBody(report: DefectReport): string {
   return `${sentence}\n\n\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\``;
 }
 
-export function reportedCount(body: string): number {
+function reportedJson(body: string): Record<string, unknown> | null {
   const match = body.match(/```json\s*\n([\s\S]*?)\n```/);
-  if (!match) return 0;
+  if (!match) return null;
   try {
-    const count = JSON.parse(match[1])?.count;
-    return Number.isInteger(count) && count > 0 ? count : 0;
+    const parsed = JSON.parse(match[1]);
+    return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
-    return 0;
+    return null;
   }
+}
+
+export function reportedCount(body: string): number {
+  const count = reportedJson(body)?.count;
+  return Number.isInteger(count) && (count as number) > 0 ? (count as number) : 0;
+}
+
+/** A Discussion is ours only when its body carries our fingerprint. A human's
+ *  Discussion with the same title is therefore never matched or overwritten. */
+export function reportedFingerprint(body: string): string | null {
+  const fingerprint = reportedJson(body)?.fingerprint;
+  return typeof fingerprint === "string" ? fingerprint : null;
 }
 
 export interface ExistingDiscussion {
@@ -97,14 +111,13 @@ export type Decision =
   | { action: "update"; number: number; report: DefectReport }
   | { action: "skip"; reason: string };
 
-/** Closed is a human's "no": suppress. Open aggregates. Otherwise the daily cap. */
+/** Closed is a human's "no" for that exact revision. Open aggregates. */
 export function decideReport(
   report: DefectReport,
   existing: ExistingDiscussion[],
   today: string,
 ): Decision {
-  const title = reportTitle(report);
-  const matches = existing.filter((entry) => entry.title === title);
+  const matches = existing.filter((entry) => reportedFingerprint(entry.body) === report.fingerprint);
   if (matches.some((entry) => entry.closed)) return { action: "skip", reason: "closed by a human" };
   const open = matches.find((entry) => !entry.closed);
   if (open) {
@@ -124,6 +137,8 @@ const QUERY_REPO = `query($owner:String!,$name:String!){
   }
 }`;
 
+// shortcut: first 100 Discussions in the category, no pagination — the cap is
+// 3/day and one thread per revision; paginate when a category outgrows a page.
 const QUERY_DISCUSSIONS = `query($owner:String!,$name:String!,$category:ID!){
   repository(owner:$owner,name:$name){
     discussions(first:100,categoryId:$category){
@@ -212,12 +227,22 @@ function brief(error: unknown): string {
   return text.split("\n")[0].slice(0, 200);
 }
 
-function runtimeSha(): string {
+function git(dir: string[], args: string[]): string {
   try {
-    return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    return execFileSync("git", [...dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return "";
   }
+}
+
+/**
+ * The runtime checkout, not the consumer's: the module path resolves through
+ * the consumer's `scripts/factory` symlink into `.factory-runtime`, so the
+ * consumer's own HEAD never enters the fingerprint.
+ */
+export function runtimeRevision(root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")): { sha: string; ref: string } {
+  const sha = git(["-C", root], ["rev-parse", "HEAD"]).toLowerCase();
+  return { sha, ref: git(["-C", root], ["describe", "--tags", "--always"]) || sha.slice(0, 7) };
 }
 
 function stepSummary(line: string): void {
@@ -240,16 +265,19 @@ export interface ReportContext {
 /** The only entry point delivery calls. Swallows every failure by design. */
 export function reportDefect(kind: ReportKind, context: ReportContext): PublishResult {
   if (!context.enabled) return {};
+  let result: PublishResult;
   try {
-    const facts = { ...context.facts, sha: context.facts?.sha || runtimeSha() };
+    const revision = context.facts?.sha ? undefined : runtimeRevision();
+    const facts = { ...context.facts, sha: context.facts?.sha || revision?.sha, ref: context.facts?.ref || revision?.ref };
     const report = buildReport(kind, facts);
-    if (!report) return { warning: "upstream feedback skipped: no runtime revision" };
-    const result = publishReport(report, context.today ?? new Date().toISOString().slice(0, 10), context.run);
-    if (result.warning) stepSummary(`- ${result.warning}`);
-    return result;
+    result = report
+      ? publishReport(report, context.today ?? new Date().toISOString().slice(0, 10), context.run)
+      : { warning: "upstream feedback skipped: no runtime revision" };
   } catch (error) {
-    return { warning: `upstream feedback skipped: ${brief(error)}` };
+    result = { warning: `upstream feedback skipped: ${brief(error)}` };
   }
+  if (result.warning) stepSummary(`- ${result.warning}`);
+  return result;
 }
 
 export function upstreamFeedbackEnabled(config: any): boolean {

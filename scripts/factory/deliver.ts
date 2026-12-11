@@ -113,6 +113,16 @@ export function readHandoff(dir: string): Handoff {
   };
 }
 
+/**
+ * A Blocked run is a runtime defect only when the harness, not the work or the
+ * owner, ended it. `blockKind` already separates those: a decision hold and a
+ * failed Gate both arrive as `no-deliverable` and must never be reported.
+ */
+export function runtimeDefect(kind: BlockKind, defectKind?: ReportKind): ReportKind | null {
+  if (!defectKind) return null;
+  return defectKind === "no-deliverable" && kind !== "technical" ? null : defectKind;
+}
+
 function run(command: string, args: string[], env?: NodeJS.ProcessEnv): string {
   return execFileSync(command, args, {
     encoding: "utf8",
@@ -150,17 +160,19 @@ function main(): number {
   };
 
   /**
-   * Opt-in, never fatal: reads the config lazily so a broken policy cannot
-   * start failing deliveries that succeeded before the flag existed.
+   * Opt-in, never fatal. The policy is resolved once: a broken config must not
+   * fail delivery, and the block notice must survive it too.
    */
+  let config: any = null;
+  try {
+    config = loadConfig();
+  } catch {
+    config = null;
+  }
+  const owner = config?.owner ?? process.env.FACTORY_OWNER ?? "owner";
+
   const upstream = (kind: ReportKind): string | null => {
-    let enabled = false;
-    try {
-      enabled = upstreamFeedbackEnabled(loadConfig());
-    } catch {
-      return null;
-    }
-    if (!enabled) return null;
+    if (!upstreamFeedbackEnabled(config)) return null;
     const result = reportDefect(kind, {
       enabled: true,
       facts: { run: runUrl, workflow: process.env.GITHUB_WORKFLOW ?? "", step: "deliver" },
@@ -169,9 +181,10 @@ function main(): number {
   };
 
   const blocked = (why: string, kind: BlockKind = "technical", defectKind?: ReportKind): number => {
-    const report = defectKind ? upstream(defectKind) : null;
+    const reported = runtimeDefect(kind, defectKind);
+    const report = reported ? upstream(reported) : null;
     comment([
-      blockNotice(kind, loadConfig().owner, read(dir, "owner-question.json")),
+      blockNotice(kind, owner, read(dir, "owner-question.json")),
       summary,
       why,
       report ? `Factory feedback: ${report}` : "",
@@ -282,7 +295,9 @@ function main(): number {
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    comment([summary, `**Delivery failed.** ${message}`, runUrl ? `Run: ${runUrl}` : ""]
+    const report = upstream("delivery-failed");
+    comment([summary, `**Delivery failed.** ${message}`, report ? `Factory feedback: ${report}` : "",
+      runUrl ? `Run: ${runUrl}` : ""]
       .filter(Boolean)
       .join("\n\n"));
     throw error;

@@ -53,6 +53,16 @@ function main() {
     const [owner, name] = GITHUB_REPOSITORY.split("/");
     const query = "query($o:String!,$n:String!){repository(owner:$o,name:$n){hasDiscussionsEnabled discussionCategories(first:100){nodes{name}}}}";
     try {
+      // The role profile is not enough: factory-token requests every role
+      // permission, and GitHub rejects the mint when the App lacks the grant.
+      const installation = gh(`repos/${GITHUB_REPOSITORY}/installation`);
+      if (installation.permissions?.discussions !== "write") {
+        problems.push("Grant the App discussions: write before enabling feedback.reportFactoryDefects");
+      }
+    } catch (error) {
+      console.warn(`Could not verify the App installation: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
       const repository = gh("graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`).data.repository;
       if (!repository.hasDiscussionsEnabled) console.warn("feedback.reportFactoryDefects is on but Discussions are disabled");
       else if (!repository.discussionCategories.nodes.some((category) => category.name === "Factory feedback")) {

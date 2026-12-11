@@ -31,12 +31,18 @@ other autonomy knob. `factory-kit/config.schema.json` needs no change: no
 runtime script imports it and `additionalProperties` does not cover
 `factory.yaml`.
 
-Enabling requires two owner actions, neither of which the runtime performs:
+Enabling requires three owner actions, none of which the runtime performs:
 
 1. Discussions enabled on the repository, with a `Factory feedback` category.
-2. `discussions: write` on the role that runs the detector (`implementer`).
-   `factory-token` rejects a permission outside the role profile, so the run
-   would otherwise mint a token that cannot write.
+2. `discussions: write` granted to the App installation. `factory-token`
+   requests every role permission, and GitHub rejects the mint when the App
+   lacks it — the deliver job would fail before the detector runs.
+3. `discussions: write` on the role that runs the detector (`implementer`).
+   `factory-token` also rejects a permission outside the role profile.
+
+`doctor` fails setup when the flag is on and the role profile lacks the grant;
+it warns when the installation permission, Discussions or the category is
+missing.
 
 ## Detectors (v1)
 
@@ -63,7 +69,7 @@ Fixed schema. No free text, no model output, no error message.
   "fingerprint": "no-deliverable:9f2c1a7:scripts/factory/deliver.ts",
   "runtime": { "ref": "v1.3.1", "sha": "9f2c1a7..." },
   "observed": { "run": "<run url>", "workflow": "factory-issue", "step": "deliver" },
-  "point": { "path": "scripts/factory/deliver.ts", "symbol": "deliveryPlan" },
+  "point": { "path": "scripts/factory/deliver.ts", "symbol": "main" },
   "count": 1
 }
 ```
@@ -115,22 +121,26 @@ suppressed for that consumer.
 
 ## Verifiability
 
-`doctor.mjs` gains one check: when `reportFactoryDefects` is true it asserts
-`discussions: write` on the role profile and warns when the API reports
-Discussions disabled. Without it, a consumer cannot tell "off" from "on and
-broken" until the first real defect — the one moment they cannot debug it.
+`doctor.mjs` gains the check: when `reportFactoryDefects` is true it fails
+setup when the role profile lacks `discussions: write`, and warns when the
+installation permission, Discussions or the category is missing. Without it, a
+consumer cannot tell "off" from "on and broken" until the first real defect —
+the one moment they cannot debug it.
 
 ## Tests
 
 - `loadConfig()`: absent block yields false; `true` yields true; a non-boolean
   rejects.
-- each of the three kinds emits exactly one report with the allowlisted fields.
-- an unknown field, an error message, or a consumer path is rejected before
-  publication (assert on the allowlist, not on a sample).
-- fingerprint is stable across consumers and changes with the runtime SHA.
+- each shipped kind emits exactly one report with the allowlisted fields.
+- `no-deliverable` is suppressed for a `decision` or `unknown` block and
+  emitted only for a `technical` one; `delivery-failed` is always reportable.
+- fingerprint is stable across consumers and changes with the runtime SHA, and
+  matching reads the body fingerprint rather than the title.
+- a discussion closed for one revision does not suppress another revision.
+- `runtimeRevision()` reads `.factory-runtime` in a consumer layout, not the
+  consumer checkout.
 - flag true + missing permission → zero writes, one warning, exit 0.
 - repeat occurrence on an open Discussion updates `count`, creates nothing.
-- closed Discussion suppresses the fingerprint.
 
 ## Out of scope
 
