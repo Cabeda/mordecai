@@ -102,6 +102,9 @@ test("doctor fails setup when the flag is on and the role cannot write Discussio
   assert.match(setupProblems(config, rules, 123).join("\n"), /discussions: write/);
   const granted = { ...config, roles: { ...config.roles, implementer: { permissions: { discussions: "write" } } } };
   assert.doesNotMatch(setupProblems(granted, rules, 123).join("\n"), /discussions: write/);
+  // A split-identity consumer: only the reviewer leg holds the reviewer App id.
+  assert.match(setupProblems(granted, rules, 999, "reviewer").join("\n"), /Factory Review/);
+  assert.doesNotMatch(setupProblems(granted, rules, 999, "implementer").join("\n"), /Factory Review/);
 });
 
 test("doctor fails when the installation cannot write Discussions and warns on repository setup", () => {
@@ -168,14 +171,14 @@ else process.exit(1);
   ];
   const labels = ["ready-for-agent", "factory:review", "factory:blocked", "needs-human"];
   const repository = { hasDiscussionsEnabled: true, discussionCategories: { nodes: [{ name: CATEGORY }] } };
-  const run = (fixture: unknown) => {
+  const run = (fixture: unknown, doctorRole = "implementer") => {
     const file = join(temp, "fixture.json");
     writeFileSync(file, JSON.stringify(fixture));
     return spawnSync(process.execPath, [join(process.cwd(), "scripts/factory/doctor.mjs")], {
       cwd: temp, encoding: "utf8", env: {
         ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_FIXTURE: file,
         GITHUB_REPOSITORY: "fixture/factory", DEFAULT_BRANCH: "main", REVIEWER_APP_ID: "123",
-        FACTORY_REVIEW_KEY: "x".repeat(32), FACTORY_DOCTOR_ROLE: "implementer",
+        FACTORY_REVIEW_KEY: "x".repeat(32), FACTORY_DOCTOR_ROLE: doctorRole,
       },
     });
   };
@@ -192,6 +195,19 @@ else process.exit(1);
   const ok = run({ rules, labels, installation: { permissions: { discussions: "write" } }, repository });
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /are configured/);
+
+  // Split identities: Factory Review is bound to the reviewer App, so the
+  // implementer leg must not compare it to its own id, and the reviewer leg
+  // must still reject a wrong source.
+  const split = rules.map((rule) => rule.type === "required_status_checks"
+    ? { ...rule, parameters: { required_status_checks: [
+        { context: "CI", integration_id: 15368 },
+        { context: "Factory Review", integration_id: 999 },
+      ] } }
+    : rule);
+  const splitFixture = { rules: split, labels, installation: { permissions: { discussions: "write" } }, repository };
+  assert.equal(run(splitFixture, "implementer").status, 0);
+  assert.equal(run(splitFixture, "reviewer").status, 1);
 });
 
 test("reporting is inert when the flag is off and never throws when it fails", () => {

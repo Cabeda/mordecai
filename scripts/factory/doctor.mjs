@@ -5,7 +5,7 @@ import { loadConfig, resolveRole } from "./config.mjs";
 
 export const DELIVERY_LABELS = ["ready-for-agent", "factory:review", "factory:blocked", "needs-human"];
 
-export function setupProblems(config, rules, appId) {
+export function setupProblems(config, rules, appId, doctorRole = "reviewer") {
   const problems = [];
   for (const role of Object.keys(config.roles)) resolveRole(config, role);
   if (!rules.some((rule) => rule.type === "pull_request") ||
@@ -24,7 +24,11 @@ export function setupProblems(config, rules, appId) {
   if (!checks.some((check) => check.context === "CI" && check.integration_id === 15368)) {
     problems.push("Require CI from GitHub Actions on the default branch");
   }
-  if (!checks.some((check) => check.context === "Factory Review" && check.integration_id === Number(appId))) {
+  // Only the reviewer leg holds the reviewer App's id: the implementer leg
+  // mints its own App, and comparing the check to it would fail a correct
+  // split-identity setup.
+  if (doctorRole === "reviewer" &&
+      !checks.some((check) => check.context === "Factory Review" && check.integration_id === Number(appId))) {
     problems.push("Require Factory Review from the configured Reviewer App on the default branch");
   }
   const cap = config.limits?.concurrentChanges;
@@ -73,7 +77,7 @@ function main() {
   const gh = (...args) => JSON.parse(execFileSync("gh", ["api", ...args], { encoding: "utf8" }));
   const rules = gh(`repos/${GITHUB_REPOSITORY}/rules/branches/${encodeURIComponent(DEFAULT_BRANCH)}`);
   const config = loadConfig();
-  const problems = setupProblems(config, rules, REVIEWER_APP_ID);
+  const problems = setupProblems(config, rules, REVIEWER_APP_ID, role);
   const labels = gh("--paginate", "--slurp", `repos/${GITHUB_REPOSITORY}/labels`).flat().map((label) => label.name);
   for (const label of DELIVERY_LABELS) if (!labels.includes(label)) problems.push(`Create the ${label} label`);
   if (role === "reviewer" && (FACTORY_REVIEW_KEY ?? "").length < 32) {

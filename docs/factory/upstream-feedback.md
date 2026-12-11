@@ -41,9 +41,11 @@ typo cannot break the token mint or a delivery run.
 Enabling requires three owner actions, none of which the runtime performs:
 
 1. Discussions enabled on the repository, with a `Factory feedback` category.
-2. `discussions: write` granted to the App installation. `factory-token`
-   requests every role permission, and GitHub rejects the mint when the App
-   lacks it.
+2. `discussions: write` granted to the App **registration**, then to its
+   installation. An App enrolled by the tooling requests only
+   `APP_PERMISSIONS`, which does not include Discussions, so the owner edits the
+   App first. `factory-token` requests every role permission and GitHub rejects
+   the mint when the App lacks it.
 3. `discussions: write` on the role that runs the detector (`implementer`).
    `factory-token` also rejects a permission outside the role profile.
 

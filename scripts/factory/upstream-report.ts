@@ -121,8 +121,8 @@ const QUERY_REPO = `query($owner:String!,$name:String!){
   }
 }`;
 
-// shortcut: first 100 Discussions in the category, no pagination — the cap is
-// 3/day and one thread per revision; paginate when a category outgrows a page.
+// shortcut: first 100 Discussions in the category, no pagination — one thread
+// per defect keeps the count small; paginate when a category outgrows a page.
 const QUERY_DISCUSSIONS = `query($owner:String!,$name:String!,$category:ID!){
   repository(owner:$owner,name:$name){
     discussions(first:100,categoryId:$category){
