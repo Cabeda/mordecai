@@ -410,6 +410,30 @@ exit 0
   }
 });
 
+test("the verdict ledger verifies by default; legacy unverified reads are explicit", () => {
+  const key = "test-key-not-used-by-a-live-factory";
+  const head = "1".repeat(40);
+  const entry = (body: string) => ({ author: resolveRole(loadConfig(), "reviewer").login, body, createdAt: now });
+  const unsigned = entry(`<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${head} -->`);
+  // Keyless env + no explicit opts: fail closed, never an unverified verdict.
+  const previous = process.env.FACTORY_REVIEW_KEY;
+  const previousApp = process.env.FACTORY_APP_KEY;
+  delete process.env.FACTORY_REVIEW_KEY;
+  delete process.env.FACTORY_APP_KEY;
+  try {
+    assert.equal(latestSignedVerdict([unsigned]), null);
+  } finally {
+    if (previous !== undefined) process.env.FACTORY_REVIEW_KEY = previous;
+    if (previousApp !== undefined) process.env.FACTORY_APP_KEY = previousApp;
+  }
+  // An explicit null opts into the legacy unverified read (review-plan only).
+  assert.equal(latestSignedVerdict([unsigned], { verify: null })?.verdict, "approve");
+  // A signed verdict still verifies with an injected key.
+  const sig = createHmac("sha256", key).update(`${head}|approve`).digest("hex");
+  const signed = entry(`<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${head}:${sig} -->`);
+  assert.equal(latestSignedVerdict([signed], { verify: signedVerifier(key) })?.verdict, "approve");
+});
+
 test("a missing or crashed handoff cannot open a pull request", () => {
   assert.deepEqual(deliveryPlan(parseStatus(null), change.headRefName, false), { push: false, openChange: false });
   assert.deepEqual(deliveryPlan(parseStatus("failed"), change.headRefName, true), { push: true, openChange: false });
