@@ -79,6 +79,18 @@ export function leaseMarker(runId: string, at: string): string {
   return `<!-- factory:lease:${runId}:${at} -->`;
 }
 
+/**
+ * A lease freed by the run that produced no work (#57). Age is read from the
+ * marker itself, so an epoch stamp sits outside every TTL: the comment is the
+ * newest claim (it wins `newestLease`) and no longer live, without trusting
+ * the local clock. Fenced by `--release` to the run that holds the lease.
+ */
+export const RELEASED_AT = "1970-01-01T00:00:00.000Z";
+
+export function releaseMarker(): string {
+  return leaseMarker("released", RELEASED_AT);
+}
+
 export function parseLease(body: string): { runId: string; at: string } | null {
   const match = LEASE_MARKER.exec(body);
   return match ? { runId: match[1], at: match[2] } : null;
@@ -425,6 +437,33 @@ function main(args: string[]): number {
     if (process.env.GITHUB_REPOSITORY) claimArgs.push("--repo", process.env.GITHUB_REPOSITORY);
     execFileSync("gh", claimArgs, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     console.log(`leased issue #${target} to run ${runId}`);
+    return 0;
+  }
+  // Release: a run that took a lease and produced no work frees the Issue in
+  // the same run (#57), so the next dispatch is not refused until the TTL
+  // expires. Fenced like the claim: only the run holding the lease may free it.
+  if (args.includes("--release")) {
+    const target = Number(flag(args, "--release") ?? process.env.ISSUE_NUMBER ?? "");
+    if (!Number.isInteger(target) || target <= 0) {
+      console.error("admission: --release <number> is required");
+      return 64;
+    }
+    const runId = process.env.GITHUB_RUN_ID || "manual";
+    const existing = queue.issues.find((i) => i.number === target);
+    const live = existing && liveLeaseAt(existing, now, leaseTtlHours);
+    if (!live) {
+      console.log(`no live lease on #${target}; nothing to release`);
+      return 0;
+    }
+    if (existing.leaseRun !== runId) {
+      console.log(`lease on #${target} belongs to run ${existing.leaseRun ?? "?"}; not releasing`);
+      return 0;
+    }
+    const releaseArgs = ["issue", "comment", String(target), "--body",
+      `${releaseMarker()}\nfactory: released`];
+    if (process.env.GITHUB_REPOSITORY) releaseArgs.push("--repo", process.env.GITHUB_REPOSITORY);
+    execFileSync("gh", releaseArgs, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    console.log(`released issue #${target} (run ${runId})`);
     return 0;
   }
   const repo = process.env.GITHUB_REPOSITORY;

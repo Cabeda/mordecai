@@ -159,12 +159,18 @@ function main(): number {
   };
 
   // No status and no agent-outcome: the factory job never packaged a handoff
-  // (skipped, or killed before upload), so this run carries no evidence about
-  // the Issue — only about the run. Leave it ready for the next heartbeat
-  // instead of spending its budget on a Blocked label. A run whose agent
-  // actually ran always uploads at least the outcome file.
+  // (declined re-check, or killed before upload), so this run carries no
+  // evidence about the Issue — only about the run. Release the lease it took
+  // and leave the Issue ready for the next heartbeat instead of spending its
+  // budget on a Blocked label (#57). A run whose agent actually ran always
+  // uploads at least the outcome file.
   if (read(dir, "status") === null && agentOutcome === null) {
-    console.log("No handoff evidence: the agent never ran in this run; leaving the Issue ready.");
+    try {
+      run(process.execPath, ["scripts/factory/admission.ts", "--release", String(issue)]);
+    } catch {
+      console.error("Could not release the lease; it expires with its TTL.");
+    }
+    console.log("No handoff evidence: the agent never ran in this run; released the lease, leaving the Issue ready.");
     return 0;
   }
 

@@ -101,7 +101,12 @@ jobs:
 
   factory:
     needs: admit
-    if: needs.admit.outputs.run == 'true' && vars.FACTORY_PAUSED == 'false'
+    # NOT gated on `needs.admit.outputs.run` (#57): on a dispatch the same value
+    # read as true for `deliver` and left this job skipped, so the resume path
+    # started nothing while delivery re-leased the Issue. The job re-derives the
+    # decision in `Re-check admission`; every step that costs or produces is
+    # gated on that, so a declined run is a clean no-op instead of a skip.
+    if: vars.FACTORY_PAUSED == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 55
     environment: factory-model
@@ -124,7 +129,24 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      # #57: the job-level gate on admit's output skipped this job while the
+      # same output let `deliver` run. Re-derive the decision here, from the
+      # same script and inputs the admit job used (it treats this run's own
+      # lease — same GITHUB_RUN_ID — as not self-blocking, so the claim admit
+      # just wrote does not refuse this step).
+      - name: Re-check admission
+        id: admission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_ACTIVE_HOURS: ${{ vars.FACTORY_ACTIVE_HOURS }}
+          FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
+          FACTORY_RISK_LABELS: ${{ vars.FACTORY_RISK_LABELS }}
+          FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
+        run: |
+          node runtime/scripts/factory/issue-authority.ts
+          node runtime/scripts/factory/admission.ts --issue "$ISSUE" --max 1
       - name: Fetch issue context outside the model container
+        if: steps.admission.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -138,6 +160,7 @@ jobs:
           git -C candidate switch --create "$branch" origin/main
       - name: Implement in an isolated workspace
         id: agent
+        if: steps.admission.outputs.run == 'true'
         continue-on-error: true
         timeout-minutes: 45
         env:
@@ -165,7 +188,7 @@ jobs:
 
           $(cat runtime/VISION.md)"
       - name: Package the candidate without credentials
-        if: steps.agent.outcome != '' && !cancelled()
+        if: steps.admission.outputs.run == 'true' && steps.agent.outcome != '' && !cancelled()
         env:
           RUN_OUTCOME: ${{ steps.agent.outcome }}
         run: |
@@ -178,7 +201,7 @@ jobs:
             -v "$PWD/runtime:/runtime:ro" -v "$PWD/candidate:/candidate" -v "$PWD/package:/package" \
             -w /candidate "$RUNNER_IMAGE" bash /runtime/scripts/factory/package-issue.sh
       - name: Stage bounded handoff files
-        if: always() && !cancelled()
+        if: always() && !cancelled() && steps.admission.outputs.run == 'true'
         env:
           RUN_OUTCOME: ${{ steps.agent.outcome }}
         run: |
@@ -190,7 +213,7 @@ jobs:
           done
           if [[ "$RUN_OUTCOME" != "success" ]]; then printf '%s\n' blocked > handoff/status; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && !cancelled()
+        if: always() && !cancelled() && steps.admission.outputs.run == 'true'
         with:
           name: factory-handoff
           path: handoff/
@@ -241,8 +264,12 @@ jobs:
 
   deliver:
     needs: [admit, factory, validate]
+    # #57: an admitted run is not a run that worked. Delivery also requires the
+    # work job to have run — a skipped one has nothing to publish or report, and
+    # is settled by `release` below instead.
     if: >-
       always() && !cancelled() && needs.admit.outputs.run == 'true' &&
+      needs.factory.result != 'skipped' &&
       vars.FACTORY_PAUSED == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -274,9 +301,14 @@ jobs:
           node scripts/factory/issue-authority.ts
           test "$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq .state)" = open
           if [[ -z "$VALIDATED_HEAD" ]]; then
-            mkdir -p handoff
-            rm -f handoff/change.bundle
-            printf 'blocked\n' > handoff/status
+            # A real handoff that failed validation is Blocked. A run with no
+            # handoff at all is not: it produced no work, and `deliver.ts`
+            # releases its lease and leaves the Issue ready (#57).
+            if [[ -f handoff/status || -f handoff/agent-outcome ]]; then
+              mkdir -p handoff
+              rm -f handoff/change.bundle
+              printf 'blocked\n' > handoff/status
+            fi
             exit 0
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/$DEFAULT_BRANCH" --jq .commit.sha)" = "$BASE_SHA"
@@ -294,3 +326,32 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HANDOFF_DIR: handoff
         run: node scripts/factory/deliver.ts
+
+  # #57: a lease taken by a run that produced no work must not outlive the run.
+  # `deliver` no longer runs when the work job was skipped, so the release lives
+  # here: same run, no comment on the Issue, and the next heartbeat can offer it.
+  release:
+    needs: [admit, factory]
+    if: >-
+      always() && !cancelled() && needs.admit.outputs.run == 'true' &&
+      needs.factory.result == 'skipped' &&
+      vars.FACTORY_PAUSED == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.RUNTIME_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Release the lease this run took without working
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
+        run: node scripts/factory/admission.ts --release "$ISSUE"
