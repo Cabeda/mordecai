@@ -1,6 +1,6 @@
 {
   "name": "mordecai",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "description": "Mordecai Delivery Factory CLI: GitHub App onboarding and repository enrollment",
   "bin": {
     "mordecai": "bin/mordecai.mjs"
@@ -15,5 +15,6 @@
   "devDependencies": {
     "typescript": "^5.9.0",
     "@types/node": "^24.0.0"
-  }
+  },
+  "license": "MIT"
 }
