@@ -117,9 +117,10 @@ jobs:
       # leaves every unlisted scope `none`, and the re-check would fail there.
       pull-requests: read
     outputs:
-      # Read by `validate`: a declined re-check must not run the gate against a
-      # handoff the work job never produced.
-      worked: ${{ steps.admission.outputs.run }}
+      # Read by `validate` and `deliver`: the claim, not the admission decision.
+      # Admission can pass and the fence still decline (expired or foreign
+      # claim), and then no handoff exists to validate.
+      worked: ${{ steps.claim.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -317,15 +318,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VALIDATED_HEAD: ${{ needs.validate.outputs.head }}
+          # The work job's own verdict. A failed artifact download of an
+          # existing handoff looks exactly like "no work" on disk, so the
+          # decision reads this, not the directory (#57 review 2).
+          WORKED: ${{ needs.factory.outputs.worked }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           node scripts/factory/issue-authority.ts
           test "$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq .state)" = open
           if [[ -z "$VALIDATED_HEAD" ]]; then
-            # A real handoff that failed validation is Blocked. A run with no
-            # handoff at all is not: it produced no work, and `deliver.ts`
-            # releases its lease and leaves the Issue ready (#57).
-            if [[ -f handoff/status || -f handoff/agent-outcome ]]; then
+            # Work that produced a handoff which failed validation is Blocked.
+            # A run that did no work is not: it produced nothing, and
+            # `deliver.ts` releases its lease and leaves the Issue ready.
+            if [[ "$WORKED" == 'true' ]]; then
               mkdir -p handoff
               rm -f handoff/change.bundle
               printf 'blocked\n' > handoff/status
@@ -347,15 +352,17 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HANDOFF_DIR: handoff
           # `deliver.ts` frees the lease through `admission.ts`, whose queue
-          # reads this label.
+          # reads this label and judges liveness with this TTL.
           FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
+          FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
         run: node scripts/factory/deliver.ts
 
   # #57: a lease taken by a run that produced no work must not outlive the run.
-  # `deliver` settles a run that declined its own re-check; this job covers the
-  # one case it cannot — the work job skipped although admit succeeded, which is
-  # the unexplained skip this issue is about (run 48864667075). It frees the
-  # lease, posts no Blocked notice, and the next heartbeat can offer the Issue.
+  # `deliver` settles a run that declined its own re-check. This job is
+  # defensive insurance for the one case it cannot cover: the work job skipped
+  # although admit succeeded — the unexplained skip this issue is about (run
+  # 48864667075). Under the job semantics it cannot fire, and it posts nothing;
+  # it exists so a skip we cannot explain still cannot strand the Issue's lease.
   release:
     needs: [admit, factory]
     if: >-

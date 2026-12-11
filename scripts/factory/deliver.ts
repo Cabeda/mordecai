@@ -166,7 +166,10 @@ function main(): number {
   // uploads at least the outcome file.
   if (read(dir, "status") === null && agentOutcome === null) {
     try {
-      run(process.execPath, ["scripts/factory/admission.ts", "--release", String(issue)]);
+      // Resolve beside this module: delivery runs from the repository root in
+      // the workflow, but nothing guarantees that of its callers.
+      const admission = fileURLToPath(new URL("./admission.ts", import.meta.url));
+      run(process.execPath, [admission, "--release", String(issue)]);
     } catch {
       console.error("Could not release the lease; it expires with its TTL.");
     }

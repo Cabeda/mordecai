@@ -20,6 +20,7 @@
  */
 import { loadConfig } from "./config.mjs";
 import { issueHasOwnerOffer } from "./issue-authority.ts";
+import { parseAttempt, type Reservation } from "./issue-attempt.ts";
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 
@@ -31,6 +32,12 @@ export interface IssueRef {
   leaseAt?: string;
   /** Run id that wrote the newest lease: the fencing token for the claim. */
   leaseRun?: string;
+  /**
+   * Attempt reservations this Issue carries, as `<runId>:<attempt>`. The budget
+   * is attempt-scoped while the lease is run-scoped, so a re-run must prove its
+   * own attempt was reserved — attempt 1's marker says nothing about attempt 2.
+   */
+  reservations?: string[];
 }
 
 export interface OpenChange {
@@ -381,10 +388,15 @@ function fetchQueue(readyLabel: string, trustedLeaseLogins?: ReadonlySet<string>
     "--limit", "500", "--json", "number,createdAt,labels,comments",
   ]).map((i) => {
     const lease = newestLease(i.comments ?? [], trustedLeaseLogins);
+    const reservations = (i.comments ?? [])
+      .map((c) => parseAttempt(c.body, c.author))
+      .filter((r): r is Reservation => r !== null && r.issue === i.number)
+      .map((r) => `${r.runId}:${r.attempt}`);
     return {
       number: i.number, createdAt: i.createdAt,
       labels: i.labels.map((l) => l.name),
       leaseAt: lease?.at, leaseRun: lease?.runId,
+      reservations,
     };
   });
   const openChanges = gh<RawChange[]>([
@@ -467,9 +479,12 @@ function main(args: string[]): number {
     console.log(`released issue #${target} (run ${runId})`);
     return 0;
   }
-  // Verify: does THIS run hold the Issue's live claim? The claim is written
-  // only after admission passed and the attempt was reserved, so its presence
-  // proves both — the work job may proceed on it without re-spending either.
+  // Verify: does THIS run's attempt hold the Issue? The claim is written only
+  // after admission passed and the attempt was reserved, but the budget is
+  // attempt-scoped while the claim is run-scoped: a re-run (same run id, new
+  // attempt) may find attempt 1's live claim and have its own reservation
+  // refused. So the fence is claim AND reservation for this run + attempt —
+  // otherwise the agent runs unbudgeted and its work is discarded downstream.
   if (args.includes("--verify")) {
     const target = Number(flag(args, "--verify") ?? process.env.ISSUE_NUMBER ?? "");
     if (!Number.isInteger(target) || target <= 0) {
@@ -477,11 +492,16 @@ function main(args: string[]): number {
       return 64;
     }
     const runId = process.env.GITHUB_RUN_ID || "manual";
+    const attempt = process.env.GITHUB_RUN_ATTEMPT || "1";
     const existing = queue.issues.find((i) => i.number === target);
     const live = existing && liveLeaseAt(existing, now, leaseTtlHours);
-    const ours = Boolean(live) && existing?.leaseRun === runId;
+    const holdsClaim = Boolean(live) && existing?.leaseRun === runId;
+    const reserved = existing?.reservations?.includes(`${runId}:${attempt}`) ?? false;
+    const ours = holdsClaim && reserved;
     const reason = !live ? "no live claim"
-      : ours ? "this run holds the claim" : `claim belongs to run ${existing?.leaseRun ?? "?"}`;
+      : !holdsClaim ? `claim belongs to run ${existing?.leaseRun ?? "?"}`
+      : !reserved ? `no reservation for run ${runId} attempt ${attempt}`
+      : "this run holds the claim and its reservation";
     console.log(ours ? "run" : `skip: ${reason}`);
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run=${ours}\n`);
     return 0;

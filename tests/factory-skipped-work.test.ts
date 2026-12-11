@@ -76,10 +76,19 @@ test("a dispatched run reaches the work job: it re-reads admission and proves it
 
 test("a work job that declined publishes no work for the gate to validate (#57)", () => {
   const work = job("factory");
-  assert.match(work, /worked: \$\{\{ steps\.admission\.outputs\.run \}\}/,
-    "the job must publish whether it worked");
+  // The claim is the handoff-producing decision; admission can pass and the
+  // fence still decline, so `worked` may not report admission's answer.
+  assert.match(work, /worked: \$\{\{ steps\.claim\.outputs\.run \}\}/,
+    "the job must publish the claim, not the admission decision");
   assert.match(job("validate"), /needs\.factory\.outputs\.worked == 'true'/,
     "the gate may not run against a handoff the work job skipped");
+  // Delivery must not infer "no work" from a directory: a failed download of a
+  // real handoff looks identical on disk.
+  const deliver = job("deliver");
+  assert.match(deliver, /WORKED: \$\{\{ needs\.factory\.outputs\.worked \}\}/,
+    "delivery must read the work job's verdict");
+  assert.match(deliver, /if \[\[ "\$WORKED" == 'true' \]\]/,
+    "and only a run that worked may be reported Blocked");
 });
 
 test("delivery requires the work job to have run, and covers a skipped one explicitly (#57)", () => {
@@ -136,18 +145,25 @@ exit 0
 
   // Lease age is read from the marker, so it must be "now" for the TTL, whatever
   // the wall clock is when the suite runs.
-  const leaseOf = (run: string | null) => ({
+  const leaseOf = (run: string | null, attempts: string[] = []) => ({
     number: 57, createdAt: "2026-12-11T19:20:27Z", labels: [{ name: "ready-for-agent" }],
-    comments: run === null ? [] : [{
-      body: leaseMarker(run, new Date().toISOString()),
-      createdAt: new Date().toISOString(),
-      author: { login: "github-actions[bot]" },
-    }],
+    comments: [
+      ...(run === null ? [] : [{
+        body: leaseMarker(run, new Date().toISOString()),
+        createdAt: new Date().toISOString(),
+        author: { login: "github-actions[bot]" },
+      }]),
+      ...attempts.map((attempt, index) => ({
+        body: `<!-- factory:issue-attempt:57:${run ?? "4001"}:${attempt} -->`,
+        createdAt: new Date(Date.now() - 60_000 + index).toISOString(),
+        author: { login: "github-actions[bot]" },
+      })),
+    ],
   });
-  const cli = (args: string[], runId: string, leaser: string | null) => {
-    const file = join(temp, `issues-${runId}-${leaser ?? "none"}.json`);
-    writeFileSync(file, JSON.stringify([leaseOf(leaser)]));
-    const output = join(temp, `output-${runId}-${leaser ?? "none"}`);
+  const cli = (args: string[], runId: string, leaser: string | null, attempts: string[] = ["1"], attempt = "1") => {
+    const file = join(temp, `issues-${runId}-${leaser ?? "none"}-${attempts.join("")}-${attempt}.json`);
+    writeFileSync(file, JSON.stringify([leaseOf(leaser, attempts)]));
+    const output = join(temp, `output-${runId}-${leaser ?? "none"}-${attempts.join("")}-${attempt}`);
     writeFileSync(output, "");
     const result = spawnSync(process.execPath, [join(root, "scripts/factory/admission.ts"), ...args, "57"], {
       cwd: root, encoding: "utf8",
@@ -155,7 +171,8 @@ exit 0
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
         FIXTURE_ISSUES: file, CALLS: calls, GITHUB_OUTPUT: output,
-        GITHUB_RUN_ID: runId, GITHUB_REPOSITORY: "Cabeda/mordecai", ISSUE_NUMBER: "57",
+        GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: attempt,
+        GITHUB_REPOSITORY: "Cabeda/mordecai", ISSUE_NUMBER: "57",
       },
     });
     return { ...result, output: readFileSync(output, "utf8") };
@@ -186,13 +203,30 @@ test("--verify is the claim fence: only the run that holds it may work", (contex
   assert.equal(own.status, 0, own.stderr);
   assert.equal(own.output, "run=true\n");
 
-  const foreign = cli(["--verify"], "4002", "4999");
+  const foreign = cli(["--verify"], "4002", "4999", ["1"]);
   assert.equal(foreign.status, 0, foreign.stderr);
   assert.match(foreign.stdout, /claim belongs to run 4999/);
   assert.equal(foreign.output, "run=false\n");
 
-  const none = cli(["--verify"], "4003", null);
+  const none = cli(["--verify"], "4003", null, []);
   assert.match(none.stdout, /no live claim|leased by run/);
   assert.equal(none.output, "run=false\n");
+});
+
+test("--verify is attempt-blind no more: a re-run must have reserved its own attempt (#57)", (context) => {
+  const { cli } = fixture(context);
+
+  // Attempt 1 reserved and claimed, then the run failed. A re-run reuses the
+  // run id with attempt 2; its reservation is refused (same-day budget), so
+  // attempt 1's live claim must not authorise it.
+  const rerun = cli(["--verify"], "4001", "4001", ["1"], "2");
+  assert.equal(rerun.status, 0, rerun.stderr);
+  assert.match(rerun.stdout, /no reservation for run 4001 attempt 2/);
+  assert.equal(rerun.output, "run=false\n");
+
+  // The same run at attempt 1 is still exactly the case that should proceed.
+  assert.equal(cli(["--verify"], "4001", "4001", ["1"], "1").output, "run=true\n");
+  // A resumed attempt that did reserve proceeds too.
+  assert.equal(cli(["--verify"], "4001", "4001", ["1", "2"], "2").output, "run=true\n");
 });
 
