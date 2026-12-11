@@ -41,7 +41,7 @@ test("the URL-parameter template pre-fills exactly the factory permissions", () 
 test("register dispatch is identical via the bin and onboard entry points", () => {
   const bin = fileURLToPath(new URL("../bin/mordecai.mjs", import.meta.url));
   const onboard = fileURLToPath(new URL("../scripts/factory/onboard.mjs", import.meta.url));
-  const run = (script, args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+  const run = (script: string, args: string[]) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
   const viaBin = run(bin, ["register", "--dry-run", "--no-open"]);
   const viaOnboard = run(onboard, ["register", "--dry-run", "--no-open"]);
   assert.equal(viaBin.status, 0);
@@ -105,8 +105,8 @@ test("readback detects extra bypass actors, missing checks, or non-main environm
     { actor_type: "User", actor_id: 12, bypass_mode: "pull_request" },
   ]);
   const pullRequest = checks.rules.find((rule) => rule.type === "pull_request");
-  assert.deepEqual(pullRequest?.parameters.required_reviewers, []);
-  assert.equal(pullRequest?.parameters.require_extra_approval_for_unattributed_changes, true);
+  assert.deepEqual(pullRequest?.parameters?.required_reviewers, []);
+  assert.equal(pullRequest?.parameters?.require_extra_approval_for_unattributed_changes, true);
   const env = {
     settings: { deployment_branch_policy: { custom_branch_policies: true, protected_branches: false } },
     policies: [{ name: "main", type: "branch" }],

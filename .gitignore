@@ -3,3 +3,5 @@
 .factory-lenses/
 .factory-review/
 .factory-daily/
+node_modules/
+package-lock.json

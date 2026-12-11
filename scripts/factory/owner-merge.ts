@@ -20,7 +20,7 @@ export function signOwnerMergeNotice(head: string, entries: NoticeEntry[], owner
 export function hasOwnerMergeNotice(head: string, entries: NoticeEntry[], owner: string, context: NoticeContext): boolean {
   const expected = signOwnerMergeNotice(head, entries, owner, context);
   if (!expected) return false;
-  const resumed = entries.findLastIndex(entry => entry.author === owner && entry.body.trim() === "/factory resume");
+  const resumed = entries.findLastIndex((entry: NoticeEntry) => entry.author === owner && entry.body.trim() === "/factory resume");
   const login = (value: string) => value.replace(/^app\//, "").replace(/\[bot\]$/, "");
   return entries.slice(resumed + 1).some(entry => {
     if (login(entry.author) !== login(roleLogin("merger"))) return false;

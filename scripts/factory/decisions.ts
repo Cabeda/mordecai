@@ -28,7 +28,7 @@ function unblockPublishers(): Set<string> {
  * spent before parking must not count against the resumed work.
  */
 export function activeAttempts<T extends Comment>(comments: T[], owner: string): T[] {
-  const resumed = comments.findLastIndex((comment) =>
+  const resumed = comments.findLastIndex((comment: T) =>
     (comment.author?.login === owner && comment.body?.trim() === "/factory resume") ||
     (unblockPublishers().has(comment.author?.login ?? "") && (comment.body ?? "").includes("<!-- factory:unblocked:")));
   return comments.slice(resumed + 1);

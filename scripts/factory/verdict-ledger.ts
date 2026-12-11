@@ -78,7 +78,11 @@ export function defaultVerifier(): SignatureCheck {
 let cachedReviewerLogin: string | null = null;
 /** Configured reviewer login, sans `[bot]`, resolved once per process. */
 export function reviewerLoginOnce(): string {
-  cachedReviewerLogin ??= roleLogin("reviewer").replace(/\[bot\]$/, "");
+  if (cachedReviewerLogin === null) {
+    // String(): roleLogin comes from a .mjs module, so its value is
+    // implicitly `any` and would defeat the null-narrowing below.
+    cachedReviewerLogin = String(roleLogin("reviewer")).replace(/\[bot\]$/, "");
+  }
   return cachedReviewerLogin;
 }
 

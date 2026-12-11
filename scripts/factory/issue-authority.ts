@@ -11,7 +11,7 @@ interface IssueEvent {
 }
 
 export function ownerOffered(events: IssueEvent[], owner: string): boolean {
-  const latest = events.findLast(({ event, label }) =>
+  const latest = events.findLast(({ event, label }: IssueEvent) =>
     (event === "labeled" || event === "unlabeled") && label?.name === "ready-for-agent");
   return latest?.event === "labeled" && latest.actor?.login?.toLowerCase() === owner.toLowerCase();
 }
