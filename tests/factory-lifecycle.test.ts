@@ -9,7 +9,7 @@ import {
   decideAdmission, liveLeaseAt, newestLease, pickReadyIssues, type AdmissionInput, type IssueRef,
 } from "../scripts/factory/admission.ts";
 import { computeBaseline, successMetrics } from "../scripts/factory/baseline.ts";
-import { applyFactoryEnvOverrides } from "../scripts/factory/config.mjs";
+import { applyFactoryEnvOverrides, loadConfig, resolveRole } from "../scripts/factory/config.mjs";
 import { changesetFor, changesetMarker, parseChangeset } from "../scripts/factory/changeset.ts";
 import {
   decideFactoryMerge, latestReview, REQUIRED_CHECKS, reviewedAt, signedMessage, signedVerifier,
@@ -280,6 +280,68 @@ exit 0
     assert.match(other.stderr, /already leased by run 777/);
     // Same run (re-run attempt): refresh succeeds.
     assert.equal(run("777").status, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("prior-verdict guard: signed marker exits 0, forged/none exits 1, listing failure exits 2", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "factory-prior-"));
+  try {
+    const bin = path.join(root, "bin");
+    mkdirSync(bin, { recursive: true });
+    const key = "test-review-key-0123456789abcdef";
+    const head = "a".repeat(40);
+    const sig = createHmac("sha256", key).update(`${head}|approve`).digest("hex");
+    const reviewerLogin = resolveRole(loadConfig(), "reviewer").login;
+    const comment = (body: string, author: string) =>
+      `{"body":${JSON.stringify(body)},"createdAt":"2026-01-03T11:00:00Z","author":{"login":${JSON.stringify(author)}}}`;
+    const signed = `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${head}:${sig} -->`;
+    const writeStub = (commentsJson: string) => {
+      writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env bash
+case "$1 $2" in
+  "pr view") printf '%s' '{"headRefOid":"${head}","comments":[${commentsJson}],"reviews":[]}' ;;
+esac
+exit 0
+`, { mode: 0o755 });
+      chmodSync(path.join(bin, "gh"), 0o755);
+    };
+    const script = new URL("../scripts/factory/prior-verdict.mjs", import.meta.url).pathname;
+    const repoRoot = new URL("..", import.meta.url).pathname;
+    const run = () => spawnSync(process.execPath, [script], {
+      encoding: "utf8",
+      cwd: repoRoot,
+      env: {
+        ...process.env, PATH: `${bin}:${process.env.PATH}`,
+        PR: "40", GITHUB_REPOSITORY: "owner/repo", EXPECTED_HEAD: head, FACTORY_REVIEW_KEY: key,
+      },
+    }).status;
+
+    writeStub(comment(signed, reviewerLogin));
+    assert.equal(run(), 0);
+    // Forged signature: no verified verdict.
+    writeStub(comment(signed.replace(sig, "0".repeat(64)), reviewerLogin));
+    assert.equal(run(), 1);
+    // Quoted marker from anyone else: author scope rejects it.
+    writeStub(comment(signed, "random-user"));
+    assert.equal(run(), 1);
+    // Marker validly signed for a DIFFERENT head: only the head comparison
+    // can reject it (signature verifies, author matches).
+    const otherHead = "b".repeat(40);
+    const otherSig = createHmac("sha256", key).update(`${otherHead}|approve`).digest("hex");
+    writeStub(comment(`<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${otherHead}:${otherSig} -->`, reviewerLogin));
+    assert.equal(run(), 1);
+    // Listing failure: indeterminate, fail closed (2).
+    writeFileSync(path.join(bin, "gh"), "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
+    chmodSync(path.join(bin, "gh"), 0o755);
+    assert.equal(run(), 2);
+    // Missing config env: indeterminate, fail closed (2).
+    const noKey = spawnSync(process.execPath, [script], {
+      encoding: "utf8",
+      cwd: repoRoot,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PR: "40", GITHUB_REPOSITORY: "owner/repo", EXPECTED_HEAD: head, FACTORY_REVIEW_KEY: "", APP_KEY: "" },
+    });
+    assert.equal(noKey.status, 2);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
