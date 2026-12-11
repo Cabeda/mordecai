@@ -98,8 +98,10 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
     let model = String(sourceEnv.FACTORY_MODEL).trim();
     // Bare alias (e.g. "deepseek-v4.1-flash"): resolve against the committed
     // chain by model id when unambiguous, instead of dying at startup.
-    if (!model.includes("/")) {
-      const matches = parseModelChain(config.runtime.modelChain ?? [])
+    // Guarded: an absent/empty chain falls through to the wrapped throw
+    // below, preserving the Invalid FACTORY_MODEL error contract.
+    if (!model.includes("/") && Array.isArray(config.runtime.modelChain) && config.runtime.modelChain.length) {
+      const matches = parseModelChain(config.runtime.modelChain)
         .filter((entry) => entry.id === model);
       if (matches.length === 1) model = `${matches[0].providerID}/${matches[0].id}`;
     }
