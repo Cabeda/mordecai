@@ -14,6 +14,25 @@ export const APP_PERMISSIONS = {
 const slugPattern = /^[a-z0-9][a-z0-9-]*$/i;
 const github = "https://github.com";
 
+const HOMEPAGE = `${github}/Cabeda/mordecai`;
+
+/**
+ * Official URL-parameter registration template: a pre-filled "new app" form.
+ * Simpler than the manifest handshake for a one-off registration — the user
+ * submits, then downloads the PEM by hand. See GitHub's "Registering a
+ * GitHub App using URL parameters" guide.
+ */
+export function registrationUrl(name) {
+  if (!name || name.length > 34) throw new Error("Choose a GitHub App name of up to 34 characters");
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  if (!slugPattern.test(slug)) throw new Error("Choose a GitHub App name of up to 34 characters");
+  const params = new URLSearchParams({
+    name: slug, url: HOMEPAGE, public: "false", webhook_active: "false",
+  });
+  for (const [permission, level] of Object.entries(APP_PERMISSIONS)) params.set(permission, level);
+  return `${github}/settings/apps/new?${params}`;
+}
+
 export function installUrl(slug) {
   if (!slugPattern.test(slug)) throw new Error("Invalid App slug");
   return `${github}/apps/${slug}/installations/new`;
@@ -25,7 +44,7 @@ export function buildManifest(name, callback) {
   if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== "/callback" || !url.port) {
     throw new Error("The callback must use the installer's loopback listener");
   }
-  const homepage = `${github}/Cabeda/mordecai`;
+  const homepage = HOMEPAGE;
   return {
     name, url: homepage, redirect_url: url.href,
     // GitHub requires hook_attributes.url whenever hook_attributes is present,

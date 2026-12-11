@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { test } from "node:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
-  APP_PERMISSIONS, appJwt, buildManifest, installationProblems, installUrl, verifyRegistration, verifySharedApp,
+  APP_PERMISSIONS, appJwt, buildManifest, installationProblems, installUrl, registrationUrl, verifyRegistration,
+  verifySharedApp,
 } from "../scripts/factory/onboarding/github-app.mjs";
 import { branchRules, environmentIsMainOnly, providerSecret, rulesMatch, safeDestination, setupIsFresh } from "../scripts/factory/onboarding/enrollment.mjs";
 
@@ -18,6 +21,47 @@ test("the manifest uses a local callback and grants only factory permissions", (
   assert.equal(Object.hasOwn(manifest.default_permissions, "administration"), false);
   assert.equal(Object.hasOwn(manifest.default_permissions, "workflows"), false);
   assert.throws(() => buildManifest("Invalid", "https://example.invalid/callback"));
+});
+
+test("the URL-parameter template pre-fills exactly the factory permissions", () => {
+  const url = new URL(registrationUrl("Mordecai Factory"));
+  assert.equal(`${url.origin}${url.pathname}`, "https://github.com/settings/apps/new");
+  assert.equal(url.searchParams.get("name"), "mordecai-factory");
+  assert.equal(url.searchParams.get("url"), "https://github.com/Cabeda/mordecai");
+  assert.equal(url.searchParams.get("public"), "false");
+  assert.equal(url.searchParams.get("webhook_active"), "false");
+  for (const [permission, level] of Object.entries(APP_PERMISSIONS)) {
+    assert.equal(url.searchParams.get(permission), level);
+  }
+  assert.equal(url.searchParams.has("administration"), false);
+  assert.equal(url.searchParams.has("workflows"), false);
+  assert.equal(url.searchParams.has("events[]"), false);
+});
+
+test("register dispatch is identical via the bin and onboard entry points", () => {
+  const bin = fileURLToPath(new URL("../bin/mordecai.mjs", import.meta.url));
+  const onboard = fileURLToPath(new URL("../scripts/factory/onboard.mjs", import.meta.url));
+  const run = (script, args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+  const viaBin = run(bin, ["register", "--dry-run", "--no-open"]);
+  const viaOnboard = run(onboard, ["register", "--dry-run", "--no-open"]);
+  assert.equal(viaBin.status, 0);
+  assert.equal(viaOnboard.status, 0);
+  assert.equal(viaBin.stdout, viaOnboard.stdout);
+  for (const script of [bin, onboard]) {
+    const rejected = run(script, ["register", "--key-file", "/tmp/never-created.pem"]);
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr, /--key-file/);
+  }
+});
+
+test("the guide's hand-copied registration URL matches registrationUrl's parameters", () => {
+  const guide = readFileSync(new URL("../docs/factory/self-delivery.md", import.meta.url), "utf8");
+  const literal = guide.match(/https:\/\/github\.com\/settings\/apps\/new\?[^\s`]+/)?.[0];
+  assert.ok(literal);
+  assert.deepEqual(
+    Object.fromEntries(new URL(literal).searchParams),
+    Object.fromEntries(new URL(registrationUrl("Mordecai Factory")).searchParams),
+  );
 });
 
 test("manifest callback requires a single matching state and code", () => {
@@ -50,8 +94,16 @@ test("App auth uses the supplied RSA key and short expiration", () => {
 test("readback detects extra bypass actors, missing checks, or non-main environment access", () => {
   const [updates, checks] = branchRules(12, 42);
   assert.equal(rulesMatch(updates, structuredClone(updates)), true);
+  assert.deepEqual(updates.rules, [{ type: "update" }]);
+  assert.deepEqual(updates.bypass_actors, [
+    { actor_type: "User", actor_id: 12, bypass_mode: "always" },
+    { actor_type: "Integration", actor_id: 42, bypass_mode: "always" },
+  ]);
   assert.equal(rulesMatch(updates, { ...updates, bypass_actors: [{ actor_type: "Integration", actor_id: 42, bypass_mode: "always" }] }), false);
   assert.equal(rulesMatch(checks, { ...checks, rules: checks.rules.slice(0, -1) }), false);
+  const pullRequest = checks.rules.find((rule) => rule.type === "pull_request");
+  assert.deepEqual(pullRequest?.parameters.required_reviewers, []);
+  assert.equal(pullRequest?.parameters.require_extra_approval_for_unattributed_changes, true);
   const env = {
     settings: { deployment_branch_policy: { custom_branch_policies: true, protected_branches: false } },
     policies: [{ name: "main", type: "branch" }],

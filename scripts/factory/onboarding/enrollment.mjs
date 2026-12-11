@@ -160,8 +160,16 @@ export function branchRules(ownerId, appId) {
     conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } } };
   return [
     { ...common, name: "Mordecai owner updates",
-      bypass_actors: [{ actor_type: "User", actor_id: ownerId, bypass_mode: "pull_request" }],
-      rules: [{ type: "update", parameters: { update_allows_fetch_and_merge: false } }] },
+      // pull_request-mode bypass only permits electing bypass, so normal
+      // merges stay BLOCKED ("Cannot update this protected ref"); always
+      // auto-applies on sync merges. This ruleset carries only the update
+      // rule — content stays gated by the required-checks ruleset, which
+      // keeps an empty bypass list.
+      bypass_actors: [{ actor_type: "User", actor_id: ownerId, bypass_mode: "always" },
+        { actor_type: "Integration", actor_id: appId, bypass_mode: "always" }],
+      // GitHub drops the default update_allows_fetch_and_merge=false on
+      // read-back, so the canonical expected form carries no parameters.
+      rules: [{ type: "update" }] },
     { ...common, name: "Mordecai required checks", bypass_actors: [],
       rules: [
         { type: "deletion" },
@@ -170,6 +178,10 @@ export function branchRules(ownerId, appId) {
           required_approving_review_count: 0, dismiss_stale_reviews_on_push: true,
           require_code_owner_review: false, require_last_push_approval: false,
           required_review_thread_resolution: true, allowed_merge_methods: ["merge", "squash", "rebase"],
+          // GitHub materializes these defaults on read-back; pinning them
+          // keeps create/read-back identical. The extra-approval setting is
+          // inert at zero required approvals (Copilot unattributed PRs only).
+          required_reviewers: [], require_extra_approval_for_unattributed_changes: true,
         } },
         { type: "required_status_checks", parameters: { strict_required_status_checks_policy: true,
           do_not_enforce_on_create: false, required_status_checks: [

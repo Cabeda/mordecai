@@ -88,11 +88,38 @@ resolving the cause and waiting for the UTC-day budget to reopen.
 Use Node.js 24 and an owner-authenticated `gh` session. Use a reviewed checkout
 of this repository as the enrollment source.
 
-1. For a new App, run
-   `node scripts/factory/onboard.mjs register --name 'Mordecai Factory' --key-file /path/to/new.pem`.
-   Open the printed local URL and finish registration on GitHub. The installer
-   writes the App key to the new local file with mode `0600`. Use the printed
-   numeric App ID for enrollment.
+### CLI (`npx`)
+
+`bin/mordecai.mjs` (the `mordecai` bin in `package.json`) is a pure
+passthrough to `scripts/factory/onboard.mjs`, which owns dispatch:
+`register` defaults to the URL-parameter template (`register --manifest`
+keeps the loopback flow). From a checkout: `node bin/mordecai.mjs register`.
+Without a checkout, straight from GitHub — no npm account needed. Pin the
+ref to an owner-approved tag/SHA for enrollment commands that receive keys:
+
+```sh
+npx --yes github:Cabeda/mordecai#v1 mordecai register        # opens the pre-filled form
+npx --yes github:Cabeda/mordecai#<approved-sha> mordecai enroll --apply --repo OWNER/REPO --model PROVIDER/MODEL --app-id ID --key-file PATH
+```
+
+A first enrollment needs a checkout (template enumeration shells out to
+`git`); the no-checkout form suits repeat enrollment and registration.
+
+Publishing the same bin to npm (`npm login`, then `npm publish` from a
+release checkout) makes it `npx --yes mordecai register`; that publish step
+is an owner decision (registry name/credentials), not part of enrollment.
+
+1. For a new App there are two official registration templates. The
+   URL-parameter template is simplest for a one-off registration: it opens
+   GitHub's registration form pre-filled and needs no local server —
+   `mordecai register` (see "CLI" above) opens it, or open it directly:
+   `https://github.com/settings/apps/new?name=mordecai-factory&url=https%3A%2F%2Fgithub.com%2FCabeda%2Fmordecai&public=false&webhook_active=false&contents=write&pull_requests=write&issues=write&checks=write&actions=read`.
+   Submit it, note the numeric App ID on the App settings page, and generate
+   a private key there (Private keys), saving the `.pem` locally. The
+   manifest flow instead captures the PEM automatically through a loopback
+   callback: `node scripts/factory/onboard.mjs register --manifest --name 'Mordecai Factory' --key-file /path/to/new.pem`
+   (or via the CLI: `mordecai register --manifest --name 'Mordecai Factory' --key-file /path/to/new.pem`).
+   Use the numeric App ID for enrollment.
 2. For an existing App, run
    `node scripts/factory/onboard.mjs existing --app-slug APP_SLUG`.
    Open the resulting installation page. Use its numeric App ID and a local
