@@ -41,7 +41,9 @@ export function activeAttempts<T extends Comment>(comments: T[], owner: string):
  * the round budget both forgeable and refundable from outside the factory.
  */
 export function ledgerWriters(owner: string): Set<string> {
-  return new Set([owner, ...unblockPublishers()]);
+  // The historical installation login still appears on pre-migration
+  // refunds/claims; keeping it avoids resetting a live budget on upgrade.
+  return new Set([owner, "convocarados-factory[bot]", ...unblockPublishers()]);
 }
 
 /**

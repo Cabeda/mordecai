@@ -355,6 +355,14 @@ jobs:
           gh auth setup-git
           gh pr checkout "$PR" --repo "$GITHUB_REPOSITORY"
 
+      - name: Keep the materialized runtime out of the round commit
+        # The composite action at the released tag may predate its own exclude
+        # step; make the guarantee here before any `git add -A`.
+        run: |
+          exclude="$(git rev-parse --git-path info/exclude)"
+          mkdir -p "$(dirname "$exclude")"
+          grep -qxF '/.factory-runtime/' "$exclude" 2>/dev/null || printf '/.factory-runtime/\n' >> "$exclude"
+
       # Only a conflicting Change is integrated here. Merging main into every
       # round minted a merge commit per round (63 across 37 factory Changes;
       # #2231 carried nine), and each one changed the head SHA — so the signed
@@ -381,13 +389,12 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           MODEL: ${{ vars.FACTORY_MODEL }}
-          # Only the providers named by the configured chain reach this job.
-          # shortcut: the active provider's key still lives in the agent env
-          # (the model client needs it); upgrade to an egress proxy that
-          # injects the credential before running on untrusted consumer text.
-          OPENAI_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'openai/') && secrets.OPENAI_API_KEY || '' }}
-          ANTHROPIC_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'anthropic/') && secrets.ANTHROPIC_API_KEY || '' }}
-          OPENCODE_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'opencode') && secrets.OPENCODE_API_KEY || '' }}
+          # All provider keys are exported until #65 moves them behind an
+          # egress proxy; a chain-selective mask was chain-blind and broke
+          # bare aliases and cross-provider fallbacks.
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           # The workflow's repo-local git identity does not reach commits the
           # agent runtime makes itself; env does, whichever path commits.
           GIT_AUTHOR_NAME: "convocarados-factory[bot]"
@@ -466,7 +473,10 @@ jobs:
         id: gate
         run: |
           test -z "$(git diff --name-only --diff-filter=U)"
-          bash .factory-runtime/scripts/factory/gate.sh
+          # No token in this step: the candidate's adapted Gate 1 is the
+          # evidence the reviewer reads, and executing it without credentials
+          # is the boundary (the runtime copy is used for the body check).
+          bash scripts/factory/gate.sh
 
       - name: Package the round
         if: always()
@@ -683,7 +693,7 @@ jobs:
             # The round may not publish workflows, the runtime pin, links or
             # submodules: that is the owner-publication invariant the issue
             # path enforces. Refuse before the write token touches the remote.
-            node scripts/factory/trusted-handoff.ts guard "origin/$BRANCH" "$BRANCH"
+            node .factory-runtime/scripts/factory/trusted-handoff.ts guard "origin/$BRANCH" "$BRANCH" "origin/main"
             if [ "$(git rev-list --count "origin/$BRANCH..$BRANCH")" != "0" ]; then
               gh auth setup-git
               git push origin "$BRANCH"

@@ -15,7 +15,7 @@ jobs:
     # orchestrator role grants no `discussions: write`. Running discovery would
     # spend 45 model-minutes and lose the result. Re-enable by adding the
     # scripts and setting FACTORY_DAILY_ENABLED=true.
-    if: vars.FACTORY_DAILY_ENABLED == 'true' && vars.FACTORY_AUXILIARY == 'true'
+    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_DAILY_ENABLED == 'true' && vars.FACTORY_AUXILIARY == 'true' && vars.FACTORY_MODEL != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -46,9 +46,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MODEL: ${{ vars.FACTORY_MODEL }}
-          OPENCODE_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'opencode') && secrets.OPENCODE_API_KEY || '' }}
-          OPENAI_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'openai/') && secrets.OPENAI_API_KEY || '' }}
-          ANTHROPIC_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'anthropic/') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           mkdir -p .factory-daily
           node scripts/factory/opencode.mjs run --agent orchestrator --model "$MODEL" "Run the daily expert review and prepare both publication artifacts. Use only the configured evidence helper for browser and repository API reads."
@@ -68,7 +68,7 @@ jobs:
   publish:
     environment: factory-publish
     # See discover: the publisher's two entry points are not implemented.
-    if: vars.FACTORY_DAILY_ENABLED == 'true' && vars.FACTORY_AUXILIARY == 'true'
+    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_DAILY_ENABLED == 'true' && vars.FACTORY_AUXILIARY == 'true' && vars.FACTORY_MODEL != ''
     needs: discover
     runs-on: ubuntu-latest
     permissions:

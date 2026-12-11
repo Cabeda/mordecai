@@ -190,9 +190,9 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.agent-token.outputs.token }}
-          OPENAI_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'openai/') && secrets.OPENAI_API_KEY || '' }}
-          ANTHROPIC_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'anthropic/') && secrets.ANTHROPIC_API_KEY || '' }}
-          OPENCODE_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'opencode') && secrets.OPENCODE_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           MODEL: ${{ vars.FACTORY_MODEL }}
           JANITOR_PROMPT: |
             Run one janitor pass over the factory's runtime state, following

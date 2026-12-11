@@ -41,22 +41,53 @@ function git(cwd: string, ...args: string[]): string {
 const ref = "refs/factory/candidate";
 const PROTECTED = /^(\.github\/|\.gitmodules$|\.factory-runtime(?:\/|$))/;
 
+function isAncestor(repo: string, ancestor: string, descendant: string): boolean {
+  try {
+    git(repo, "merge-base", "--is-ancestor", ancestor, descendant);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Reject protected paths, links and submodules in one computed diff. */
+function assertClean(repo: string, args: string[]): void {
+  const entries = git(repo, ...args).split("\0");
+  for (let index = 0; index + 1 < entries.length; index += 2) {
+    const mode = entries[index].split(" ")[1];
+    const file = entries[index + 1];
+    if (PROTECTED.test(file) || mode === "120000" || mode === "160000") {
+      throw new Error(`Owner publication required for ${JSON.stringify(file)}`);
+    }
+  }
+}
+
 /**
  * Reject commits a GitHub App must not publish: workflows, the runtime pin,
  * links and submodules. Applied to issue delivery and to every repair round,
  * including paths removed again before the final head.
+ *
+ * `trustedBase` (main, for repairs) excludes commits that are already on the
+ * trusted branch and makes a merge of main inspect the branch-side delta (the
+ * diff from the main-side parent), not main's own history.
  */
-export function assertPublishable(repo: string, base: string, head: string): void {
+export function assertPublishable(repo: string, base: string, head: string, trustedBase?: string): void {
   const tip = git(repo, "rev-parse", "--verify", `${head}^{commit}`);
-  git(repo, "merge-base", "--is-ancestor", base, tip);
-  for (const commit of git(repo, "rev-list", `${base}..${tip}`).split("\n").filter(Boolean)) {
-    const paths = git(repo, "diff-tree", "--root", "-m", "-r", "--raw", "--no-commit-id", "--no-renames", "-z", commit).split("\0");
-    for (let index = 0; index + 1 < paths.length; index += 2) {
-      const mode = paths[index].split(" ")[1];
-      const file = paths[index + 1];
-      if (PROTECTED.test(file) || mode === "120000" || mode === "160000") {
-        throw new Error(`Owner publication required for ${JSON.stringify(file)}`);
-      }
+  if (!isAncestor(repo, base, tip)) throw new Error("Publish range is not a fast-forward");
+  const commits = git(repo, "rev-list", `${base}..${tip}`, ...(trustedBase ? ["--not", trustedBase] : []))
+    .split("\n").filter(Boolean);
+  for (const commit of commits) {
+    const parents = git(repo, "rev-list", "--parents", "-n", "1", commit).trim().split(/\s+/).slice(1);
+    if (parents.length <= 1) {
+      assertClean(repo, ["diff-tree", "--root", "-m", "-r", "--raw", "--no-commit-id", "--no-renames", "-z", commit]);
+      continue;
+    }
+    // A merge of main is not a branch-authored change to main. Inspect from
+    // the parent already on the trusted branch (the branch-side delta); if no
+    // parent is trusted, fail closed on every parent.
+    const trustedParents = trustedBase ? parents.filter((parent) => isAncestor(repo, parent, trustedBase)) : [];
+    for (const parent of trustedParents.length ? trustedParents : parents) {
+      assertClean(repo, ["diff", "--raw", "--no-renames", "-z", parent, commit]);
     }
   }
 }
@@ -89,6 +120,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   if (command === "stage" && args.length === 2) stageHandoff(args[0], args[1]);
   else if (command === "branch" && args.length === 1) console.log(issueBranch(args[0]));
   else if (command === "inspect" && args.length === 4) console.log(inspectHandoff(args[0], args[1], args[2], args[3]));
-  else if (command === "guard" && args.length === 2) assertPublishable(".", args[0], args[1]);
-  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | branch ISSUE | inspect HANDOFF REPO ISSUE BASE | guard BASE HEAD");
+  else if (command === "guard" && (args.length === 2 || args.length === 3)) assertPublishable(".", args[0], args[1], args[2]);
+  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | branch ISSUE | inspect HANDOFF REPO ISSUE BASE | guard BASE HEAD [TRUSTED_BASE]");
 }

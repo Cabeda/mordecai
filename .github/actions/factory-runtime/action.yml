@@ -24,6 +24,13 @@ inputs:
 runs:
   using: "composite"
   steps:
+    # An unset `vars.FACTORY_RUNTIME_SHA` would otherwise become an empty
+    # `ref`, and actions/checkout would silently use the repository default
+    # branch instead of failing closed.
+    - name: Require an explicit runtime revision
+      shell: bash
+      run: test -n "${{ inputs.ref }}"
+
     # Already materialized (a still-submoduled consumer, or a second job step
     # in the same job): do not check out over the top of it.
     - name: Check out the Mordecai runtime

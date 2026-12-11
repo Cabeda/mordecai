@@ -36,7 +36,7 @@ export function setupProblems(config, rules, appId) {
   // Opt-in feedback is dead without the grant; the runtime only warns, so
   // setup is the one place an owner can see it before the first real defect.
   if (config.feedback?.reportFactoryDefects === true &&
-      config.roles?.implementer?.permissions?.discussions !== "write") {
+      !["write", "admin"].includes(config.roles?.implementer?.permissions?.discussions)) {
     problems.push("feedback.reportFactoryDefects requires discussions: write on the implementer role");
   }
   return problems;

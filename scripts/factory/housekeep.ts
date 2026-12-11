@@ -76,18 +76,36 @@ export function behindBase(change: Change): boolean {
   return change.mergeStateStatus === "BEHIND" && /^(factory|opencode)\//.test(change.headRefName);
 }
 
-export interface BranchChange { headRefName: string; state: string }
+export interface BranchChange {
+  headRefName: string;
+  state: string;
+  /** `gh pr list` includes fork PRs; they are not evidence about our ref. */
+  isCrossRepository?: boolean;
+}
 
 /**
  * `factory/*` branches whose Change is already merged or closed. A branch with
  * an open Change, or with no Change at all, is left alone: an orphan with
  * history is evidence, not garbage. Deterministic so the old janitor prompt
  * ("delete orphaned branches") no longer needs a write-capable agent.
+ *
+ * Every same-repository PR on the head name must be resolved. A closed fork PR
+ * with a colliding head name, or a closed PR followed by a newer open one, is
+ * not a reason to delete the live branch.
  */
 export function deletableFactoryBranches(branches: string[], changes: BranchChange[]): string[] {
-  const state = new Map(changes.map((change) => [change.headRefName, change.state]));
-  return branches.filter((name) => name.startsWith("factory/") &&
-    ["MERGED", "CLOSED"].includes(state.get(name) ?? ""));
+  const byName = new Map<string, BranchChange[]>();
+  for (const change of changes) {
+    if (change.isCrossRepository) continue;
+    const list = byName.get(change.headRefName) ?? [];
+    list.push(change);
+    byName.set(change.headRefName, list);
+  }
+  return branches.filter((name) => {
+    if (!name.startsWith("factory/")) return false;
+    const list = byName.get(name) ?? [];
+    return list.length > 0 && list.every((change) => change.state === "MERGED" || change.state === "CLOSED");
+  });
 }
 
 function main(args: string[]): number {
@@ -148,19 +166,26 @@ function main(args: string[]): number {
   // which can also call the merge endpoint). Only a resolved Change is a
   // deletion candidate; an open or missing Change stays put.
   type Ref = { ref: string };
-  const refs = ghJson<Ref[][]>([
-    "api", `repos/${repo}/git/matching-refs/heads/factory/`, "--paginate", "--slurp",
-  ]).flat();
-  const branches = refs.map(({ ref }) => ref.replace(/^refs\/heads\//, ""));
-  type BranchState = { headRefName: string; state: string };
-  const allChanges = ghJson<BranchState[]>([
-    "pr", "list", "--repo", repo, "--state", "all", "--limit", "200", "--json", "headRefName,state",
-  ]);
-  for (const branch of deletableFactoryBranches(branches, allChanges)) {
-    attempt(`delete ${branch}`, () => {
-      console.log(`delete ${branch}: its Change is merged or closed`);
-      gh(["api", "--method", "DELETE", `repos/${repo}/git/refs/heads/${branch}`]);
-    });
+  type BranchState = { headRefName: string; state: string; isCrossRepository?: boolean };
+  try {
+    const refs = ghJson<Ref[][]>([
+      "api", `repos/${repo}/git/matching-refs/heads/factory/`, "--paginate", "--slurp",
+    ]).flat();
+    const branches = refs.map(({ ref }) => ref.replace(/^refs\/heads\//, ""));
+    // A transient listing failure must not abort the rest of the pass.
+    const allChanges = ghJson<BranchState[]>([
+      "pr", "list", "--repo", repo, "--state", "all", "--limit", "200",
+      "--json", "headRefName,state,isCrossRepository",
+    ]);
+    for (const branch of deletableFactoryBranches(branches, allChanges)) {
+      attempt(`delete ${branch}`, () => {
+        console.log(`delete ${branch}: its Change is merged or closed`);
+        gh(["api", "--method", "DELETE", `repos/${repo}/git/refs/heads/${branch}`]);
+      });
+    }
+  } catch (error) {
+    failed += 1;
+    console.error(`branch cleanup: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
   }
 
   // 2. Changes whose review rounds are spent, and 3. Changes only behind base.

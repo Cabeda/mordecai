@@ -718,6 +718,15 @@ test("only a resolved factory Change makes its branch deletable", () => {
     ],
   ), ["factory/1-work", "factory/3-work"]);
   assert.deepEqual(deletableFactoryBranches(["factory/4-work"], []), []);
+  // A closed fork PR with a colliding head name says nothing about our ref.
+  assert.deepEqual(deletableFactoryBranches(["factory/5-work"], [
+    { headRefName: "factory/5-work", state: "CLOSED", isCrossRepository: true },
+  ]), []);
+  // A closed PR followed by a newer open one on the same head keeps the branch.
+  assert.deepEqual(deletableFactoryBranches(["factory/6-work"], [
+    { headRefName: "factory/6-work", state: "CLOSED" },
+    { headRefName: "factory/6-work", state: "OPEN" },
+  ]), []);
 });
 
 test("the role token check ranks read < write < admin", () => {
@@ -727,7 +736,7 @@ test("the role token check ranks read < write < admin", () => {
   assert.equal(permissionExceeds("unknown", "write"), true);
 });
 
-test("runtime materialization is pinned and repair validation runs trusted code", () => {
+test("runtime materialization is pinned and repair validation runs without credentials", () => {
   const read = (name: string) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
   for (const name of ["factory-fix-loop.yml", "factory-issue.yml", "factory-merge.yml"]) {
     const workflow = read(name);
@@ -738,8 +747,8 @@ test("runtime materialization is pinned and repair validation runs trusted code"
   assert.match(read("factory-issue.yml"), /ref: \$\{\{ env\.RUNTIME_SHA \}\}/);
   const loop = read("factory-fix-loop.yml");
   assert.match(loop, /node \.factory-runtime\/scripts\/factory\/round-publication\.ts check-body/);
-  assert.match(loop, /bash \.factory-runtime\/scripts\/factory\/gate\.sh/);
-  assert.match(loop, /trusted-handoff\.ts guard "origin\/\$BRANCH" "\$BRANCH"/);
+  assert.match(loop, /bash scripts\/factory\/gate\.sh/);
+  assert.match(loop, /trusted-handoff\.ts guard "origin\/\$BRANCH" "\$BRANCH" "origin\/main"/);
   const gate = loop.slice(
     loop.indexOf("Validate the tree without credentials"),
     loop.indexOf("Package the round"),
@@ -763,4 +772,14 @@ test("the reviewer workflow fans out per PR and binds head/outcome per instance"
   // Head and outcome are runner-written after the container exits.
   assert.match(workflow, /printf '%s' "\$\{\{ steps\.head\.outputs\.sha \}\}" > review-artifact\/head/);
   assert.match(workflow, /printf '%s' "\$\{\{ steps\.review\.outcome \}\}" > review-artifact\/agent-outcome/);
+});
+
+test("the daily workflow stays behind the pause switch and key masks are not chain-blind", () => {
+  const daily = readFileSync(new URL("../.github/workflows/factory-daily.yml", import.meta.url), "utf8");
+  assert.equal((daily.match(/if: vars\.FACTORY_PAUSED == 'false' && vars\.FACTORY_DAILY_ENABLED == 'true' && vars\.FACTORY_AUXILIARY == 'true' && vars\.FACTORY_MODEL != ''/g) ?? []).length, 2);
+  // The provider-key mask was removed until a chain-aware helper exists (#65).
+  for (const name of ["factory-daily.yml", "factory-fix.yml", "factory-fix-loop.yml", "factory-issue.yml", "factory-janitor.yml", "factory-reviewer.yml", "factory-sweep.yml"]) {
+    const workflow = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
+    assert.doesNotMatch(workflow, /contains\(format\('\{0\},\{1\}', vars\.FACTORY_MODEL/, name);
+  }
 });

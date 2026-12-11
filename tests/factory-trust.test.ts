@@ -89,6 +89,25 @@ test("a repair range may not publish protected paths or links", (context) => {
   assert.throws(() => assertPublishable(f.repo, clean, link), /Owner publication required/);
 });
 
+test("a repair range may merge main without treating main's workflow as branch-authored", (context) => {
+  const f = fixture(context);
+  writeFileSync(join(f.repo, "README.md"), "# Branch fixture\n");
+  const branchTip = f.commit();
+  f.git("switch", "main");
+  mkdirSync(join(f.repo, ".github"));
+  writeFileSync(join(f.repo, ".github", "main.yml"), "fixture: true\n");
+  const mainTip = f.commit();
+  f.git("switch", issueBranch("21"));
+  f.git("merge", "main", "-m", "Merge main");
+  const merged = f.git("rev-parse", "HEAD");
+  assert.doesNotThrow(() => assertPublishable(f.repo, branchTip, merged, mainTip));
+  // The same guard still rejects a branch-authored protected change.
+  mkdirSync(join(f.repo, ".github"), { recursive: true });
+  writeFileSync(join(f.repo, ".github", "branch.yml"), "fixture: true\n");
+  const tampered = f.commit();
+  assert.throws(() => assertPublishable(f.repo, branchTip, tampered, mainTip), /Owner publication required/);
+});
+
 test("artifact staging rejects a linked file and keeps unrelated files out", (context) => {
   const f = fixture(context);
   f.file("other", "unrelated");
