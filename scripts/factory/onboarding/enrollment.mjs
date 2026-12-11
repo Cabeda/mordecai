@@ -163,14 +163,20 @@ export function branchRules(ownerId, appId) {
       // pull_request-mode bypass only permits electing bypass, so normal
       // merges stay BLOCKED ("Cannot update this protected ref"); always
       // auto-applies on sync merges. This ruleset carries only the update
-      // rule — content stays gated by the required-checks ruleset, which
-      // keeps an empty bypass list.
+      // rule — content stays gated by the required-checks ruleset, where
+      // the owner may elect bypass per merge but never automatically.
       bypass_actors: [{ actor_type: "User", actor_id: ownerId, bypass_mode: "always" },
         { actor_type: "Integration", actor_id: appId, bypass_mode: "always" }],
       // GitHub drops the default update_allows_fetch_and_merge=false on
       // read-back, so the canonical expected form carries no parameters.
       rules: [{ type: "update" }] },
-    { ...common, name: "Mordecai required checks", bypass_actors: [],
+    // Owner-only, pull_request-mode bypass: an author can never approve
+    // their own PR, so any approval-shaped gate would be unsatisfiable in
+    // a single-owner repo and leave `--admin` as the only merge path.
+    // pull_request mode keeps checks authoritative unless the owner
+    // explicitly elects bypass for that merge; never automatic.
+    { ...common, name: "Mordecai required checks",
+      bypass_actors: [{ actor_type: "User", actor_id: ownerId, bypass_mode: "pull_request" }],
       rules: [
         { type: "deletion" },
         { type: "non_fast_forward" },

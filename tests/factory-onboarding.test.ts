@@ -101,6 +101,9 @@ test("readback detects extra bypass actors, missing checks, or non-main environm
   ]);
   assert.equal(rulesMatch(updates, { ...updates, bypass_actors: [{ actor_type: "Integration", actor_id: 42, bypass_mode: "always" }] }), false);
   assert.equal(rulesMatch(checks, { ...checks, rules: checks.rules.slice(0, -1) }), false);
+  assert.deepEqual(checks.bypass_actors, [
+    { actor_type: "User", actor_id: 12, bypass_mode: "pull_request" },
+  ]);
   const pullRequest = checks.rules.find((rule) => rule.type === "pull_request");
   assert.deepEqual(pullRequest?.parameters.required_reviewers, []);
   assert.equal(pullRequest?.parameters.require_extra_approval_for_unattributed_changes, true);
