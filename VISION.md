@@ -12,5 +12,5 @@ when those changes acquire authority.
 
 Prefer open interfaces, local-first enrollment, and repository-scoped
 credentials. Measure lead time, human interventions, regressions, and the cost
-of successful delivery. Begin with one active change, a paused queue, and
-owner-controlled merges.
+of successful delivery. Begin with a small, owner-approved number of active
+changes and owner-controlled merges.

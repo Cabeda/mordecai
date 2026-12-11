@@ -160,4 +160,15 @@ each app and install it through GitHub's consent screens.
 After the pilot PR merges and its run evidence is recorded, pause and remove
 the pilot issue restriction before admitting roadmap issues. Offer #5 through
 #12 in numeric order, one at a time after the preceding change has merged.
-Keep manual merges and the one-change limit during this rollout.
+Keep manual merges during this rollout; the number of concurrent changes is
+whatever `limits.concurrentChanges` in `factory.yaml` says (the owner raised it
+to two on 2026-12-11, still one Change per Issue).
+
+**Raised to two on 2026-12-11 — how it activates.** The admit and delivery jobs
+check out `FACTORY_RUNTIME_SHA`, not `main`, so the cap and the lease
+arithmetic (a delivered Change and its live lease occupy one slot, not two)
+take effect at the pin, not at merge. Rollout, in order: tag the merge commit,
+set `FACTORY_RUNTIME_SHA` to that tag's SHA, leave `FACTORY_MAX_IN_FLIGHT`
+unset so `factory.yaml` stays the single source, then re-run `factory: setup
+check`. Until the pin moves, the janitor may offer one Issue the older admitter
+refuses at cap 1; that run starts no work.

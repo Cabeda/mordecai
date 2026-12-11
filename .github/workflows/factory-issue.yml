@@ -72,9 +72,17 @@ jobs:
           FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
           FACTORY_RISK_LABELS: ${{ vars.FACTORY_RISK_LABELS }}
           FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
+          # Same cap source as the picker, which reads it from here into
+          # admission.ts --pick. Without it the admit job falls back to the
+          # pinned checkout's config while the picker reads main's, and the
+          # second offered Issue is refused at the older cap.
+          FACTORY_MAX_IN_FLIGHT: ${{ vars.FACTORY_MAX_IN_FLIGHT }}
         run: |
           node scripts/factory/issue-authority.ts
-          node scripts/factory/admission.ts --issue "$ISSUE" --max 1
+          # The cap is the configuration's (FACTORY_MAX_IN_FLIGHT overrides it
+          # in the janitor picker). A hard-coded --max here would refuse the
+          # second Change the picker just offered.
+          node scripts/factory/admission.ts --issue "$ISSUE"
       - name: Reserve the attempt before inference
         id: reserve
         if: steps.admit.outputs.run == 'true'
