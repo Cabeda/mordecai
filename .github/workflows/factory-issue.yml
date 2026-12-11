@@ -47,6 +47,7 @@ jobs:
     concurrency:
       group: factory-admit
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       issues: write
