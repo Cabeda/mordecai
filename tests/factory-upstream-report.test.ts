@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../scripts/factory/config.mjs";
-import { setupProblems } from "../scripts/factory/doctor.mjs";
+import { feedbackProblems, setupProblems } from "../scripts/factory/doctor.mjs";
 import {
   buildReport, CATEGORY, decideReport, MAX_PER_DAY, publishReport, reportBody, reportDefect,
   reportedCount, reportedFingerprint, reportTitle, upstreamFeedbackEnabled,
@@ -39,12 +39,11 @@ test("no runtime revision means no report", () => {
 });
 
 test("the fingerprint ignores the consumer and changes with the runtime", () => {
-  const first = buildReport("no-deliverable", facts)!;
-  const same = buildReport("no-deliverable", { ...facts, run: "https://elsewhere" })!;
-  const next = buildReport("no-deliverable", { ...facts, sha: otherSha })!;
+  const first = buildReport("delivery-failed", facts)!;
+  const same = buildReport("delivery-failed", { ...facts, run: "https://elsewhere" })!;
+  const next = buildReport("delivery-failed", { ...facts, sha: otherSha })!;
   assert.equal(first.fingerprint, same.fingerprint);
   assert.notEqual(first.fingerprint, next.fingerprint);
-  assert.notEqual(first.fingerprint, buildReport("delivery-failed", facts)!.fingerprint);
 });
 
 test("the body is one sentence and the JSON, and the count round-trips", () => {
@@ -124,6 +123,20 @@ test("doctor fails setup when the flag is on and the role cannot write Discussio
   assert.doesNotMatch(setupProblems(granted, rules, 123).join("\n"), /discussions: write/);
 });
 
+test("doctor fails when the installation cannot write Discussions and warns on repository setup", () => {
+  const config = { feedback: { reportFactoryDefects: true } };
+  const ready = { discussions: "write" };
+  const repository = { hasDiscussionsEnabled: true, discussionCategories: { nodes: [{ name: CATEGORY }] } };
+
+  assert.match(feedbackProblems(config, {}, repository).problems.join("\n"), /installation discussions: write/);
+  assert.deepEqual(feedbackProblems(config, ready, repository).problems, []);
+  assert.match(feedbackProblems(config, ready, { hasDiscussionsEnabled: false }).warnings.join("\n"), /disabled/);
+  assert.match(feedbackProblems(config, ready,
+    { hasDiscussionsEnabled: true, discussionCategories: { nodes: [] } }).warnings.join("\n"), /category/);
+  // Off means no checks and no noise.
+  assert.deepEqual(feedbackProblems({}, {}, null), { problems: [], warnings: [] });
+});
+
 test("reporting is inert when the flag is off and never throws when it fails", () => {
   let calls = 0;
   const run = (args: string[]) => { calls += 1; return JSON.stringify({ data: {} }); };
@@ -140,7 +153,7 @@ test("reporting is inert when the flag is off and never throws when it fails", (
 });
 
 test("a first report creates the discussion, a repeat edits its count", () => {
-  const report = buildReport("no-deliverable", facts)!;
+  const report = buildReport("delivery-failed", facts)!;
   const repoResponse = JSON.stringify({ data: { repository: {
     id: "R_1",
     hasDiscussionsEnabled: true,
@@ -202,14 +215,8 @@ test("a consumer HEAD never enters the runtime revision", () => {
   assert.notEqual(read().sha, git(consumer, "rev-parse", "HEAD"));
 });
 
-test("a failed PR label reports delivery-failed when the flag is on", () => {
-  const temp = mkdtempSync(join(tmpdir(), "mordecai-feedback-delivery-"));
-  const bin = join(temp, "bin");
-  const handoff = join(temp, "handoff");
-  const calls = join(temp, "calls.log");
-  mkdirSync(bin);
-  mkdirSync(handoff);
-  writeFileSync(join(bin, "gh"), `#!/usr/bin/env node
+
+const FAKE_GH = `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const query = args.find((arg) => arg.startsWith("query=")) ?? "";
@@ -229,14 +236,24 @@ if (args[0] === "api" && args[1] === "graphql") {
 if (args[0] === "pr" && args[1] === "create") { console.log("https://github.invalid/pr/33"); process.exit(0); }
 if (args[0] === "pr" && args[1] === "edit") process.exit(1);
 process.exit(0);
-`);
+`;
+
+/** Run the real deliver.ts with the flag on, a fake gh and a chosen handoff. */
+function deliverFixture(files: Record<string, string>, withBundle = false) {
+  const temp = mkdtempSync(join(tmpdir(), "mordecai-feedback-delivery-"));
+  const bin = join(temp, "bin");
+  const handoff = join(temp, "handoff");
+  const calls = join(temp, "calls.log");
+  mkdirSync(bin);
+  mkdirSync(handoff);
+  writeFileSync(join(bin, "gh"), FAKE_GH);
   chmodSync(join(bin, "gh"), 0o755);
 
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const bare = join(temp, "origin.git");
-  const trusted = join(temp, "trusted");
   const candidate = join(temp, "candidate");
+  const trusted = join(temp, "trusted");
   git(temp, "init", "--bare", "--initial-branch=main", bare);
   git(temp, "clone", bare, candidate);
   git(candidate, "config", "user.name", "Fixture");
@@ -248,14 +265,15 @@ process.exit(0);
   git(candidate, "push", "origin", "main");
   git(temp, "clone", bare, trusted);
   writeFileSync(join(trusted, "factory.yaml"), "owner: fixture\nfeedback:\n  reportFactoryDefects: true\n");
-  const branch = "factory/21-fixture";
-  git(candidate, "switch", "-c", branch);
-  writeFileSync(join(candidate, "README.md"), "# Updated\n");
-  git(candidate, "commit", "-am", "Implement");
-  git(candidate, "bundle", "create", join(handoff, "change.bundle"), `${base}..${branch}`);
-  for (const [file, value] of Object.entries({ status: "review", branch, "pr-body.md": "Closes #21" })) {
-    writeFileSync(join(handoff, file), value);
+
+  if (withBundle) {
+    const branch = "factory/21-fixture";
+    git(candidate, "switch", "-c", branch);
+    writeFileSync(join(candidate, "README.md"), "# Updated\n");
+    git(candidate, "commit", "-am", "Implement");
+    git(candidate, "bundle", "create", join(handoff, "change.bundle"), `${base}..${branch}`);
   }
+  for (const [file, value] of Object.entries(files)) writeFileSync(join(handoff, file), value);
 
   const result = spawnSync(process.execPath, [join(process.cwd(), "scripts/factory/deliver.ts")], {
     cwd: trusted, encoding: "utf8", env: {
@@ -263,8 +281,32 @@ process.exit(0);
       GITHUB_REPOSITORY: "fixture/factory", ISSUE: "21", HANDOFF_DIR: handoff, GH_TOKEN: "",
     },
   });
+  const log = () => { try { return readFileSync(calls, "utf8"); } catch { return ""; } };
+  return { result, log };
+}
+
+test("an owner-decision block posts the notice and files no report", () => {
+  const { result, log } = deliverFixture({
+    status: "blocked", "agent-outcome": "success",
+    "owner-question.json": JSON.stringify({ question: "Which adapter?", recommendation: "The first" }),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(log(), /issue comment 21 /);
+  assert.match(log(), /issue edit 21 .*factory:blocked/s);
+  assert.doesNotMatch(log(), /api graphql/);
+});
+
+test("a cancelled agent files no report", () => {
+  const { result, log } = deliverFixture({ status: "blocked", "agent-outcome": "cancelled" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(log(), /api graphql/);
+});
+
+test("a failed PR label reports delivery-failed when the flag is on", () => {
+  const { result, log } = deliverFixture({
+    status: "review", branch: "factory/21-fixture", "pr-body.md": "Closes #21",
+  }, true);
   assert.equal(result.status, 1, result.stderr);
-  const log = readFileSync(calls, "utf8");
-  assert.match(log, /api graphql/);
-  assert.match(log, /issue comment 21 .*Factory feedback: https:\/\/github\.invalid\/discussions\/1/s);
+  assert.match(log(), /api graphql/);
+  assert.match(log(), /issue comment 21 .*Factory feedback: https:\/\/github\.invalid\/discussions\/1/s);
 });

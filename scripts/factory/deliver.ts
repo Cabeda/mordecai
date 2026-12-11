@@ -253,7 +253,6 @@ function main(): number {
     return blocked(
       `**Blocked.** The handoff had no Change body, so there is no Change to open. Work is on \`${branch}\`.`,
       "technical",
-      "no-deliverable",
     );
   }
 

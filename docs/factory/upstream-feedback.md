@@ -12,10 +12,7 @@ failure paths.
 ## Boundary
 
 A report is **only** for a failure the runtime itself owns:
-
-- **`delivery-failed`** — delivery could not push, open or label the Change.
-- **`no-deliverable`** — the handoff violated its own contract: the run reached
-  delivery with a branch and `status=review`, but wrote no Change body.
+**`delivery-failed`** — delivery could not push, open or label the Change.
 
 An agent that failed, timed out, was cancelled or chose not to deliver is the
 model's outcome, not a Mordecai defect. A Gate 1 failure inside consumer source
@@ -50,9 +47,11 @@ Enabling requires three owner actions, none of which the runtime performs:
 3. `discussions: write` on the role that runs the detector (`implementer`).
    `factory-token` also rejects a permission outside the role profile.
 
-`doctor` fails setup when the role profile lacks the grant, and when the
+`doctor` fails setup when the role profile lacks the grant or the App
 installation does not report it; it warns when Discussions or the category is
-missing.
+missing. The installation is read through `GET /installation`, which accepts
+the job's installation token — the per-repository endpoint needs an App JWT
+this job does not hold.
 
 ## Detectors (v1)
 
@@ -62,7 +61,6 @@ skipped with a warning, not widened.
 
 | `kind` | Observed when |
 |---|---|
-| `no-deliverable` | the handoff has a branch and `status=review` but no Change body |
 | `delivery-failed` | the delivery mechanism raises: push, fetch, PR create or label |
 
 Deferred: `rounds-exhausted` and `stray-round-pr` (behind `FACTORY_AUXILIARY`),
@@ -140,8 +138,7 @@ defect.
 ## Tests
 
 - the payload carries exactly the allowlisted fields.
-- each kind maps to a runtime-owned path; a missing runtime revision reports
-  nothing.
+- a missing runtime revision reports nothing.
 - fingerprint is stable across consumers and moves with the runtime SHA.
 - matching reads the body fingerprint: a human thread is not matched, a closed
   revision does not suppress another revision.
@@ -149,7 +146,10 @@ defect.
 - the runtime revision comes from `.factory-runtime` through a consumer’s
   symlinked `scripts/factory`, and survives a consumer commit.
 - the flag is off when absent or non-boolean, on only for boolean `true`.
-- `doctor` fails when the role cannot write Discussions.
+- `doctor` fails when the role or the installation cannot write Discussions,
+  and warns when Discussions or the category is missing.
+- `deliver.ts` with the flag on: an owner-decision block and a cancelled agent
+  post the notice and file nothing; a failed label files one report.
 - reporting is inert when off, and a `gh` failure becomes one warning.
 - a first report creates the Discussion; a repeat edits `count`.
 

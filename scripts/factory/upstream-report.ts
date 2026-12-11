@@ -13,7 +13,7 @@ import { appendFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const REPORT_KINDS = ["no-deliverable", "delivery-failed"] as const;
+export const REPORT_KINDS = ["delivery-failed"] as const;
 export type ReportKind = (typeof REPORT_KINDS)[number];
 
 export interface DefectReport {
@@ -36,7 +36,6 @@ export interface DefectFacts {
 /** Runtime-owned call sites only. A consumer path here would make the
  *  boundary a guess instead of a property of this map. */
 const POINTS: Record<ReportKind, { path: string; symbol: string }> = {
-  "no-deliverable": { path: "scripts/factory/deliver.ts", symbol: "main" },
   "delivery-failed": { path: "scripts/factory/deliver.ts", symbol: "main" },
 };
 
@@ -68,9 +67,7 @@ export function reportTitle(report: DefectReport): string {
 }
 
 export function reportBody(report: DefectReport): string {
-  const sentence = report.kind === "no-deliverable"
-    ? "A Factory run ended without a deliverable Change. The evidence below is the runtime's own record."
-    : "Delivering a Factory Change failed inside the runtime. The evidence below is the runtime's own record.";
+  const sentence = "Delivering a Factory Change failed inside the runtime. The evidence below is the runtime's own record.";
   return `${sentence}\n\n\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\``;
 }
 

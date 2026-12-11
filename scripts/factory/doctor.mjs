@@ -39,6 +39,26 @@ export function setupProblems(config, rules, appId) {
   return problems;
 }
 
+/** The three owner actions, minus the role profile check in setupProblems. */
+export function feedbackProblems(config, permissions, repository) {
+  const problems = [];
+  const warnings = [];
+  if (config.feedback?.reportFactoryDefects !== true) return { problems, warnings };
+  // The role profile is not enough: factory-token requests every role
+  // permission, and GitHub rejects the mint when the App lacks the grant.
+  if (permissions && permissions.discussions !== "write") {
+    problems.push("Grant the App installation discussions: write before enabling feedback.reportFactoryDefects");
+  }
+  if (repository) {
+    if (!repository.hasDiscussionsEnabled) {
+      warnings.push("feedback.reportFactoryDefects is on but Discussions are disabled");
+    } else if (!repository.discussionCategories?.nodes?.some((category) => category.name === "Factory feedback")) {
+      warnings.push('feedback.reportFactoryDefects is on but the "Factory feedback" discussion category is missing');
+    }
+  }
+  return { problems, warnings };
+}
+
 function main() {
   const { GITHUB_REPOSITORY, DEFAULT_BRANCH, REVIEWER_APP_ID, FACTORY_REVIEW_KEY } = process.env;
   if (!GITHUB_REPOSITORY || !DEFAULT_BRANCH || !REVIEWER_APP_ID) throw new Error("Missing GitHub setup context");
@@ -52,25 +72,23 @@ function main() {
   if (config.feedback?.reportFactoryDefects === true) {
     const [owner, name] = GITHUB_REPOSITORY.split("/");
     const query = "query($o:String!,$n:String!){repository(owner:$o,name:$n){hasDiscussionsEnabled discussionCategories(first:100){nodes{name}}}}";
+    let permissions = null;
+    let repository = null;
     try {
-      // The role profile is not enough: factory-token requests every role
-      // permission, and GitHub rejects the mint when the App lacks the grant.
-      const installation = gh(`repos/${GITHUB_REPOSITORY}/installation`);
-      if (installation.permissions?.discussions !== "write") {
-        problems.push("Grant the App discussions: write before enabling feedback.reportFactoryDefects");
-      }
+      // `GET /installation` accepts an installation token; the per-repo
+      // endpoint needs an App JWT, which this job does not hold.
+      permissions = gh("installation").permissions;
     } catch (error) {
       console.warn(`Could not verify the App installation: ${error instanceof Error ? error.message : String(error)}`);
     }
     try {
-      const repository = gh("graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`).data.repository;
-      if (!repository.hasDiscussionsEnabled) console.warn("feedback.reportFactoryDefects is on but Discussions are disabled");
-      else if (!repository.discussionCategories.nodes.some((category) => category.name === "Factory feedback")) {
-        console.warn('feedback.reportFactoryDefects is on but the "Factory feedback" discussion category is missing');
-      }
+      repository = gh("graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`).data.repository;
     } catch (error) {
       console.warn(`Could not verify Discussions: ${error instanceof Error ? error.message : String(error)}`);
     }
+    const feedback = feedbackProblems(config, permissions, repository);
+    problems.push(...feedback.problems);
+    for (const warning of feedback.warnings) console.warn(warning);
   }
   for (const problem of problems) console.error(problem);
   if (problems.length) process.exitCode = 1;
