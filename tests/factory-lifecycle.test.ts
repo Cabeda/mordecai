@@ -9,7 +9,7 @@ import {
   decideAdmission, liveLeaseAt, newestLease, pickReadyIssues, type AdmissionInput, type IssueRef,
 } from "../scripts/factory/admission.ts";
 import { computeBaseline, successMetrics } from "../scripts/factory/baseline.ts";
-import { applyFactoryEnvOverrides } from "../scripts/factory/config.mjs";
+import { applyFactoryEnvOverrides, loadConfig, resolveRole } from "../scripts/factory/config.mjs";
 import { changesetFor, changesetMarker, parseChangeset } from "../scripts/factory/changeset.ts";
 import {
   decideFactoryMerge, latestReview, REQUIRED_CHECKS, reviewedAt, signedMessage, signedVerifier,
@@ -286,6 +286,68 @@ exit 0
   }
 });
 
+test("prior-verdict guard: signed marker exits 0, forged/none exits 1, listing failure exits 2", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "factory-prior-"));
+  try {
+    const bin = path.join(root, "bin");
+    mkdirSync(bin, { recursive: true });
+    const key = "test-review-key-0123456789abcdef";
+    const head = "a".repeat(40);
+    const sig = createHmac("sha256", key).update(`${head}|approve`).digest("hex");
+    const reviewerLogin = resolveRole(loadConfig(), "reviewer").login;
+    const comment = (body: string, author: string) =>
+      `{"body":${JSON.stringify(body)},"createdAt":"2026-01-03T11:00:00Z","author":{"login":${JSON.stringify(author)}}}`;
+    const signed = `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${head}:${sig} -->`;
+    const writeStub = (commentsJson: string) => {
+      writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env bash
+case "$1 $2" in
+  "pr view") printf '%s' '{"headRefOid":"${head}","comments":[${commentsJson}],"reviews":[]}' ;;
+esac
+exit 0
+`, { mode: 0o755 });
+      chmodSync(path.join(bin, "gh"), 0o755);
+    };
+    const script = new URL("../scripts/factory/prior-verdict.mjs", import.meta.url).pathname;
+    const repoRoot = new URL("..", import.meta.url).pathname;
+    const run = () => spawnSync(process.execPath, [script], {
+      encoding: "utf8",
+      cwd: repoRoot,
+      env: {
+        ...process.env, PATH: `${bin}:${process.env.PATH}`,
+        PR: "40", GITHUB_REPOSITORY: "owner/repo", EXPECTED_HEAD: head, FACTORY_REVIEW_KEY: key,
+      },
+    }).status;
+
+    writeStub(comment(signed, reviewerLogin));
+    assert.equal(run(), 0);
+    // Forged signature: no verified verdict.
+    writeStub(comment(signed.replace(sig, "0".repeat(64)), reviewerLogin));
+    assert.equal(run(), 1);
+    // Quoted marker from anyone else: author scope rejects it.
+    writeStub(comment(signed, "random-user"));
+    assert.equal(run(), 1);
+    // Marker validly signed for a DIFFERENT head: only the head comparison
+    // can reject it (signature verifies, author matches).
+    const otherHead = "b".repeat(40);
+    const otherSig = createHmac("sha256", key).update(`${otherHead}|approve`).digest("hex");
+    writeStub(comment(`<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${otherHead}:${otherSig} -->`, reviewerLogin));
+    assert.equal(run(), 1);
+    // Listing failure: indeterminate, fail closed (2).
+    writeFileSync(path.join(bin, "gh"), "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
+    chmodSync(path.join(bin, "gh"), 0o755);
+    assert.equal(run(), 2);
+    // Missing config env: indeterminate, fail closed (2).
+    const noKey = spawnSync(process.execPath, [script], {
+      encoding: "utf8",
+      cwd: repoRoot,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PR: "40", GITHUB_REPOSITORY: "owner/repo", EXPECTED_HEAD: head, FACTORY_REVIEW_KEY: "", APP_KEY: "" },
+    });
+    assert.equal(noKey.status, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("quota and balance exhaustion are model-unavailable, so the chain can fall back", () => {
   // Verbatim shape from Convocados run 48041352069 (2026-12-08): the agent died
   // in seconds on every issue that day instead of switching chain models.
@@ -294,6 +356,57 @@ test("quota and balance exhaustion are model-unavailable, so the chain can fall 
     message: "Your OpenCode Go limit is used up. Extra usage is on, but your balance is empty. Add balance to keep going, or wait until the limit resets.",
   };
   assert.equal(isUnavailableError(exhausted), true);
+});
+
+test("publish-guard owns the outcome: stand-down writes superseded+outcome, posted records posted", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "factory-publish-guard-"));
+  try {
+    const bin = path.join(root, "bin");
+    mkdirSync(bin, { recursive: true });
+    const reviewDir = path.join(root, "review");
+    const key = "test-review-key-0123456789abcdef";
+    const head = "a".repeat(40);
+    const sig = createHmac("sha256", key).update(`${head}|approve`).digest("hex");
+    const reviewerLogin = resolveRole(loadConfig(), "reviewer").login;
+    const signed = `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${head}:${sig} -->`;
+    const writeStub = (commentsJson: string) => {
+      writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env bash
+case "$1 $2" in
+  "pr view") printf '%s' '{"headRefOid":"${head}","comments":[${commentsJson}],"reviews":[]}' ;;
+esac
+exit 0
+`, { mode: 0o755 });
+      chmodSync(path.join(bin, "gh"), 0o755);
+    };
+    const comment = (body: string) =>
+      `{"body":${JSON.stringify(body)},"createdAt":"2026-01-03T11:00:00Z","author":{"login":${JSON.stringify(reviewerLogin)}}}`;
+    const script = new URL("../scripts/factory/publish-guard.mjs", import.meta.url).pathname;
+    const repoRoot = new URL("..", import.meta.url).pathname;
+    const run = (args: string[] = []) => spawnSync(process.execPath, [script, ...args], {
+      encoding: "utf8",
+      cwd: repoRoot,
+      env: {
+        ...process.env, PATH: `${bin}:${process.env.PATH}`,
+        PR: "40", GITHUB_REPOSITORY: "owner/repo", EXPECTED_HEAD: head,
+        FACTORY_REVIEW_KEY: key, REVIEW_DIR: reviewDir,
+      },
+    });
+
+    writeStub(comment(signed));
+    assert.equal(run().status, 10);
+    assert.equal(readFileSync(path.join(reviewDir, "publish-outcome"), "utf8").trim(), "superseded");
+    assert.equal(readFileSync(path.join(reviewDir, "superseded"), "utf8").trim(), "superseded");
+
+    writeStub("");
+    const before = readFileSync(path.join(reviewDir, "publish-outcome"), "utf8");
+    assert.equal(run().status, 0);
+    assert.equal(readFileSync(path.join(reviewDir, "publish-outcome"), "utf8"), before);
+
+    assert.equal(run(["posted"]).status, 0);
+    assert.equal(readFileSync(path.join(reviewDir, "publish-outcome"), "utf8").trim(), "posted");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a missing or crashed handoff cannot open a pull request", () => {
