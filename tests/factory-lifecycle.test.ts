@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -401,6 +401,15 @@ exit 0
     const before = readFileSync(path.join(reviewDir, "publish-outcome"), "utf8");
     assert.equal(run().status, 0);
     assert.equal(readFileSync(path.join(reviewDir, "publish-outcome"), "utf8"), before);
+
+    // Listing failure: indeterminate — outcome only, NO superseded marker,
+    // so the record step can go red instead of silently standing down.
+    writeFileSync(path.join(bin, "gh"), "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
+    chmodSync(path.join(bin, "gh"), 0o755);
+    rmSync(path.join(reviewDir, "superseded"), { force: true });
+    assert.equal(run().status, 10);
+    assert.equal(readFileSync(path.join(reviewDir, "publish-outcome"), "utf8").trim(), "indeterminate");
+    assert.equal(existsSync(path.join(reviewDir, "superseded")), false);
 
     assert.equal(run(["posted"]).status, 0);
     assert.equal(readFileSync(path.join(reviewDir, "publish-outcome"), "utf8").trim(), "posted");
