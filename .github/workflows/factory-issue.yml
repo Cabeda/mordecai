@@ -152,9 +152,12 @@ jobs:
           FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
           FACTORY_RISK_LABELS: ${{ vars.FACTORY_RISK_LABELS }}
           FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
+          # Same cap source and same invocation as `admit`: a hard-coded --max
+          # here would refuse the second Change the picker just offered.
+          FACTORY_MAX_IN_FLIGHT: ${{ vars.FACTORY_MAX_IN_FLIGHT }}
         run: |
           node runtime/scripts/factory/issue-authority.ts
-          node runtime/scripts/factory/admission.ts --issue "$ISSUE" --max 1
+          node runtime/scripts/factory/admission.ts --issue "$ISSUE"
       - name: Confirm this run holds the claim
         id: claim
         if: steps.admission.outputs.run == 'true'
@@ -358,16 +361,16 @@ jobs:
         run: node scripts/factory/deliver.ts
 
   # #57: a lease taken by a run that produced no work must not outlive the run.
-  # `deliver` settles a run that declined its own re-check. This job is
-  # defensive insurance for the one case it cannot cover: the work job skipped
-  # although admit succeeded — the unexplained skip this issue is about (run
-  # 48864667075). Under the job semantics it cannot fire, and it posts nothing;
-  # it exists so a skip we cannot explain still cannot strand the Issue's lease.
+  # `deliver` cannot settle it — a refused re-run has `admit.outputs.run = false`
+  # (the reservation was declined) and `validate`/`deliver` are gated on that, so
+  # neither runs. This job settles every run whose work job produced nothing:
+  # a declined re-check, a skipped work job, or the unexplained skip this issue
+  # is about (run 48864667075). It frees the lease and posts no Blocked notice.
   release:
     needs: [admit, factory]
     if: >-
       always() && !cancelled() && needs.admit.result == 'success' &&
-      needs.factory.result == 'skipped' &&
+      needs.factory.outputs.worked != 'true' &&
       vars.FACTORY_PAUSED == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5

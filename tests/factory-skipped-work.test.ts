@@ -50,7 +50,11 @@ test("a dispatched run reaches the work job: it re-reads admission and proves it
 
   const recheck = step(work, "Re-check admission");
   assert.match(recheck, /issue-authority\.ts/, "the re-check keeps the offer check admit ran");
-  assert.match(recheck, /admission\.ts --issue "\$ISSUE" --max 1/, "same decision, same inputs");
+  assert.match(recheck, /admission\.ts --issue "\$ISSUE"/,
+    "same decision, same inputs");
+  assert.doesNotMatch(recheck, /--max /, "a fixed cap would refuse what the picker offered");
+  assert.match(recheck, /FACTORY_MAX_IN_FLIGHT: \$\{\{ vars\.FACTORY_MAX_IN_FLIGHT \}\}/,
+    "the cap must come from the same variable the picker reads");
   assert.match(recheck, /id: admission/, "its decision must be readable by later steps");
 
   // Admission alone is necessary but not sufficient: admit's output is the
@@ -97,10 +101,14 @@ test("delivery requires the work job to have run, and covers a skipped one expli
     "deliver may not publish on admit alone");
 
   const release = job("release");
-  assert.match(release, /needs\.factory\.result == 'skipped'/,
-    "a skipped work job must be settled, not delivered");
+  // A refused re-run leaves admit's output FALSE while attempt 1's lease is
+  // still live: `deliver` is gated on that output, so only this job can settle
+  // it. The condition is therefore "the work job produced nothing", not "it
+  // was skipped".
+  assert.match(release, /needs\.factory\.outputs\.worked != 'true'/,
+    "every run that produced no work must settle its lease");
   assert.match(release, /needs\.admit\.result == 'success'/,
-    "and only when admit itself succeeded — the skip this issue cannot explain");
+    "and only when admit itself ran");
   assert.match(release, /admission\.ts --release "\$ISSUE"/, "it releases the lease it took");
   assert.doesNotMatch(release, /issue comment|deliver\.ts/,
     "a run that produced no work posts no Blocked notice");
