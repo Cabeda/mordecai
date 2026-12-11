@@ -14,11 +14,13 @@
  * things the human has not looked at cannot stop the factory from working.
  *
  * Usage: node scripts/factory/admission.ts --issue <n> [--max <n>] [--force]
+ *        node scripts/factory/admission.ts --release <n> | --verify <n>
  * Prints `run` or `skip: <reason>`; with GITHUB_OUTPUT set, writes `run=` too.
  * Exit 0 either way: a skip is a decision, not a failure.
  */
 import { loadConfig } from "./config.mjs";
 import { issueHasOwnerOffer } from "./issue-authority.ts";
+import { parseAttempt, type Reservation } from "./issue-attempt.ts";
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 
@@ -30,6 +32,12 @@ export interface IssueRef {
   leaseAt?: string;
   /** Run id that wrote the newest lease: the fencing token for the claim. */
   leaseRun?: string;
+  /**
+   * Attempt reservations this Issue carries, as `<runId>:<attempt>`. The budget
+   * is attempt-scoped while the lease is run-scoped, so a re-run must prove its
+   * own attempt was reserved — attempt 1's marker says nothing about attempt 2.
+   */
+  reservations?: string[];
 }
 
 export interface OpenChange {
@@ -77,6 +85,18 @@ export const DEFAULT_LEASE_TTL_HOURS = 2;
 
 export function leaseMarker(runId: string, at: string): string {
   return `<!-- factory:lease:${runId}:${at} -->`;
+}
+
+/**
+ * A lease freed by the run that produced no work (#57). Age is read from the
+ * marker itself, so an epoch stamp sits outside every TTL: the comment is the
+ * newest claim (it wins `newestLease`) and no longer live, without trusting
+ * the local clock. Fenced by `--release` to the run that holds the lease.
+ */
+export const RELEASED_AT = "1970-01-01T00:00:00.000Z";
+
+export function releaseMarker(): string {
+  return leaseMarker("released", RELEASED_AT);
 }
 
 export function parseLease(body: string): { runId: string; at: string } | null {
@@ -368,10 +388,15 @@ function fetchQueue(readyLabel: string, trustedLeaseLogins?: ReadonlySet<string>
     "--limit", "500", "--json", "number,createdAt,labels,comments",
   ]).map((i) => {
     const lease = newestLease(i.comments ?? [], trustedLeaseLogins);
+    const reservations = (i.comments ?? [])
+      .map((c) => parseAttempt(c.body, c.author))
+      .filter((r): r is Reservation => r !== null && r.issue === i.number)
+      .map((r) => `${r.runId}:${r.attempt}`);
     return {
       number: i.number, createdAt: i.createdAt,
       labels: i.labels.map((l) => l.name),
       leaseAt: lease?.at, leaseRun: lease?.runId,
+      reservations,
     };
   });
   const openChanges = gh<RawChange[]>([
@@ -425,6 +450,60 @@ function main(args: string[]): number {
     if (process.env.GITHUB_REPOSITORY) claimArgs.push("--repo", process.env.GITHUB_REPOSITORY);
     execFileSync("gh", claimArgs, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     console.log(`leased issue #${target} to run ${runId}`);
+    return 0;
+  }
+  // Release: a run that took a lease and produced no work frees the Issue in
+  // the same run (#57), so the next dispatch is not refused until the TTL
+  // expires. Fenced like the claim: only the run holding the lease may free it.
+  if (args.includes("--release")) {
+    const target = Number(flag(args, "--release") ?? process.env.ISSUE_NUMBER ?? "");
+    if (!Number.isInteger(target) || target <= 0) {
+      console.error("admission: --release <number> is required");
+      return 64;
+    }
+    const runId = process.env.GITHUB_RUN_ID || "manual";
+    const existing = queue.issues.find((i) => i.number === target);
+    const live = existing && liveLeaseAt(existing, now, leaseTtlHours);
+    if (!live) {
+      console.log(`no live lease on #${target}; nothing to release`);
+      return 0;
+    }
+    if (existing.leaseRun !== runId) {
+      console.log(`lease on #${target} belongs to run ${existing.leaseRun ?? "?"}; not releasing`);
+      return 0;
+    }
+    const releaseArgs = ["issue", "comment", String(target), "--body",
+      `${releaseMarker()}\nfactory: released`];
+    if (process.env.GITHUB_REPOSITORY) releaseArgs.push("--repo", process.env.GITHUB_REPOSITORY);
+    execFileSync("gh", releaseArgs, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    console.log(`released issue #${target} (run ${runId})`);
+    return 0;
+  }
+  // Verify: does THIS run's attempt hold the Issue? The claim is written only
+  // after admission passed and the attempt was reserved, but the budget is
+  // attempt-scoped while the claim is run-scoped: a re-run (same run id, new
+  // attempt) may find attempt 1's live claim and have its own reservation
+  // refused. So the fence is claim AND reservation for this run + attempt —
+  // otherwise the agent runs unbudgeted and its work is discarded downstream.
+  if (args.includes("--verify")) {
+    const target = Number(flag(args, "--verify") ?? process.env.ISSUE_NUMBER ?? "");
+    if (!Number.isInteger(target) || target <= 0) {
+      console.error("admission: --verify <number> is required");
+      return 64;
+    }
+    const runId = process.env.GITHUB_RUN_ID || "manual";
+    const attempt = process.env.GITHUB_RUN_ATTEMPT || "1";
+    const existing = queue.issues.find((i) => i.number === target);
+    const live = existing && liveLeaseAt(existing, now, leaseTtlHours);
+    const holdsClaim = Boolean(live) && existing?.leaseRun === runId;
+    const reserved = existing?.reservations?.includes(`${runId}:${attempt}`) ?? false;
+    const ours = holdsClaim && reserved;
+    const reason = !live ? "no live claim"
+      : !holdsClaim ? `claim belongs to run ${existing?.leaseRun ?? "?"}`
+      : !reserved ? `no reservation for run ${runId} attempt ${attempt}`
+      : "this run holds the claim and its reservation";
+    console.log(ours ? "run" : `skip: ${reason}`);
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run=${ours}\n`);
     return 0;
   }
   const repo = process.env.GITHUB_REPOSITORY;
