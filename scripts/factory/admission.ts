@@ -250,8 +250,25 @@ export function decideAdmission(input: AdmissionInput): Admission {
       }
     }
     const slots = input.maxInFlight - inFlight - leased;
-    if (rank >= slots) {
-      return { run: false, reason: `older issue #${ready[0].number} goes first (rank ${rank + 1}, ${slots} free slot(s))` };
+    // Effective rank counts only issues the picker would actually take ahead
+    // of the candidate: lane-blocked risk issues (lane busy, or a risk issue
+    // already ahead) are skipped by pickReadyIssues without consuming a slot,
+    // so they must not consume one here either. Keeps the invariant
+    // picked-by-heartbeat ⟹ admitted-by-label.
+    const anyRiskBusy = riskLaneBusy(input, -1) !== null;
+    let effectiveRank = 0;
+    let firstBlocking = ready[0];
+    let seenRisk = false;
+    for (const ahead of ready.slice(0, rank)) {
+      const laneBlocked = isRisk(ahead, input.riskLabels ?? []) && (anyRiskBusy || seenRisk);
+      if (isRisk(ahead, input.riskLabels ?? [])) seenRisk = true;
+      if (!laneBlocked) {
+        if (effectiveRank === 0) firstBlocking = ahead;
+        effectiveRank++;
+      }
+    }
+    if (effectiveRank >= slots) {
+      return { run: false, reason: `older issue #${firstBlocking.number} goes first (rank ${effectiveRank + 1}, ${slots} free slot(s))` };
     }
   } else if (inFlight >= input.maxInFlight) {
     return { run: false, reason: capReason };
