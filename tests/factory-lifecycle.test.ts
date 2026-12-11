@@ -8,7 +8,7 @@ import { test } from "node:test";
 import {
   decideAdmission, liveLeaseAt, newestLease, pickReadyIssues, type AdmissionInput, type IssueRef,
 } from "../scripts/factory/admission.ts";
-import { computeBaseline } from "../scripts/factory/baseline.ts";
+import { computeBaseline, successMetrics } from "../scripts/factory/baseline.ts";
 import { applyFactoryEnvOverrides } from "../scripts/factory/config.mjs";
 import { changesetFor, changesetMarker, parseChangeset } from "../scripts/factory/changeset.ts";
 import {
@@ -227,6 +227,10 @@ test("baseline math: lead time, queue, blocked, CI, merge-queue capability", () 
   assert.equal(b.reviewDurationMinutes.p95, 9);
   assert.equal(b.reviewDurationMinutes.runs, 2);
   assert.equal(b.mergeQueue, false);
+  const m = successMetrics(b);
+  assert.equal(m.mergesPerDay, 2 / 30);
+  assert.equal(m.ownerInterventionShare, 1 / 3);
+  assert.equal(m.ciMinutesPerMerged, 10);
 });
 
 test("FACTORY_MODEL override never manufactures a duplicated chain", () => {

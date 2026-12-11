@@ -425,6 +425,16 @@ at a time. Unpromoted findings never enter this queue. Measure before raising th
 `node scripts/factory/baseline.ts` prints lead time, queue age, CI duration and blocked
 load for the trailing window; merge stays serial unless a `merge_queue` ruleset exists.
 
+**Success metrics.** Optimize completed, validated work (landed changes), not the number
+of active agents or an empty backlog. The baseline report derives, per consumer window:
+landed changes/day, lead-time p50/p95, owner-intervention share (proxy: `needs-human`
+PRs over landed + owner-waiting), ready-queue depth and oldest age, blocked count, CI
+minutes per landed change, review duration — against the pilot targets (owner
+intervention < 5% of eligible changes; queue-wait p95 < 15 min once instrumented; zero
+unauthorized landings). Run it weekly per consumer and compare windows: a single
+snapshot is a baseline, not a trend. Raise concurrency only while lead time, blocked
+load and CI cost do not regress.
+
 **A Blocked comment says how the agent step ended** (`failure`, `cancelled`, `skipped`, or "finished
 but left no handoff"), read from the step's own `outcome` because `continue-on-error` rewrites its
 conclusion. It points at the run log; the action's error text is not available to a later job.

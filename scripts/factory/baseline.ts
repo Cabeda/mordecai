@@ -111,6 +111,52 @@ export function computeBaseline(input: BaselineInput): Baseline {
 
 const fmt = (value: number | null, digits = 1) => (value === null ? "n/a" : value.toFixed(digits));
 
+/**
+ * Success metrics derived from the baseline (issue #11, handoff §05).
+ * Targets are the handoff's proposed pilot targets — not measured SLAs:
+ * optimize completed, validated work (landed changes), not active agents
+ * or an empty backlog. Compare the same window week over week; a single
+ * snapshot is a baseline, not a trend.
+ */
+export interface SuccessMetrics {
+  mergesPerDay: number;
+  /** Owner interventions as a share of landed + owner-waiting factory PRs (proxy). */
+  ownerInterventionShare: number | null;
+  /** CI minutes spent per landed factory PR across the window's CI runs. */
+  ciMinutesPerMerged: number | null;
+}
+
+export function successMetrics(b: Baseline): SuccessMetrics {
+  const ciTotal = b.ciDurationMinutes.runs > 0 && b.ciDurationMinutes.p50 !== null
+    ? b.ciDurationMinutes.p50 * b.ciDurationMinutes.runs
+    : null;
+  const denom = b.factoryPrsMerged + b.ownerWaitingPrs;
+  return {
+    mergesPerDay: b.factoryPrsMerged / b.windowDays,
+    ownerInterventionShare: denom > 0 ? b.ownerWaitingPrs / denom : null,
+    ciMinutesPerMerged: ciTotal !== null && b.factoryPrsMerged > 0 ? ciTotal / b.factoryPrsMerged : null,
+  };
+}
+
+export function renderSuccessMetrics(b: Baseline): string {
+  const m = successMetrics(b);
+  const pctOrNa = (v: number | null) => (v === null ? "n/a" : `${(v * 100).toFixed(1)}%`);
+  return [
+    "",
+    "### Success metrics vs targets",
+    "",
+    "| Metric | Actual | Target |",
+    "|---|---|---|",
+    `| Landed factory changes/day | ${fmt(m.mergesPerDay, 2)} | trend ↑ window over window |`,
+    `| Lead time p95 (h) | ${fmt(b.leadTimeHours.p95)} | trend ↓; queue-wait p95 < 15m once instrumented |`,
+    `| Owner intervention share (proxy) | ${pctOrNa(m.ownerInterventionShare)} | < 5% of eligible changes |`,
+    `| Ready queue oldest age (d) | ${fmt(b.readyOldestAgeDays, 2)} | trend ↓ (drain, don't just admit) |`,
+    `| Blocked issues | ${b.blockedIssues} | trend ↓ |`,
+    `| CI minutes per landed change (approx) | ${fmt(m.ciMinutesPerMerged)} | trend ↓ without weakening required checks |`,
+    `| Unauthorized landings / approval bypasses | 0 by construction (signed exact-head review + merge gate) | 0 |`,
+  ].join("\n");
+}
+
 export function renderBaseline(b: Baseline): string {
   return [
     `## Factory baseline (last ${b.windowDays} days)`,
@@ -126,7 +172,7 @@ export function renderBaseline(b: Baseline): string {
     `| CI duration (min) p50 / p95 (${b.ciDurationMinutes.runs} runs) | ${fmt(b.ciDurationMinutes.p50)} / ${fmt(b.ciDurationMinutes.p95)} |`,
     `| Review duration (min) p50 / p95 (${b.reviewDurationMinutes.runs} runs) | ${fmt(b.reviewDurationMinutes.p50)} / ${fmt(b.reviewDurationMinutes.p95)} |`,
     `| Merge queue ruleset present | ${b.mergeQueue ? "yes" : "no — serial merge fallback"} |`,
-  ].join("\n");
+  ].join("\n") + renderSuccessMetrics(b);
 }
 
 function gh<T>(args: string[]): T {
