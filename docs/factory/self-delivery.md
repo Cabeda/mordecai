@@ -28,6 +28,42 @@ activation. An owner-applied `ready-for-agent` label is an offer. The setup
 workflow must pass before the owner offers work. A successful pilot has an App
 PR, its exact-head CI and Factory Review check, and a manual merge.
 
+## Verifying the Factory Review check
+
+Do not count a green check named `Factory Review` until you have confirmed that
+its run for the pull request's current head came from the enrolled reviewer
+App. In GitHub's PR view, the newest commit is the current head and following
+the `Factory Review` check's **Details** link opens that run; the source
+identity and head are explicit in the Checks API:
+
+```bash
+HEAD="$(gh pr view <PR> --repo <OWNER/REPO> --json headRefOid --jq .headRefOid)"
+gh api "repos/<OWNER/REPO>/commits/$HEAD/check-runs?check_name=Factory%20Review&filter=all&per_page=100" --paginate \
+  --jq '.check_runs[] | {id, name, head_sha, status, conclusion, title: .output.title, app_slug: .app.slug, app_id: .app.id}'
+```
+
+Accept the newest enrolled-App run only when all of these hold:
+
+- `head_sha` exactly equals the freshly read `HEAD` (the full 40-character
+  SHA, not only the short form shown in the PR view);
+- `app_slug` and `app_id` match the enrolled reviewer App: in this bootstrap,
+  the `FACTORY_APP_SLUG` and `FACTORY_APP_ID` repository variables
+  (`mordecai-factory` here); for a split reviewer identity, compare against
+  that reviewer's enrolled slug/id instead. A same-named check from any other
+  App does not count;
+- `status` is `completed`. `conclusion: success` is an approval; `failure`
+  may be a refusal or `title: "Incomplete review"`, never a pass. No run, or
+  a run that has not completed, is pending/missing — not a pass. If several
+  runs qualify, the highest `id` is the current one.
+
+After a new commit lands, `headRefOid` changes and a green run for the
+previous SHA is stale for the current head, even though it remains visible on
+the old commit. Re-read `HEAD` immediately before relying on the check and
+repeat the lookup; a push between the two commands means starting over. For a
+merge-only push the signed review comment may still name the earlier head,
+but the publisher re-issues the check on the new head, so require the new
+exact-head run rather than trusting the old check or the comment alone.
+
 To roll back, pause, cancel any in-flight factory runs, then select the previous
 known-good trusted SHA. Run setup again before resuming. Changes to trusted
 workflow or pin management require an owner-reviewed PR. Restore a workflow
