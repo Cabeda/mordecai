@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { blockKind, blockNotice, type BlockKind } from "./block-report.ts";
 import { changesetMarker } from "./changeset.ts";
 import { loadConfig } from "./config.mjs";
+import { reportDefect, upstreamFeedbackEnabled, type ReportKind } from "./upstream-report.ts";
 
 export type Status = "review" | "blocked";
 
@@ -148,8 +149,34 @@ function main(): number {
     }
   };
 
-  const blocked = (why: string, kind: BlockKind = "technical"): number => {
-    comment([blockNotice(kind, loadConfig().owner, read(dir, "owner-question.json")), summary, why, runUrl ? `Run: ${runUrl}` : ""].filter(Boolean).join("\n\n"));
+  /**
+   * Opt-in, never fatal: reads the config lazily so a broken policy cannot
+   * start failing deliveries that succeeded before the flag existed.
+   */
+  const upstream = (kind: ReportKind): string | null => {
+    let enabled = false;
+    try {
+      enabled = upstreamFeedbackEnabled(loadConfig());
+    } catch {
+      return null;
+    }
+    if (!enabled) return null;
+    const result = reportDefect(kind, {
+      enabled: true,
+      facts: { run: runUrl, workflow: process.env.GITHUB_WORKFLOW ?? "", step: "deliver" },
+    });
+    return result.url ?? null;
+  };
+
+  const blocked = (why: string, kind: BlockKind = "technical", defectKind?: ReportKind): number => {
+    const report = defectKind ? upstream(defectKind) : null;
+    comment([
+      blockNotice(kind, loadConfig().owner, read(dir, "owner-question.json")),
+      summary,
+      why,
+      report ? `Factory feedback: ${report}` : "",
+      runUrl ? `Run: ${runUrl}` : "",
+    ].filter(Boolean).join("\n\n"));
     try {
       gh(["issue", "edit", String(issue), "--repo", repo, "--add-label", "factory:blocked"]);
     } catch {
@@ -173,6 +200,7 @@ function main(): number {
     return blocked(
       ["**Blocked.** The run ended without a deliverable Change.", agentNote].filter(Boolean).join(" "),
       blockKind(read(dir, "status"), agentOutcome, read(dir, "owner-question.json")),
+      "no-deliverable",
     );
   }
 
@@ -208,7 +236,7 @@ function main(): number {
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return blocked(`**Delivery failed.** ${message}`);
+    return blocked(`**Delivery failed.** ${message}`, "technical", "delivery-failed");
   }
 
   if (!plan.openChange) {
@@ -217,6 +245,8 @@ function main(): number {
   if (!existsSync(bodyFile)) {
     return blocked(
       `**Blocked.** The handoff had no Change body, so there is no Change to open. Work is on \`${branch}\`.`,
+      "technical",
+      "no-deliverable",
     );
   }
 

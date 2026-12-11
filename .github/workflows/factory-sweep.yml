@@ -40,7 +40,7 @@ jobs:
 
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: v1
+          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -53,7 +53,7 @@ jobs:
           identities: ${{ secrets.FACTORY_IDENTITIES }}
           legacy-id: ${{ vars.FACTORY_APP_ID }}
           legacy-key: ${{ secrets.FACTORY_APP_KEY }}
-          permissions: '{"contents":"read","pull_requests":"write","issues":"write"}'
+          permissions: '{"contents":"read","pull_requests":"read","issues":"write"}'
       - name: Verify native V2 permissions
         run: node scripts/factory/opencode-permissions.mjs sweeper
 
@@ -62,9 +62,9 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'anthropic/') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'openai/') && secrets.OPENAI_API_KEY || '' }}
+          OPENCODE_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'opencode') && secrets.OPENCODE_API_KEY || '' }}
           MODEL: ${{ vars.FACTORY_MODEL }}
           SWEEP_PROMPT: |
             Run one Sweeper pass over the open Changes in ${{ github.repository }}, following
@@ -78,8 +78,9 @@ jobs:
             For each genuinely stuck Change, after checking nobody already knows — no open Issue
             mentions it, no open `factory/*` Change references it, and you have not filed for it in
             the last seven days — file one Issue with the evidence and an acceptance criterion, label
-            it `factory:explored`, and leave one comment on the Change pointing at the Issue. Oldest
-            first.
+            it `factory:explored`, and leave one comment on the Change pointing at the Issue. Use
+            `gh issue comment <n>` for the PR thread; this token has `issues: write` but no
+            `pull_requests: write`. Oldest first.
 
             You have no authority over any branch and no authority to queue work: you do not push, do
             not modify or close Changes, do not review, and never apply `ready-for-agent`. Promotion

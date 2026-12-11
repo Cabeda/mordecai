@@ -38,7 +38,8 @@ This slice parses configuration only and does not install or activate that adapt
 ## Validate
 
 ```bash
-node factory-kit/src/cli.ts validate --config factory.yaml
+cd factory-kit && npm install   # the one dependency: yaml
+node src/cli.ts validate --config ../factory.yaml
 ```
 
 Exit codes: `0` valid · `3` invalid (every problem printed, one per line) ·

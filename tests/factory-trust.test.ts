@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { ownerOffered } from "../scripts/factory/issue-authority.ts";
 import { completedVerdict } from "../scripts/factory/review-publication.ts";
-import { inspectHandoff, issueBranch, stageHandoff } from "../scripts/factory/trusted-handoff.ts";
+import { inspectHandoff, issueBranch, stageHandoff, assertPublishable } from "../scripts/factory/trusted-handoff.ts";
 
 function fixture(context: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-trust-"));
@@ -72,6 +72,21 @@ test("protected content in candidate history requires owner publication", (conte
   f.commit();
   f.bundle();
   assert.throws(() => inspectHandoff(f.handoff, f.repo, "21", f.base), /Owner publication required/);
+});
+
+test("a repair range may not publish protected paths or links", (context) => {
+  const f = fixture(context);
+  writeFileSync(join(f.repo, "README.md"), "# Updated fixture\n");
+  const clean = f.commit();
+  assert.doesNotThrow(() => assertPublishable(f.repo, f.base, clean));
+  mkdirSync(join(f.repo, ".github"));
+  writeFileSync(join(f.repo, ".github", "settings.yml"), "fixture: true\n");
+  const workflow = f.commit();
+  assert.throws(() => assertPublishable(f.repo, f.base, workflow), /Owner publication required/);
+  rmSync(join(f.repo, ".github"), { recursive: true });
+  symlinkSync(join(f.repo, "README.md"), join(f.repo, "linked.md"));
+  const link = f.commit();
+  assert.throws(() => assertPublishable(f.repo, clean, link), /Owner publication required/);
 });
 
 test("artifact staging rejects a linked file and keeps unrelated files out", (context) => {

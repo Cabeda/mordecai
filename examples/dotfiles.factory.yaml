@@ -49,7 +49,7 @@ roles:
   sweeper:
     permissions:
       contents: read
-      pull_requests: write
+      pull_requests: read
       issues: write
 autonomy:
   promoteIssues: true

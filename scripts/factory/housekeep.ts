@@ -11,7 +11,7 @@
  * and a failed lookup is never treated as evidence that a pull request closed.
  * `--dry-run` prints what would change and touches nothing.
  */
-import { activeAttempts } from "./decisions.ts";
+import { netAttempts } from "./decisions.ts";
 import { loadConfig } from "./config.mjs";
 import { latestSignedVerdict, reviewEntries } from "./verdict-ledger.ts";
 import { execFileSync } from "node:child_process";
@@ -76,6 +76,20 @@ export function behindBase(change: Change): boolean {
   return change.mergeStateStatus === "BEHIND" && /^(factory|opencode)\//.test(change.headRefName);
 }
 
+export interface BranchChange { headRefName: string; state: string }
+
+/**
+ * `factory/*` branches whose Change is already merged or closed. A branch with
+ * an open Change, or with no Change at all, is left alone: an orphan with
+ * history is evidence, not garbage. Deterministic so the old janitor prompt
+ * ("delete orphaned branches") no longer needs a write-capable agent.
+ */
+export function deletableFactoryBranches(branches: string[], changes: BranchChange[]): string[] {
+  const state = new Map(changes.map((change) => [change.headRefName, change.state]));
+  return branches.filter((name) => name.startsWith("factory/") &&
+    ["MERGED", "CLOSED"].includes(state.get(name) ?? ""));
+}
+
 function main(args: string[]): number {
   const dryRun = args.includes("--dry-run");
   const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
@@ -129,6 +143,26 @@ function main(args: string[]): number {
     });
   }
 
+  // 1b. Orphaned factory branches. Deletion is a script, not an agent: the
+  // agent's token no longer carries contents:write (or pull_requests:write,
+  // which can also call the merge endpoint). Only a resolved Change is a
+  // deletion candidate; an open or missing Change stays put.
+  type Ref = { ref: string };
+  const refs = ghJson<Ref[][]>([
+    "api", `repos/${repo}/git/matching-refs/heads/factory/`, "--paginate", "--slurp",
+  ]).flat();
+  const branches = refs.map(({ ref }) => ref.replace(/^refs\/heads\//, ""));
+  type BranchState = { headRefName: string; state: string };
+  const allChanges = ghJson<BranchState[]>([
+    "pr", "list", "--repo", repo, "--state", "all", "--limit", "200", "--json", "headRefName,state",
+  ]);
+  for (const branch of deletableFactoryBranches(branches, allChanges)) {
+    attempt(`delete ${branch}`, () => {
+      console.log(`delete ${branch}: its Change is merged or closed`);
+      gh(["api", "--method", "DELETE", `repos/${repo}/git/refs/heads/${branch}`]);
+    });
+  }
+
   // 2. Changes whose review rounds are spent, and 3. Changes only behind base.
   type RawChange = {
     number: number; reviewDecision: string; labels: Array<{ name: string }>;
@@ -158,8 +192,7 @@ function main(args: string[]): number {
       const detail = ghJson<{ headRefOid: string; comments: Array<{ body: string; author?: { login?: string } }>; reviews: Array<{ body: string; submittedAt: string; author?: { login?: string } }> }>([
         "pr", "view", String(change.number), "--repo", repo, "--json", "headRefOid,comments,reviews",
       ]);
-      const entries = activeAttempts(detail.comments, loadConfig().owner);
-      change.attempts = entries.filter((comment) => comment.body.includes("factory: attempt")).length;
+      change.attempts = netAttempts(detail.comments, loadConfig().owner, "factory: attempt");
       const review = latestSignedVerdict(reviewEntries(detail));
       if ((review?.head === detail.headRefOid && review.verdict === "refuse") || change.mergeStateStatus === "DIRTY") {
         change.reviewDecision = "CHANGES_REQUESTED";

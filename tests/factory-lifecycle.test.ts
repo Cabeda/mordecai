@@ -11,6 +11,10 @@ import {
 import { computeBaseline, successMetrics } from "../scripts/factory/baseline.ts";
 import { applyFactoryEnvOverrides, loadConfig, resolveRole } from "../scripts/factory/config.mjs";
 import { changesetFor, changesetMarker, parseChangeset } from "../scripts/factory/changeset.ts";
+import { latestBlockedBy } from "../scripts/factory/block-report.ts";
+import { netAttempts } from "../scripts/factory/decisions.ts";
+import { deletableFactoryBranches } from "../scripts/factory/housekeep.ts";
+import { permissionExceeds } from "../scripts/factory/role-permissions.mjs";
 import {
   decideFactoryMerge, REQUIRED_CHECKS,
   type FactoryFacts,
@@ -643,12 +647,90 @@ test("review plan picks lenses deterministically and gates parallel dispatch on 
   assert.equal(changed.carryOver, false);
 });
 
+test("patch-id keeps whitespace: an indent-only push cannot inherit an approval", () => {
+  const diff = (indent: string) => [
+    "diff --git a/app.py b/app.py",
+    "index 1111111..2222222 100644",
+    "--- a/app.py",
+    "+++ b/app.py",
+    "@@ -1,2 +1,2 @@",
+    " def f():",
+    `-${indent}return 1`,
+    `+${indent}return 2`,
+    "",
+  ].join("\n");
+  const four = patchIdFromDiff(diff("    "));
+  const two = patchIdFromDiff(diff("  "));
+  assert.match(four ?? "", /^[0-9a-f]{40}$/);
+  assert.notEqual(four, two);
+  // Identical text keeps one identity, so a merge-only head still carries.
+  assert.equal(four, patchIdFromDiff(diff("    ")));
+});
+
+test("a stranger cannot park or resume a Change with a marker", () => {
+  const writers = new Set(["github-actions[bot]", "Cabeda"]);
+  assert.equal(latestBlockedBy([{ body: "<!-- factory:blocked-by:#7 -->", author: "visitor" }], writers), null);
+  assert.equal(latestBlockedBy([{ body: "<!-- factory:blocked-by:#7 -->", author: "github-actions[bot]" }], writers), 7);
+  // Without a writer set the helper stays useful for plain bodies (tests, logs).
+  assert.equal(latestBlockedBy(["<!-- factory:blocked-by:#9 -->"]), 9);
+});
+
+test("only ledger writers can spend or refund an Attempt", () => {
+  const spend = { body: "factory: attempt", author: { login: "github-actions[bot]" } };
+  const guestRefund = { body: "factory:attempt-refund", author: { login: "visitor" } };
+  const guestSpend = { body: "factory: attempt", author: { login: "visitor" } };
+  assert.equal(netAttempts([spend, guestRefund], "Cabeda", "factory: attempt"), 1);
+  assert.equal(netAttempts([spend, guestSpend, guestRefund], "Cabeda", "factory: attempt"), 1);
+  const ownRefund = { body: "factory:attempt-refund", author: { login: "github-actions[bot]" } };
+  assert.equal(netAttempts([spend, ownRefund], "Cabeda", "factory: attempt"), 0);
+});
+
+test("only a resolved factory Change makes its branch deletable", () => {
+  assert.deepEqual(deletableFactoryBranches(
+    ["factory/1-work", "factory/2-work", "factory/3-work", "human"],
+    [
+      { headRefName: "factory/1-work", state: "MERGED" },
+      { headRefName: "factory/2-work", state: "OPEN" },
+      { headRefName: "factory/3-work", state: "CLOSED" },
+    ],
+  ), ["factory/1-work", "factory/3-work"]);
+  assert.deepEqual(deletableFactoryBranches(["factory/4-work"], []), []);
+});
+
+test("the role token check ranks read < write < admin", () => {
+  assert.equal(permissionExceeds("admin", "read"), true);
+  assert.equal(permissionExceeds("write", "read"), true);
+  assert.equal(permissionExceeds("read", "write"), false);
+  assert.equal(permissionExceeds("unknown", "write"), true);
+});
+
+test("runtime materialization is pinned and repair validation runs trusted code", () => {
+  const read = (name: string) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
+  for (const name of ["factory-fix-loop.yml", "factory-issue.yml", "factory-merge.yml"]) {
+    const workflow = read(name);
+    assert.doesNotMatch(workflow, /ref: v1\b/, `${name} must not materialize a floating runtime`);
+  }
+  assert.match(read("factory-fix-loop.yml"), /ref: \$\{\{ vars\.FACTORY_RUNTIME_SHA \}\}/);
+  assert.match(read("factory-merge.yml"), /ref: \$\{\{ vars\.FACTORY_RUNTIME_SHA \}\}/);
+  assert.match(read("factory-issue.yml"), /ref: \$\{\{ env\.RUNTIME_SHA \}\}/);
+  const loop = read("factory-fix-loop.yml");
+  assert.match(loop, /node \.factory-runtime\/scripts\/factory\/round-publication\.ts check-body/);
+  assert.match(loop, /bash \.factory-runtime\/scripts\/factory\/gate\.sh/);
+  assert.match(loop, /trusted-handoff\.ts guard "origin\/\$BRANCH" "\$BRANCH"/);
+  const gate = loop.slice(
+    loop.indexOf("Validate the tree without credentials"),
+    loop.indexOf("Package the round"),
+  );
+  assert.ok(gate.length > 0);
+  assert.doesNotMatch(gate, /GH_TOKEN/);
+});
+
 test("the reviewer workflow fans out per PR and binds head/outcome per instance", () => {
   const workflow = readFileSync(
     new URL("../.github/workflows/factory-reviewer.yml", import.meta.url), "utf8");
   // Cross-PR fan-out: one matrix over the picker's list, bounded concurrency.
   assert.match(workflow, /matrix:\s*\n\s+pr: \$\{\{ fromJSON\(needs\.pick\.outputs\.prs\) \}\}/);
-  assert.match(workflow, /max-parallel: 3/);
+  assert.match(workflow, /max-parallel: \$\{\{ fromJSON\(needs\.pick\.outputs\.cap \|\| '3'\) \}\}/);
   // Per-instance artifacts: parallel instances can never overwrite each other.
   assert.equal((workflow.match(/name: factory-review-\$\{\{ matrix\.pr \}\}/g) ?? []).length, 2);
   // Deterministic pre-pass runs on the trusted runner; the agent is skipped

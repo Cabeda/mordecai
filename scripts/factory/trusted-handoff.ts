@@ -39,6 +39,27 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 const ref = "refs/factory/candidate";
+const PROTECTED = /^(\.github\/|\.gitmodules$|\.factory-runtime(?:\/|$))/;
+
+/**
+ * Reject commits a GitHub App must not publish: workflows, the runtime pin,
+ * links and submodules. Applied to issue delivery and to every repair round,
+ * including paths removed again before the final head.
+ */
+export function assertPublishable(repo: string, base: string, head: string): void {
+  const tip = git(repo, "rev-parse", "--verify", `${head}^{commit}`);
+  git(repo, "merge-base", "--is-ancestor", base, tip);
+  for (const commit of git(repo, "rev-list", `${base}..${tip}`).split("\n").filter(Boolean)) {
+    const paths = git(repo, "diff-tree", "--root", "-m", "-r", "--raw", "--no-commit-id", "--no-renames", "-z", commit).split("\0");
+    for (let index = 0; index + 1 < paths.length; index += 2) {
+      const mode = paths[index].split(" ")[1];
+      const file = paths[index + 1];
+      if (PROTECTED.test(file) || mode === "120000" || mode === "160000") {
+        throw new Error(`Owner publication required for ${JSON.stringify(file)}`);
+      }
+    }
+  }
+}
 
 export function inspectHandoff(dir: string, repo: string, issue: string, base: string): string {
   const branch = issueBranch(issue);
@@ -59,20 +80,7 @@ export function inspectHandoff(dir: string, repo: string, issue: string, base: s
   const commits = git(repo, "rev-list", `${base}..${head}`).split("\n");
   if (head === base || commits.length > 50) throw new Error("Expected 1–50 candidate commits");
 
-  // Check all new commits, including paths removed again before the final head.
-  // GitHub Apps without Workflows scope cannot publish workflows. Keep those
-  // proposals in the retained artifact for the owner.
-  for (const commit of commits) {
-    const paths = git(repo, "diff-tree", "--root", "-m", "-r", "--raw", "--no-commit-id", "--no-renames", "-z", commit).split("\0");
-    for (let index = 0; index + 1 < paths.length; index += 2) {
-      const mode = paths[index].split(" ")[1];
-      const file = paths[index + 1];
-      if (/^(\.github\/|\.gitmodules$|\.factory-runtime(?:\/|$))/.test(file) ||
-          mode === "120000" || mode === "160000") {
-        throw new Error(`Owner publication required for ${JSON.stringify(file)}`);
-      }
-    }
-  }
+  assertPublishable(repo, base, head);
   return head;
 }
 
@@ -81,5 +89,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   if (command === "stage" && args.length === 2) stageHandoff(args[0], args[1]);
   else if (command === "branch" && args.length === 1) console.log(issueBranch(args[0]));
   else if (command === "inspect" && args.length === 4) console.log(inspectHandoff(args[0], args[1], args[2], args[3]));
-  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | branch ISSUE | inspect HANDOFF REPO ISSUE BASE");
+  else if (command === "guard" && args.length === 2) assertPublishable(".", args[0], args[1]);
+  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | branch ISSUE | inspect HANDOFF REPO ISSUE BASE | guard BASE HEAD");
 }

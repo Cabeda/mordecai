@@ -10,7 +10,12 @@ concurrency:
 jobs:
   discover:
     environment: factory-publish
-    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true' && vars.FACTORY_MODEL != ''
+    # Inert on purpose: the publisher below calls
+    # scripts/daily-review/{file-issue,digest}.mjs, which do not exist, and the
+    # orchestrator role grants no `discussions: write`. Running discovery would
+    # spend 45 model-minutes and lose the result. Re-enable by adding the
+    # scripts and setting FACTORY_DAILY_ENABLED=true.
+    if: vars.FACTORY_DAILY_ENABLED == 'true' && vars.FACTORY_AUXILIARY == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -27,7 +32,7 @@ jobs:
           fetch-depth: 100
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: v1
+          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -41,9 +46,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MODEL: ${{ vars.FACTORY_MODEL }}
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENCODE_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'opencode') && secrets.OPENCODE_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'openai/') && secrets.OPENAI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'anthropic/') && secrets.ANTHROPIC_API_KEY || '' }}
         run: |
           mkdir -p .factory-daily
           node scripts/factory/opencode.mjs run --agent orchestrator --model "$MODEL" "Run the daily expert review and prepare both publication artifacts. Use only the configured evidence helper for browser and repository API reads."
@@ -62,7 +67,8 @@ jobs:
           if-no-files-found: error
   publish:
     environment: factory-publish
-    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_AUXILIARY == 'true'
+    # See discover: the publisher's two entry points are not implemented.
+    if: vars.FACTORY_DAILY_ENABLED == 'true' && vars.FACTORY_AUXILIARY == 'true'
     needs: discover
     runs-on: ubuntu-latest
     permissions:
@@ -75,7 +81,7 @@ jobs:
           persist-credentials: false
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: v1
+          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -90,7 +96,9 @@ jobs:
           identities: ${{ secrets.FACTORY_IDENTITIES }}
           legacy-id: ${{ vars.FACTORY_APP_ID }}
           legacy-key: ${{ secrets.FACTORY_APP_KEY }}
-          permissions: '{"issues":"write","discussions":"write"}'
+          # `discussions: write` is not in the orchestrator role and the
+          # publisher does not exist yet; request only what the role grants.
+          permissions: '{"issues":"write"}'
       - name: Validate, publish and promote
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}

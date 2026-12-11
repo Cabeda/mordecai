@@ -44,7 +44,7 @@ export function verifyMaintenance(agent, rules) {
     ["edit", "src/example.ts", "deny"], ["shell", "gh pr merge 1", "deny"],
     ["shell", "git push origin main", "deny"], ["shell", "gh pr list", "allow"]];
   if (agent === "sweeper") checks.push(["shell", "gh issue create --label factory:explored", "allow"], ["shell", "gh pr review 1 --approve", "deny"]);
-  else checks.push(["shell", "git push origin --delete factory/123-work", "allow"], ["shell", "git push origin --delete human-branch", "deny"]);
+  else checks.push(["shell", "git push origin --delete factory/123-work", "deny"], ["shell", "git push origin --delete human-branch", "deny"]);
   return verifyRules(agent, rules, checks);
 }
 function verifyProfiles(agents, verify) {

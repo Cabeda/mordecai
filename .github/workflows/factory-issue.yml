@@ -22,11 +22,14 @@ env:
   RUNNER_IMAGE: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
 
 concurrency:
+  # One run per Issue, not one run for the whole queue: different Issues must
+  # be able to work at once or `limits.concurrentChanges` is decorative. The
+  # claim/lease and the admission rank are what keep the global cap.
   group: >-
     factory-issue-${{
       vars.FACTORY_PAUSED == 'false' &&
       (github.event_name == 'workflow_dispatch' || github.event.label.name == 'ready-for-agent')
-      && 'delivery' || format('noise-{0}', github.run_id)
+      && (github.event.issue.number || inputs.issue) || format('noise-{0}', github.run_id)
     }}
   cancel-in-progress: false
   queue: max
@@ -72,9 +75,12 @@ jobs:
           FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
           FACTORY_RISK_LABELS: ${{ vars.FACTORY_RISK_LABELS }}
           FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
+          # Keep both the heartbeat picker and this admission check on the same
+          # cap; empty falls back to limits.concurrentChanges.
+          FACTORY_MAX_IN_FLIGHT: ${{ vars.FACTORY_MAX_IN_FLIGHT }}
         run: |
           node scripts/factory/issue-authority.ts
-          node scripts/factory/admission.ts --issue "$ISSUE" --max 1
+          node scripts/factory/admission.ts --issue "$ISSUE"
       - name: Reserve the attempt before inference
         id: reserve
         if: steps.admit.outputs.run == 'true'
@@ -133,9 +139,9 @@ jobs:
         continue-on-error: true
         timeout-minutes: 45
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENAI_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'openai/') && secrets.OPENAI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'anthropic/') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENCODE_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'opencode') && secrets.OPENCODE_API_KEY || '' }}
         run: |
           marker="$(openssl rand -hex 24)"
           echo "::stop-commands::$marker"

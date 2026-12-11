@@ -47,17 +47,21 @@ roles:
   sweeper:
     permissions:
       contents: read
-      pull_requests: write
+      pull_requests: read
       issues: write
 autonomy:
   promoteIssues: false
   mergeTwoWayDoors: false
   resolveConflicts: false
 limits:
-  concurrentChanges: 1
+  # Owner-requested concurrency test: two Changes may work at once. Raise
+  # `concurrentChanges` (and `issuesPerDay`) deliberately, and keep the
+  # janitor's FACTORY_MAX_IN_FLIGHT variable at least as high or it becomes
+  # the real cap.
+  concurrentChanges: 2
   concurrentReviews: 3
   attemptsPerTask: 2
-  issuesPerDay: 1
+  issuesPerDay: 4
 experts:
   orchestratorPrompt: .opencode/prompts/daily-orchestrator.md
   lenses:

@@ -13,6 +13,8 @@ import { appendFileSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadConfig } from "./config.mjs";
+import { ledgerWriters } from "./decisions.ts";
 
 export const QUEUED = "factory:explored";
 export const BLOCKED = "factory:blocked";
@@ -38,16 +40,18 @@ export interface IssueSummary {
   number: number;
   createdAt: string;
   labels: Array<{ name: string }>;
-  comments: Array<{ body: string; createdAt: string }>;
+  comments: Array<{ body: string; createdAt: string; author?: string }>;
 }
 
 function hasLabel(issue: IssueSummary, label: string): boolean {
   return issue.labels.some((l) => l.name === label);
 }
 
-function claimIsLive(issue: IssueSummary, now: number): boolean {
+function claimIsLive(issue: IssueSummary, now: number, writers?: ReadonlySet<string>): boolean {
   const last = issue.comments
-    .filter((c) => c.body.includes(CLAIM))
+    // A Claim only counts when a ledger writer posted it; otherwise any
+    // commenter could hold an Issue out of the queue for the full TTL.
+    .filter((c) => (writers ? writers.has(c.author ?? "") : true) && c.body.includes(CLAIM))
     .reduce((newest, c) => Math.max(newest, Date.parse(c.createdAt)), 0);
   return last > 0 && now - last < CLAIM_TTL_MS;
 }
@@ -57,13 +61,18 @@ export function hasOpenChange(issue: IssueSummary, headRefs: string[]): boolean 
   return headRefs.some((ref) => ref.startsWith(`factory/${issue.number}-`));
 }
 
-export function isQueued(issue: IssueSummary, headRefs: string[], now: number): boolean {
+export function isQueued(
+  issue: IssueSummary,
+  headRefs: string[],
+  now: number,
+  writers?: ReadonlySet<string>,
+): boolean {
   return (
     hasLabel(issue, QUEUED) &&
     !hasLabel(issue, BLOCKED) &&
     !hasLabel(issue, HUMAN_QUEUE) &&
     !hasOpenChange(issue, headRefs) &&
-    !claimIsLive(issue, now)
+    !claimIsLive(issue, now, writers)
   );
 }
 
@@ -106,11 +115,12 @@ export function pickNext(
   now: number,
   partition: Lane = { lane: 0, lanes: 1 },
   maxOpen: number = MAX_OPEN_CHANGES,
+  writers?: ReadonlySet<string>,
 ): IssueSummary | null {
   if (openChangeCount(headRefs) >= maxOpen) return null;
   const next = issues
     .filter((issue) => inLane(issue, partition))
-    .filter((issue) => isQueued(issue, headRefs, now))
+    .filter((issue) => isQueued(issue, headRefs, now, writers))
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.number - b.number)[0];
   return next ?? null;
 }
@@ -123,10 +133,18 @@ function gh<T>(args: string[]): T {
 
 function main(): number {
   const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
-  const issues = gh<IssueSummary[]>([
+  type RawIssue = Omit<IssueSummary, "comments"> & {
+    comments: Array<{ body: string; createdAt: string; author?: { login?: string } | null }>;
+  };
+  const issues = gh<RawIssue[]>([
     "issue", "list", "--repo", repo, "--state", "open", "--label", QUEUED,
     "--limit", "200", "--json", "number,createdAt,labels,comments",
-  ]);
+  ]).map((issue) => ({
+    ...issue,
+    comments: issue.comments.map(({ body, createdAt, author }) => ({
+      body, createdAt, author: author?.login ?? "",
+    })),
+  }));
   const changes = gh<Array<{ headRefName: string }>>([
     "pr", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", "headRefName",
   ]);
@@ -135,7 +153,8 @@ function main(): number {
   const lanes = Number(process.env.FACTORY_LANES ?? "1");
   const partition = { lane: Number.isInteger(lane) ? lane : 0, lanes: lanes > 0 ? lanes : 1 };
   const headRefs = changes.map((p) => p.headRefName);
-  const next = pickNext(issues, headRefs, Date.now(), partition);
+  const writers = ledgerWriters(loadConfig().owner);
+  const next = pickNext(issues, headRefs, Date.now(), partition, MAX_OPEN_CHANGES, writers);
   if (!next && openChangeCount(headRefs) >= MAX_OPEN_CHANGES) {
     const message = queueFullMessage(openChangeCount(headRefs), MAX_OPEN_CHANGES);
     // A notice annotation shows on the run page; the summary shows on its first

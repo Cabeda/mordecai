@@ -41,6 +41,7 @@ jobs:
     outputs:
       pr: ${{ steps.pick.outputs.pr }}
       prs: ${{ steps.pick.outputs.prs }}
+      cap: ${{ steps.pick.outputs.cap }}
     steps:
       - name: Require an immutable runtime revision
         run: '[[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]]'
@@ -80,7 +81,7 @@ jobs:
       pull-requests: read
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: ${{ fromJSON(needs.pick.outputs.cap || '3') }}
       matrix:
         pr: ${{ fromJSON(needs.pick.outputs.prs) }}
     outputs:
@@ -147,9 +148,9 @@ jobs:
         env:
           PR: ${{ matrix.pr }}
           HEAD_SHA: ${{ steps.head.outputs.sha }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENAI_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'openai/') && secrets.OPENAI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'anthropic/') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENCODE_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'opencode') && secrets.OPENCODE_API_KEY || '' }}
         run: |
           marker="$(openssl rand -hex 24)"
           echo "::stop-commands::$marker"
@@ -191,7 +192,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: ${{ fromJSON(needs.pick.outputs.cap || '3') }}
       matrix:
         pr: ${{ fromJSON(needs.pick.outputs.prs) }}
     steps:

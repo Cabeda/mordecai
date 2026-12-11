@@ -120,17 +120,20 @@ function main(): number {
     entries: reviewEntries(pr as never),
   }));
 
-  emit(pickReviews(prs.flatMap(nextCandidate), reviewCap()).map((pr) => pr.number));
+  const cap = reviewCap();
+  emit(pickReviews(prs.flatMap(nextCandidate), cap).map((pr) => pr.number), cap);
   return 0;
 }
 
 /**
  * `pr` stays the legacy first pick (single-PR callers); `prs` is the fan-out
- * list the reviewer workflow matrices over. Stdout prints the JSON list.
+ * list the reviewer workflow matrices over. `cap` is the configured fan-out
+ * ceiling, so the workflow's max-parallel follows factory.yaml instead of a
+ * second hardcoded 3.
  */
-function emit(numbers: number[]): void {
+function emit(numbers: number[], cap: number = reviewCap()): void {
   const file = process.env.GITHUB_OUTPUT;
-  if (file) appendFileSync(file, `pr=${numbers[0] ?? ""}\nprs=${JSON.stringify(numbers)}\n`);
+  if (file) appendFileSync(file, `pr=${numbers[0] ?? ""}\nprs=${JSON.stringify(numbers)}\ncap=${cap}\n`);
   else console.log(JSON.stringify(numbers));
 }
 

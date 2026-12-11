@@ -78,7 +78,7 @@ jobs:
           sparse-checkout: scripts/factory
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: v1
+          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
       # admission.ts is TypeScript run by node directly: the picker needs the
       # same Node 24 the other jobs pin, not whatever the image ships.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -131,7 +131,7 @@ jobs:
 
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: v1
+          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -145,6 +145,20 @@ jobs:
           legacy-id: ${{ vars.FACTORY_APP_ID }}
           legacy-key: ${{ secrets.FACTORY_APP_KEY }}
           permissions: '{"contents":"write","pull_requests":"write","issues":"write"}'
+      # The agent gets the same identity with no merge-capable scope. `issues:
+      # write` still lets it comment (the Issues API covers PR threads) and
+      # `contents/pull_requests: read` lets it inspect; a prompt injection can
+      # no longer call the merge endpoint or delete a branch. Branch cleanup
+      # moved to housekeep.ts, which runs above under the full token.
+      - name: Mint a comment-only token for the agent
+        id: agent-token
+        uses: Cabeda/mordecai/.github/actions/factory-token@v1
+        with:
+          role: janitor
+          identities: ${{ secrets.FACTORY_IDENTITIES }}
+          legacy-id: ${{ vars.FACTORY_APP_ID }}
+          legacy-key: ${{ secrets.FACTORY_APP_KEY }}
+          permissions: '{"contents":"read","pull_requests":"read","issues":"write"}'
       - name: Nudge Blocked Issues that have waited seven days
         # Arithmetic, not judgement, so it is a script with a test and not a line
         # of the agent's prompt: the agent posted "no human in 7 days" after one.
@@ -175,19 +189,20 @@ jobs:
         # Advisory, not a gate: see factory-issue.yml for why.
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          GH_TOKEN: ${{ steps.agent-token.outputs.token }}
+          OPENAI_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'openai/') && secrets.OPENAI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'anthropic/') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENCODE_API_KEY: ${{ contains(format('{0},{1}', vars.FACTORY_MODEL, vars.FACTORY_MODEL_CHAIN), 'opencode') && secrets.OPENCODE_API_KEY || '' }}
           MODEL: ${{ vars.FACTORY_MODEL }}
           JANITOR_PROMPT: |
             Run one janitor pass over the factory's runtime state, following
-            `.opencode/agents/janitor.md`: reclaim stale Claims, delete `factory/*` branches whose
-            Change is merged or closed, and comment on `factory:review` Changes that have gone stale.
+            `.opencode/agents/janitor.md`: reclaim stale Claims and comment on
+            `factory:review` Changes that have gone stale. Branch cleanup is
+            deterministic and already ran above; do not delete branches.
             Do not comment on Blocked Issues: a script already did, when it was due. Do nothing when there is nothing to do.
             Never touch a human branch, never merge, never open an Issue.
-        # Checkout persists no credentials. Resolve branch deletion through gh's
-        # helper using only this step's installation token; no token in the URL.
+        # The agent token is comment-only (issues: write). PR threads are
+        # Issues for the comments API; use `gh issue comment <n>` rather than
+        # `gh pr comment`, which needs pull_requests: write.
         run: |
-          gh auth setup-git --hostname github.com
           node scripts/factory/opencode.mjs run --agent janitor --model "$MODEL" "$JANITOR_PROMPT"

@@ -27,8 +27,21 @@ export function setupProblems(config, rules, appId) {
   if (!checks.some((check) => check.context === "Factory Review" && check.integration_id === Number(appId))) {
     problems.push("Require Factory Review from the configured Reviewer App on the default branch");
   }
-  if (config.autonomy?.mergeTwoWayDoors || config.limits?.concurrentChanges !== 1) {
-    problems.push("Bootstrap requires manual merges and exactly one active change");
+  // Manual merges are the bootstrap invariant. Concurrency is an owner
+  // setting: one is the starting point, but a deliberate higher cap must not
+  // make setup report a failure (the runtime's own policy now runs at two).
+  if (config.autonomy?.mergeTwoWayDoors) {
+    problems.push("Bootstrap requires manual merges");
+  }
+  const concurrent = config.limits?.concurrentChanges;
+  if (!Number.isInteger(concurrent) || concurrent < 1 || concurrent > 10) {
+    problems.push("Configure concurrentChanges between 1 and 10");
+  }
+  // Opt-in feedback is dead without the grant; the runtime only warns, so
+  // setup is the one place an owner can see it before the first real defect.
+  if (config.feedback?.reportFactoryDefects === true &&
+      config.roles?.implementer?.permissions?.discussions !== "write") {
+    problems.push("feedback.reportFactoryDefects requires discussions: write on the implementer role");
   }
   return problems;
 }
@@ -38,10 +51,24 @@ function main() {
   if (!GITHUB_REPOSITORY || !DEFAULT_BRANCH || !REVIEWER_APP_ID) throw new Error("Missing GitHub setup context");
   const gh = (...args) => JSON.parse(execFileSync("gh", ["api", ...args], { encoding: "utf8" }));
   const rules = gh(`repos/${GITHUB_REPOSITORY}/rules/branches/${encodeURIComponent(DEFAULT_BRANCH)}`);
-  const problems = setupProblems(loadConfig(), rules, REVIEWER_APP_ID);
+  const config = loadConfig();
+  const problems = setupProblems(config, rules, REVIEWER_APP_ID);
   const labels = gh("--paginate", "--slurp", `repos/${GITHUB_REPOSITORY}/labels`).flat().map((label) => label.name);
   for (const label of DELIVERY_LABELS) if (!labels.includes(label)) problems.push(`Create the ${label} label`);
   if ((FACTORY_REVIEW_KEY ?? "").length < 32) problems.push("Configure a separate repository review signing key");
+  if (config.feedback?.reportFactoryDefects === true) {
+    const [owner, name] = GITHUB_REPOSITORY.split("/");
+    const query = "query($o:String!,$n:String!){repository(owner:$o,name:$n){hasDiscussionsEnabled discussionCategories(first:100){nodes{name}}}}";
+    try {
+      const repository = gh("graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`).data.repository;
+      if (!repository.hasDiscussionsEnabled) console.warn("feedback.reportFactoryDefects is on but Discussions are disabled");
+      else if (!repository.discussionCategories.nodes.some((category) => category.name === "Factory feedback")) {
+        console.warn('feedback.reportFactoryDefects is on but the "Factory feedback" discussion category is missing');
+      }
+    } catch (error) {
+      console.warn(`Could not verify Discussions: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   for (const problem of problems) console.error(problem);
   if (problems.length) process.exitCode = 1;
   else console.log("App permissions, labels, protected branch and review signing are configured.");

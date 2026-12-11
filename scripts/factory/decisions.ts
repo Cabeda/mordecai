@@ -35,6 +35,16 @@ export function activeAttempts<T extends Comment>(comments: T[], owner: string):
 }
 
 /**
+ * Identities allowed to write the ledger markers: the owner and the App's role
+ * logins. A marker from anyone else is prose, not a budget mutation — a public
+ * repository lets any commenter post the literal, and an unscoped count made
+ * the round budget both forgeable and refundable from outside the factory.
+ */
+export function ledgerWriters(owner: string): Set<string> {
+  return new Set([owner, ...unblockPublishers()]);
+}
+
+/**
  * Net Attempts against a budget: substantive attempts minus mechanical refunds.
  *
  * A round that dies before producing a reply (provider outage, step limit,
@@ -43,8 +53,13 @@ export function activeAttempts<T extends Comment>(comments: T[], owner: string):
  * posts `factory:attempt-refund` when it retries such a round; the refund is
  * capped in the workflow (three per window), so this cannot loop forever.
  */
-export function netAttempts<T extends Comment>(comments: T[], owner: string, marker: string): number {
-  const active = activeAttempts(comments, owner);
+export function netAttempts<T extends Comment>(
+  comments: T[],
+  owner: string,
+  marker: string,
+  writers: ReadonlySet<string> = ledgerWriters(owner),
+): number {
+  const active = activeAttempts(comments, owner).filter((c) => writers.has(c.author?.login ?? ""));
   const spent = active.filter((c) => (c.body ?? "").includes(marker)).length;
   const refunded = active.filter((c) => (c.body ?? "").includes("factory:attempt-refund")).length;
   return Math.max(0, spent - refunded);
@@ -55,6 +70,7 @@ function main(): void {
   const { owner } = config;
   const publishers = [owner, "github-actions[bot]", "convocarados-factory[bot]",
     ...Object.keys(config.roles).map(role => resolveRole(config, role).login)];
+  const writerSet = new Set(publishers);
   const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
   const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" }).trim();
   const get = (endpoint: string) => JSON.parse(gh("api", `repos/${repo}/${endpoint}`, "--paginate", "--slurp")).flat();
@@ -112,7 +128,8 @@ function main(): void {
     if (held && !pending) {
       const blocker = latestBlockedBy(comments
         .filter((comment: { created_at: string }) => !lastRemoval || comment.created_at > lastRemoval)
-        .map((comment: { body: string }) => comment.body));
+        .map((comment: { body: string; user: { login: string } }) => ({ body: comment.body, author: comment.user.login })),
+        writerSet);
       if (blocker) {
         const [blockerIssue] = get(`issues/${blocker}`);
         if (blockerIssue?.state === "closed") {
@@ -125,7 +142,8 @@ function main(): void {
               gh("issue", "edit", String(issue.number), "--repo", repo, "--add-label", pendingLabel);
             }
             const ack = `<!-- factory:unblocked:${blocker} -->`;
-            if (!comments.some((comment: { body: string }) => comment.body.includes(ack))) {
+            if (!comments.some((comment: { body: string; user: { login: string } }) =>
+              writerSet.has(comment.user.login) && comment.body.includes(ack))) {
               gh("issue", "comment", String(issue.number), "--repo", repo, "--body", `${ack}\nBlocker #${blocker} is closed. Resuming this work with a renewed attempt budget.`);
             }
             for (const label of heldLabels) {
@@ -138,7 +156,8 @@ function main(): void {
       }
     }
     const marker = `<!-- factory:decision:${lastBlock?.id ?? issue.number} -->`;
-    let notified = comments.some((comment: { body: string }) => comment.body.includes(marker));
+    let notified = comments.some((comment: { body: string; user: { login: string } }) =>
+      writerSet.has(comment.user.login) && comment.body.includes(marker));
     if (!notified && issue.pull_request && lastBlock?.label?.name === "needs-human") {
       const [pr] = get(`pulls/${issue.number}`);
       notified = hasOwnerMergeNotice(pr.head.sha, comments.map((comment: { body: string; created_at?: string; user: { login: string } }) =>

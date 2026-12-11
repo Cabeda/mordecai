@@ -9,7 +9,7 @@
 #   * it only DISPATCHES — it edits, comments on and labels nothing;
 #   * it dispatches only the four workflows listed below, never itself;
 #   * it skips a workflow that already has a run waiting to start, so a burst of
-#     events leaves at most one queued run per workflow (one per lane for the Fixer);
+#     events leaves at most one queued run per workflow;
 #   * the dispatched workflow picks its own work and exits when there is none.
 #
 # Why `workflow_dispatch` and not `repository_dispatch`: the agent action
@@ -18,13 +18,11 @@
 # type") and was delivered as Blocked.
 #
 # Needs: GH_TOKEN with actions:write and issues:read, GITHUB_REPOSITORY.
-# Env:   FACTORY_PAUSED (stop everything), FACTORY_REF (default: main),
-#        FACTORY_LANES (default: 3).
+# Env:   FACTORY_PAUSED (stop everything), FACTORY_REF (default: main).
 set -euo pipefail
 
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 ref="${FACTORY_REF:-main}"
-lanes="${FACTORY_LANES:-3}"
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 if [ "${FACTORY_PAUSED:-}" = "true" ]; then
