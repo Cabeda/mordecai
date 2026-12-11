@@ -55,9 +55,11 @@ this job does not hold.
 
 ## Detectors (v1)
 
-`deliver.ts` on the issue-delivery path only. Deliveries on the fix path
-(`factory-fix.yml`) mint a narrower permission subset by design and are
-skipped with a warning, not widened.
+`deliver.ts`, on every delivery path. The issue workflow mints the role
+profile, which carries `discussions: write` once the owner grants it. The fix
+workflow (`factory-fix.yml`) mints a narrower subset by design, so a report
+from a repair round is denied and becomes one step-summary warning instead of
+a Discussion.
 
 | `kind` | Observed when |
 |---|---|
@@ -121,17 +123,18 @@ disabled, the category is missing, or the token lacks `discussions: write`, the
 detector writes one line to the step summary and returns. Same rule already
 stated at `opencode.mjs:49-50`: telemetry that gates is telemetry nobody keeps.
 
-Capped at 3 reports per consumer per day, counting only discussions that carry
-a fingerprint — human threads in the category never consume the cap. A closed
-Discussion is a human's "no" for that defect.
+A closed Discussion is a human's "no" for that defect, and the detector stays
+silent until it is reopened. One open thread per defect is the whole volume
+control: repeats edit `count` instead of creating another thread.
 
 ## Verifiability
 
 `doctor.mjs` checks the three owner actions: it fails setup when the role
-profile or the App installation lacks `discussions: write`, and warns when the
-repository API reports Discussions disabled or the category missing. Without
-it, a consumer cannot tell "off" from "on and broken" until the first real
-defect.
+profile or the App installation lacks `discussions: write`, or when either
+read fails, and warns when the repository API reports Discussions disabled or
+the category missing. The installation is read in the `implementer` setup job,
+because that is the identity the delivery mint uses — the `reviewer` job checks
+the signing key instead.
 
 ## Tests
 
@@ -139,10 +142,10 @@ defect.
 - fingerprint is stable across consumers, runs and steps.
 - matching reads the body fingerprint: a human thread is not matched, a closed
   thread suppresses the defect.
-- the daily cap counts fingerprint-bearing reports only.
 - the flag is off when absent or non-boolean, on only for boolean `true`.
-- `doctor` fails when the role or the installation cannot write Discussions,
-  and warns when Discussions or the category is missing.
+- `doctor` fails when the role or the installation cannot write Discussions
+  and when a read fails; it warns when Discussions or the category is missing.
+  Its main path is exercised against a fake `gh` for both failure and pass.
 - `deliver.ts` with the flag on: an owner-decision block and a cancelled agent
   post the notice and file nothing; a failed label files one report.
 - reporting is inert when off, and a `gh` failure becomes one warning.

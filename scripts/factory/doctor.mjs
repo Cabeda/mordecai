@@ -47,31 +47,39 @@ export function feedbackProblems(config, permissions, repository) {
   if (config.feedback?.reportFactoryDefects !== true) return { problems, warnings };
   // The role profile is not enough: factory-token requests every role
   // permission, and GitHub rejects the mint when the App lacks the grant.
-  if (permissions && permissions.discussions !== "write") {
+  // An unreadable installation is a problem, not a warning: a green setup
+  // check must not hide a mint that fails on the next delivery.
+  if (!permissions) problems.push("Could not read the App installation permissions");
+  else if (permissions.discussions !== "write") {
     problems.push("Grant the App installation discussions: write before enabling feedback.reportFactoryDefects");
   }
-  if (repository) {
-    if (!repository.hasDiscussionsEnabled) {
-      warnings.push("feedback.reportFactoryDefects is on but Discussions are disabled");
-    } else if (!repository.discussionCategories?.nodes?.some((category) => category.name === "Factory feedback")) {
-      warnings.push('feedback.reportFactoryDefects is on but the "Factory feedback" discussion category is missing');
-    }
+  if (!repository || !("hasDiscussionsEnabled" in repository)) {
+    problems.push("Could not read the repository Discussions settings");
+  } else if (!repository.hasDiscussionsEnabled) {
+    warnings.push("feedback.reportFactoryDefects is on but Discussions are disabled");
+  } else if (!repository.discussionCategories?.nodes?.some((category) => category.name === "Factory feedback")) {
+    warnings.push('feedback.reportFactoryDefects is on but the "Factory feedback" discussion category is missing');
   }
   return { problems, warnings };
 }
 
 function main() {
-  const { GITHUB_REPOSITORY, DEFAULT_BRANCH, REVIEWER_APP_ID, FACTORY_REVIEW_KEY } = process.env;
+  const { GITHUB_REPOSITORY, DEFAULT_BRANCH, REVIEWER_APP_ID, FACTORY_REVIEW_KEY, FACTORY_DOCTOR_ROLE } = process.env;
   if (!GITHUB_REPOSITORY || !DEFAULT_BRANCH || !REVIEWER_APP_ID) throw new Error("Missing GitHub setup context");
+  // The matrix mints one identity per job. The signing key belongs to the
+  // reviewer App; the feedback checks must read the implementer App, because
+  // that is the role the delivery mint and the detector use.
+  const role = FACTORY_DOCTOR_ROLE ?? "reviewer";
   const gh = (...args) => JSON.parse(execFileSync("gh", ["api", ...args], { encoding: "utf8" }));
   const rules = gh(`repos/${GITHUB_REPOSITORY}/rules/branches/${encodeURIComponent(DEFAULT_BRANCH)}`);
   const config = loadConfig();
   const problems = setupProblems(config, rules, REVIEWER_APP_ID);
   const labels = gh("--paginate", "--slurp", `repos/${GITHUB_REPOSITORY}/labels`).flat().map((label) => label.name);
   for (const label of DELIVERY_LABELS) if (!labels.includes(label)) problems.push(`Create the ${label} label`);
-  if ((FACTORY_REVIEW_KEY ?? "").length < 32) problems.push("Configure a separate repository review signing key");
-  let verified = true;
-  if (config.feedback?.reportFactoryDefects === true) {
+  if (role === "reviewer" && (FACTORY_REVIEW_KEY ?? "").length < 32) {
+    problems.push("Configure a separate repository review signing key");
+  }
+  if (role === "implementer" && config.feedback?.reportFactoryDefects === true) {
     const [owner, name] = GITHUB_REPOSITORY.split("/");
     const query = "query($o:String!,$n:String!){repository(owner:$o,name:$n){hasDiscussionsEnabled discussionCategories(first:100){nodes{name}}}}";
     let permissions = null;
@@ -81,13 +89,11 @@ function main() {
       // endpoint needs an App JWT, which this job does not hold.
       permissions = gh("installation").permissions;
     } catch (error) {
-      verified = false;
       console.warn(`Could not verify the App installation: ${error instanceof Error ? error.message : String(error)}`);
     }
     try {
       repository = gh("graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`).data.repository;
     } catch (error) {
-      verified = false;
       console.warn(`Could not verify Discussions: ${error instanceof Error ? error.message : String(error)}`);
     }
     const feedback = feedbackProblems(config, permissions, repository);
@@ -96,8 +102,7 @@ function main() {
   }
   for (const problem of problems) console.error(problem);
   if (problems.length) process.exitCode = 1;
-  else if (verified) console.log("App permissions, labels, protected branch and review signing are configured.");
-  else console.log("Configured what could be read; the feedback checks were not verified.");
+  else console.log("App permissions, labels, protected branch and review signing are configured.");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();

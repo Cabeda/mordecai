@@ -7,18 +7,17 @@ import { test } from "node:test";
 import { loadConfig } from "../scripts/factory/config.mjs";
 import { feedbackProblems, setupProblems } from "../scripts/factory/doctor.mjs";
 import {
-  buildReport, CATEGORY, decideReport, MAX_PER_DAY, publishReport, reportBody, reportDefect,
+  buildReport, CATEGORY, decideReport, publishReport, reportBody, reportDefect,
   reportedCount, reportedFingerprint, reportTitle, upstreamFeedbackEnabled,
   type ExistingDiscussion,
 } from "../scripts/factory/upstream-report.ts";
 
-const today = "2026-12-11";
 process.env.GITHUB_REPOSITORY ??= "o/r";
 
 const facts = { run: "https://github.com/o/r/actions/runs/1", workflow: "factory-issue", step: "deliver" };
 
 function discussion(overrides: Partial<ExistingDiscussion> = {}): ExistingDiscussion {
-  return { id: "D_1", number: 7, title: "", body: "", closed: false, createdAt: `${today}T08:00:00Z`, ...overrides };
+  return { id: "D_1", number: 7, title: "", body: "", closed: false, createdAt: "2026-12-11T08:00:00Z", ...overrides };
 }
 
 test("the payload carries exactly the allowlisted fields", () => {
@@ -52,33 +51,22 @@ test("the body is one sentence and the JSON, and the count round-trips", () => {
 test("an open report aggregates and matching reads the fingerprint, not the title", () => {
   const report = buildReport("delivery-failed", facts)!;
   const open = discussion({ title: reportTitle(report), body: reportBody({ ...report, count: 2 }) });
-  const update = decideReport(report, [open], today);
+  const update = decideReport(report, [open]);
   assert.equal(update.action, "update");
   assert.equal(update.action === "update" && update.report.count, 3);
 
   // A human's Discussion with our title but no fingerprint is never matched.
   const human = discussion({ title: reportTitle(report) });
-  assert.equal(decideReport(report, [human], today).action, "create");
+  assert.equal(decideReport(report, [human]).action, "create");
 });
 
 test("a closed thread is a human no for the defect", () => {
   const report = buildReport("delivery-failed", facts)!;
   const closed = discussion({ title: reportTitle(report), body: reportBody(report), closed: true });
-  assert.equal(decideReport(report, [closed], today).action, "skip");
+  assert.equal(decideReport(report, [closed]).action, "skip");
   // A human thread that merely quotes our title is not the defect's thread.
   const quoted = discussion({ title: reportTitle(report), body: "I saw this once" });
-  assert.equal(decideReport(report, [quoted], today).action, "create");
-});
-
-test("the daily cap counts only reports, not every discussion", () => {
-  const report = buildReport("delivery-failed", facts)!;
-  const human = Array.from({ length: MAX_PER_DAY }, (_, index) =>
-    discussion({ number: 100 + index, title: `human thread ${index}` }));
-  assert.equal(decideReport(report, human, today).action, "create");
-  const reports = Array.from({ length: MAX_PER_DAY }, (_, index) =>
-    discussion({ number: 200 + index, body: reportBody({ ...report, fingerprint: `${report.fingerprint}:${index}` }) }));
-  assert.equal(decideReport(report, reports, today).action, "skip");
-  assert.equal(decideReport(report, reports, "2026-12-10").action, "create");
+  assert.equal(decideReport(report, [quoted]).action, "create");
 });
 
 test("the flag is a committed boolean and anything else is off", () => {
@@ -123,6 +111,9 @@ test("doctor fails when the installation cannot write Discussions and warns on r
 
   assert.match(feedbackProblems(config, {}, repository).problems.join("\n"), /installation discussions: write/);
   assert.deepEqual(feedbackProblems(config, ready, repository).problems, []);
+  // Unreadable is a failure, never a green check.
+  assert.match(feedbackProblems(config, null, repository).problems.join("\n"), /Could not read the App installation/);
+  assert.match(feedbackProblems(config, ready, null).problems.join("\n"), /Could not read the repository Discussions/);
   assert.match(feedbackProblems(config, ready, { hasDiscussionsEnabled: false }).warnings.join("\n"), /disabled/);
   assert.match(feedbackProblems(config, ready,
     { hasDiscussionsEnabled: true, discussionCategories: { nodes: [] } }).warnings.join("\n"), /category/);
@@ -130,17 +121,90 @@ test("doctor fails when the installation cannot write Discussions and warns on r
   assert.deepEqual(feedbackProblems({}, {}, null), { problems: [], warnings: [] });
 });
 
+test("doctor's main path fails when the installation is unreadable or lacks the grant", () => {
+  const temp = mkdtempSync(join(tmpdir(), "mordecai-doctor-"));
+  const bin = join(temp, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env node
+import { readFileSync } from "node:fs";
+const args = process.argv.slice(2).filter((arg) => arg !== "api");
+const fixture = JSON.parse(readFileSync(process.env.GH_FIXTURE, "utf8"));
+if (args.some((arg) => arg.includes("/rules/branches/"))) console.log(JSON.stringify(fixture.rules));
+else if (args.includes("--paginate") || args.some((arg) => arg.endsWith("/labels"))) {
+  console.log(JSON.stringify([fixture.labels.map((name) => ({ name }))]));
+}
+else if (args.includes("installation")) console.log(JSON.stringify(fixture.installation));
+else if (args.includes("graphql")) console.log(JSON.stringify({ data: { repository: fixture.repository } }));
+else process.exit(1);
+`);
+  chmodSync(join(bin, "gh"), 0o755);
+  writeFileSync(join(temp, "factory.yaml"), [
+    "identity: master",
+    "identities:",
+    "  master:",
+    "    login: factory[bot]",
+    "roles:",
+    "  implementer:",
+    "    permissions:",
+    "      discussions: write",
+    "  reviewer:",
+    "    permissions: {}",
+    "autonomy:",
+    "  mergeTwoWayDoors: false",
+    "limits:",
+    "  concurrentChanges: 1",
+    "feedback:",
+    "  reportFactoryDefects: true",
+    "",
+  ].join("\n"));
+
+  const rules = [
+    { type: "pull_request", parameters: { required_approving_review_count: 0 } },
+    { type: "update" },
+    { type: "required_status_checks", parameters: { required_status_checks: [
+      { context: "CI", integration_id: 15368 },
+      { context: "Factory Review", integration_id: 123 },
+    ] } },
+  ];
+  const labels = ["ready-for-agent", "factory:review", "factory:blocked", "needs-human"];
+  const repository = { hasDiscussionsEnabled: true, discussionCategories: { nodes: [{ name: CATEGORY }] } };
+  const run = (fixture: unknown) => {
+    const file = join(temp, "fixture.json");
+    writeFileSync(file, JSON.stringify(fixture));
+    return spawnSync(process.execPath, [join(process.cwd(), "scripts/factory/doctor.mjs")], {
+      cwd: temp, encoding: "utf8", env: {
+        ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_FIXTURE: file,
+        GITHUB_REPOSITORY: "fixture/factory", DEFAULT_BRANCH: "main", REVIEWER_APP_ID: "123",
+        FACTORY_REVIEW_KEY: "x".repeat(32), FACTORY_DOCTOR_ROLE: "implementer",
+      },
+    });
+  };
+
+  const missingGrant = run({ rules, labels, installation: { permissions: {} }, repository });
+  assert.equal(missingGrant.status, 1);
+  assert.match(missingGrant.stderr, /installation discussions: write/);
+  assert.doesNotMatch(missingGrant.stdout, /are configured/);
+
+  const unreadable = run({ rules, labels, installation: { permissions: { discussions: "write" } }, repository: null });
+  assert.equal(unreadable.status, 1);
+  assert.match(unreadable.stderr, /Could not read the repository Discussions/);
+
+  const ok = run({ rules, labels, installation: { permissions: { discussions: "write" } }, repository });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /are configured/);
+});
+
 test("reporting is inert when the flag is off and never throws when it fails", () => {
   let calls = 0;
   const run = (args: string[]) => { calls += 1; return JSON.stringify({ data: {} }); };
-  assert.deepEqual(reportDefect("delivery-failed", { enabled: false, facts, today, run }), {});
+  assert.deepEqual(reportDefect("delivery-failed", { enabled: false, facts, run }), {});
   assert.equal(calls, 0);
 
-  const disabled = reportDefect("delivery-failed", { enabled: true, facts, today, run });
+  const disabled = reportDefect("delivery-failed", { enabled: true, facts, run });
   assert.match(disabled.warning ?? "", /Discussions are disabled/);
 
   const broken = reportDefect("delivery-failed", {
-    enabled: true, facts, today, run: () => { throw new Error("gh: permission denied"); },
+    enabled: true, facts, run: () => { throw new Error("gh: permission denied"); },
   });
   assert.match(broken.warning ?? "", /permission denied/);
 });
@@ -158,12 +222,12 @@ test("a first report creates the discussion, a repeat edits its count", () => {
     if (query.includes("discussions(first")) {
       return JSON.stringify({ data: { repository: { discussions: { nodes: [{
         id: "D_9", number: 9, title: reportTitle(report), body: reportBody({ ...report, count: 1 }),
-        closed: false, createdAt: `${today}T09:00:00Z`,
+        closed: false, createdAt: "2026-12-11T09:00:00Z",
       }] } } } });
     }
     return JSON.stringify({ data: { updateDiscussion: { discussion: { url: "https://github.com/o/r/discussions/9" } } } });
   };
-  const result = publishReport(report, today, run);
+  const result = publishReport(report, run);
   assert.equal(result.url, "https://github.com/o/r/discussions/9");
 
   const empty = (args: string[]) => {
@@ -172,7 +236,7 @@ test("a first report creates the discussion, a repeat edits its count", () => {
     if (query.includes("discussions(first")) return JSON.stringify({ data: { repository: { discussions: { nodes: [] } } } });
     return JSON.stringify({ data: { createDiscussion: { discussion: { url: "https://github.com/o/r/discussions/10" } } } });
   };
-  assert.equal(publishReport(report, today, empty).url, "https://github.com/o/r/discussions/10");
+  assert.equal(publishReport(report, empty).url, "https://github.com/o/r/discussions/10");
 });
 
 const FAKE_GH = `#!/usr/bin/env node

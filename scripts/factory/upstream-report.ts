@@ -35,7 +35,6 @@ const POINTS: Record<ReportKind, { path: string; symbol: string }> = {
 };
 
 export const CATEGORY = "Factory feedback";
-export const MAX_PER_DAY = 3;
 
 export function buildReport(kind: ReportKind, facts: DefectFacts, count = 1): DefectReport | null {
   const point = POINTS[kind];
@@ -103,11 +102,7 @@ export type Decision =
   | { action: "skip"; reason: string };
 
 /** Closed is a human's "no" for that exact revision. Open aggregates. */
-export function decideReport(
-  report: DefectReport,
-  existing: ExistingDiscussion[],
-  today: string,
-): Decision {
+export function decideReport(report: DefectReport, existing: ExistingDiscussion[]): Decision {
   const matches = existing.filter((entry) => reportedFingerprint(entry.body) === report.fingerprint);
   if (matches.some((entry) => entry.closed)) return { action: "skip", reason: "closed by a human" };
   const open = matches.find((entry) => !entry.closed);
@@ -115,9 +110,6 @@ export function decideReport(
     const count = (reportedCount(open.body) || report.count) + 1;
     return { action: "update", number: open.number, report: { ...report, count } };
   }
-  const createdToday = existing.filter((entry) =>
-    entry.createdAt.startsWith(today) && reportedFingerprint(entry.body)).length;
-  if (createdToday >= MAX_PER_DAY) return { action: "skip", reason: `daily cap ${MAX_PER_DAY}` };
   return { action: "create" };
 }
 
@@ -166,7 +158,6 @@ function graphql(run: Run, query: string, fields: Record<string, string>): any {
 
 export function publishReport(
   report: DefectReport,
-  today: string,
   run: Run = (args) => execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }),
 ): PublishResult {
   const repo = process.env.GITHUB_REPOSITORY ?? "";
@@ -191,7 +182,7 @@ export function publishReport(
     return { warning: `upstream feedback skipped: ${brief(error)}` };
   }
 
-  const decision = decideReport(report, existing, today);
+  const decision = decideReport(report, existing);
   if (decision.action === "skip") return { warning: `upstream feedback not filed: ${decision.reason}` };
 
   try {
@@ -232,7 +223,6 @@ function stepSummary(line: string): void {
 export interface ReportContext {
   enabled: boolean;
   facts?: DefectFacts;
-  today?: string;
   run?: Run;
 }
 
@@ -243,7 +233,7 @@ export function reportDefect(kind: ReportKind, context: ReportContext): PublishR
   try {
     const report = buildReport(kind, context.facts ?? {});
     result = report
-      ? publishReport(report, context.today ?? new Date().toISOString().slice(0, 10), context.run)
+      ? publishReport(report, context.run)
       : { warning: "upstream feedback skipped: no known call site" };
   } catch (error) {
     result = { warning: `upstream feedback skipped: ${brief(error)}` };
