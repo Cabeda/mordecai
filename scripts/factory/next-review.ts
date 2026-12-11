@@ -4,19 +4,14 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  latestReview,
+  coversHead,
+  latestSignedVerdict,
   type ReviewEntry,
   reviewEntries,
-  reviewedAt,
-  type SignatureCheck,
-  signedVerifier,
-} from "./automerge-eligibility.ts";
+} from "./verdict-ledger.ts";
 import { loadConfig } from "./config.mjs";
 import { currentPatchId } from "./patch-id.ts";
 
-/** Only a marker the Reviewer's job could sign counts, even for picking. */
-const verify: SignatureCheck = (head, verdict, signature, patchId) =>
-  signedVerifier(process.env.FACTORY_APP_KEY ?? "")(head, verdict, signature, patchId);
 
 export interface ReviewCandidate {
   number: number;
@@ -38,7 +33,7 @@ export interface ReviewCandidate {
  */
 export function needsReview(pr: ReviewCandidate): boolean {
   return pr.hasPublishedCheck === false
-    || !reviewedAt(pr.entries ?? [], pr.headRefOid, verify, pr.headPatchId);
+    || !coversHead(latestSignedVerdict(pr.entries ?? []), pr.headRefOid, pr.headPatchId);
 }
 
 export function pickReviews(candidates: ReviewCandidate[], cap = 3): ReviewCandidate[] {
@@ -77,7 +72,7 @@ function main(): number {
     if (pilot && !pr.headRefName.startsWith(`factory/${pilot}-`)) return [];
     // Patch-id fetch only where carry-over can matter: a signed review exists
     // for a different head. Everywhere else the exact-head predicate decides.
-    const latest = latestReview(pr.entries ?? [], verify);
+    const latest = latestSignedVerdict(pr.entries ?? []);
     if (latest?.patchId && !pr.headRefOid.startsWith(latest.head)) {
       pr = { ...pr, headPatchId: currentPatchId(repo, pr.number) };
     }

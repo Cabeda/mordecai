@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { latestReview, reviewEntries, signedMessage, signedVerifier } from "./automerge-eligibility.ts";
+import { latestSignedVerdict, reviewEntries, signedMessage, signedVerifier } from "./verdict-ledger.ts";
 import { currentPatchId } from "./patch-id.ts";
 
 const sha = /^[a-f0-9]{40}$/;
@@ -33,7 +33,7 @@ function main(): void {
       throw error;
     }
   };
-  const latest = latestReview(reviewEntries(pr), signedVerifier(FACTORY_REVIEW_KEY));
+  const latest = latestSignedVerdict(reviewEntries(pr), { verify: signedVerifier(FACTORY_REVIEW_KEY) });
   const existing = latest?.head === EXPECTED_HEAD ? latest : null;
   // Recomputed here, under the publishing credential — never taken from the
   // reviewer job's artifact. A signed verdict for this same diff on an

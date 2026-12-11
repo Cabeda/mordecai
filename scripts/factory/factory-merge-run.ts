@@ -18,11 +18,9 @@ import {
   decideFactoryMerge,
   type FactoryFacts,
   explain,
-  latestReview,
   type Verdict,
-  reviewEntries,
-  signedVerifier,
 } from "./automerge-eligibility.ts";
+import { latestSignedVerdict, reviewEntries, signedVerifier } from "./verdict-ledger.ts";
 import { currentPatchId } from "./patch-id.ts";
 
 const REPO = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
@@ -119,7 +117,7 @@ function factsFor(pr: RawPr): { facts: FactoryFacts; verdict: Verdict } {
 
   // Patch-id only where a signed verdict could carry over a merge-only head;
   // a failed fetch stays null and the gate falls back to exact-head.
-  const latest = latestReview(facts.reviews, verify);
+  const latest = latestSignedVerdict(facts.reviews, { verify });
   if (latest?.patchId && !pr.headRefOid.startsWith(latest.head)) {
     facts.headPatchId = currentPatchId(REPO, pr.number);
   }

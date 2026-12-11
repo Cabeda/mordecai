@@ -13,7 +13,7 @@
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { latestReview, reviewEntries } from "./automerge-eligibility.ts";
+import { latestSignedVerdict, reviewEntries } from "./verdict-ledger.ts";
 import { currentPatchId } from "./patch-id.ts";
 import { pickLenses } from "./pick-lenses.mjs";
 
@@ -67,7 +67,7 @@ export function buildReviewPlan(
     || changedPaths.length >= LENS_MIN_FILES
     || Buffer.byteLength(diff, "utf8") >= LENS_MIN_DIFF_BYTES
   );
-  const prior = latestReview(reviewEntries(pr as never));
+  const prior = latestSignedVerdict(reviewEntries(pr as never), { verify: null });
   const plan: Record<string, unknown> = {
     head: pr.headRefOid,
     base: pr.baseRefOid,

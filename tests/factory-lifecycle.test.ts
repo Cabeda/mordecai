@@ -12,9 +12,10 @@ import { computeBaseline, successMetrics } from "../scripts/factory/baseline.ts"
 import { applyFactoryEnvOverrides, loadConfig, resolveRole } from "../scripts/factory/config.mjs";
 import { changesetFor, changesetMarker, parseChangeset } from "../scripts/factory/changeset.ts";
 import {
-  decideFactoryMerge, latestReview, REQUIRED_CHECKS, reviewedAt, signedMessage, signedVerifier,
+  decideFactoryMerge, REQUIRED_CHECKS,
   type FactoryFacts,
 } from "../scripts/factory/automerge-eligibility.ts";
+import { coversHead, latestSignedVerdict, signedMessage, signedVerifier } from "../scripts/factory/verdict-ledger.ts";
 import { deliveryPlan, parseStatus } from "../scripts/factory/deliver.ts";
 import { isUnavailableError } from "../scripts/factory/model-chain.mjs";
 import { issueBudget } from "../scripts/factory/issue-attempt.ts";
@@ -483,12 +484,12 @@ test("a signed verdict carries over a merge-only head by patch-id, and only by p
   };
   // Same diff, new head: the carried approval merges.
   assert.equal(decideFactoryMerge(candidate).eligible, true);
-  assert.equal(latestReview(candidate.reviews, candidate.verify)?.patchId, patch);
-  assert.equal(reviewedAt(candidate.reviews, newHead, candidate.verify, patch), true);
+  assert.equal(latestSignedVerdict(candidate.reviews, { verify: candidate.verify })?.patchId, patch);
+  assert.equal(coversHead(latestSignedVerdict(candidate.reviews, { verify: candidate.verify }), newHead, patch), true);
   // A tree change changes the patch-id: fresh review required.
   assert.equal(decideFactoryMerge({ ...candidate, headPatchId: otherPatch }).eligible, false);
   assert.equal(decideFactoryMerge({ ...candidate, headPatchId: null }).eligible, false);
-  assert.equal(reviewedAt(candidate.reviews, newHead, candidate.verify, otherPatch), false);
+  assert.equal(coversHead(latestSignedVerdict(candidate.reviews, { verify: candidate.verify }), newHead, otherPatch), false);
   // The signature binds patch-id too: a refusal's signature cannot be
   // replayed as an approval over the carried diff.
   const forged = signedPatch(oldHead, "approve", patch, sigFor(oldHead, "refuse", patch));
@@ -500,7 +501,7 @@ test("a signed verdict carries over a merge-only head by patch-id, and only by p
       createHmac("sha256", key).update(signedMessage(sha, verdict)).digest("hex")} -->`,
   });
   assert.equal(decideFactoryMerge({ ...candidate, reviews: [legacy(newHead, "approve")], headPatchId: null }).eligible, true);
-  assert.equal(latestReview([legacy(newHead, "approve")], signedVerifier(key))?.patchId, null);
+  assert.equal(latestSignedVerdict([legacy(newHead, "approve")], { verify: signedVerifier(key) })?.patchId, null);
 });
 
 test("the review picker fans out to the cap and converges after a carried check", () => {

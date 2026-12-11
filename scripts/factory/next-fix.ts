@@ -19,17 +19,12 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  latestReview,
+  carriedVerdict,
+  latestSignedVerdict,
   type ReviewEntry,
   reviewEntries,
-  type SignatureCheck,
-  signedVerifier,
-} from "./automerge-eligibility.ts";
+} from "./verdict-ledger.ts";
 import { currentPatchId } from "./patch-id.ts";
-
-/** Only a marker the Reviewer's job could sign counts, even for picking. */
-const verify: SignatureCheck = (head, verdict, signature, patchId) =>
-  signedVerifier(process.env.FACTORY_APP_KEY ?? "")(head, verdict, signature, patchId);
 
 export const ROUND_BUDGET = loadConfig().limits.attemptsPerTask;
 const ATTEMPT = "factory: attempt <review>";
@@ -59,11 +54,11 @@ export function repairReason(pr: FixCandidate): string | null {
   if (pr.mergeable === "CONFLICTING" && loadConfig().autonomy.resolveConflicts) return `head ${pr.headRefOid} conflicts with the base`;
   if ((pr.failingChecks ?? []).length > 0) return `head ${pr.headRefOid}: ${pr.failingChecks.join("; ")}`;
 
-  // `latestReview` is author-scoped and time-ordered, so a forged or older
+  // `latestSignedVerdict` is author-scoped and time-ordered, so a forged or older
   // marker cannot start a round against the wrong head. A refusal signed for
   // this same diff (patch-id) on a merge-only earlier head still counts: the
   // findings describe the current diff byte-for-byte.
-  const latest = latestReview(entries, verify);
+  const latest = latestSignedVerdict(entries);
   const carried = Boolean(
     latest?.patchId && pr.headPatchId && latest.patchId === pr.headPatchId,
   );
@@ -122,10 +117,8 @@ function main(): number {
   // Patch-id only where a carried refusal could start a round (see
   // repairReason); everywhere else the exact-head predicate decides.
   for (const pr of prs) {
-    const latest = latestReview(pr.entries, verify);
-    if (latest?.patchId && latest.verdict === "refuse"
-      && latest.body.includes("<!-- factory:findings -->")
-      && !pr.headRefOid.startsWith(latest.head)) {
+    const carried = carriedVerdict(pr.entries, pr.headRefOid, () => currentPatchId(repo, pr.number));
+    if (carried && carried.verdict === "refuse" && carried.body.includes("<!-- factory:findings -->")) {
       pr.headPatchId = currentPatchId(repo, pr.number);
     }
   }

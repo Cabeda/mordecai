@@ -97,6 +97,10 @@ is marked ready. The Sweeper covers that ground from a schedule, but only once a
 — an active, green fork PR is out of reach entirely.
 _Avoid_: approver, gatekeeper, QA, linter
 
+## Signed verdict
+The Reviewer's judgement recorded on a Change: a verdict word plus an HMAC marker binding it to the exact head — and, when present, the diff's stable patch-id, so the same verdict can cover a merge-only head with an identical diff. The verdict ledger (`verdict-ledger.ts`) is the one module that answers questions about signed verdicts: the latest verified verdict, whether it covers a head, and which head was last reviewed. Callers keep their own gates on top (approve-only for merging, refuse-with-findings for repair rounds); the ledger answers facts, never policy.
+_Avoid_: approval (a verdict may refuse), review comment (the transport, not the record)
+
 ## Hard Block
 A category of Change the Reviewer may not pass on its own judgement: it reports and stops.
 Migrations, auth and token handling, the scheduler, workflows and deploy configuration, and

@@ -13,7 +13,7 @@
  */
 import { activeAttempts } from "./decisions.ts";
 import { loadConfig } from "./config.mjs";
-import { latestReview, reviewEntries, signedVerifier } from "./automerge-eligibility.ts";
+import { latestSignedVerdict, reviewEntries } from "./verdict-ledger.ts";
 import { execFileSync } from "node:child_process";
 
 export const NEEDS_HUMAN = "needs-human";
@@ -160,7 +160,7 @@ function main(args: string[]): number {
       ]);
       const entries = activeAttempts(detail.comments, loadConfig().owner);
       change.attempts = entries.filter((comment) => comment.body.includes("factory: attempt")).length;
-      const review = latestReview(reviewEntries(detail), signedVerifier(process.env.FACTORY_APP_KEY ?? ""));
+      const review = latestSignedVerdict(reviewEntries(detail));
       if ((review?.head === detail.headRefOid && review.verdict === "refuse") || change.mergeStateStatus === "DIRTY") {
         change.reviewDecision = "CHANGES_REQUESTED";
       }
