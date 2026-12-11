@@ -158,6 +158,16 @@ function main(): number {
     return 0;
   };
 
+  // No status and no agent-outcome: the factory job never packaged a handoff
+  // (skipped, or killed before upload), so this run carries no evidence about
+  // the Issue — only about the run. Leave it ready for the next heartbeat
+  // instead of spending its budget on a Blocked label. A run whose agent
+  // actually ran always uploads at least the outcome file.
+  if (read(dir, "status") === null && agentOutcome === null) {
+    console.log("No handoff evidence: the agent never ran in this run; leaving the Issue ready.");
+    return 0;
+  }
+
   const plan = deliveryPlan(handoff.status, handoff.branch, existsSync(bundle));
   if (!plan.push || !isDeliverableBranch(handoff.branch)) {
     return blocked(

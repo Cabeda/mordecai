@@ -16,6 +16,7 @@ import {
   type FactoryFacts,
 } from "../scripts/factory/automerge-eligibility.ts";
 import { deliveryPlan, parseStatus } from "../scripts/factory/deliver.ts";
+import { isUnavailableError } from "../scripts/factory/model-chain.mjs";
 import { issueBudget } from "../scripts/factory/issue-attempt.ts";
 import { needsReview, pickReviews } from "../scripts/factory/next-review.ts";
 import { repairReason } from "../scripts/factory/next-fix.ts";
@@ -283,6 +284,16 @@ exit 0
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("quota and balance exhaustion are model-unavailable, so the chain can fall back", () => {
+  // Verbatim shape from Convocados run 48041352069 (2026-12-08): the agent died
+  // in seconds on every issue that day instead of switching chain models.
+  const exhausted = {
+    type: "invalid_request_error",
+    message: "Your OpenCode Go limit is used up. Extra usage is on, but your balance is empty. Add balance to keep going, or wait until the limit resets.",
+  };
+  assert.equal(isUnavailableError(exhausted), true);
 });
 
 test("a missing or crashed handoff cannot open a pull request", () => {
