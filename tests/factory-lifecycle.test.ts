@@ -217,6 +217,18 @@ test("FACTORY_MODEL override never manufactures a duplicated chain", () => {
   assert.deepEqual(applied.runtime.modelChain, ["prov/b", "prov/c"]);
   const head = applyFactoryEnvOverrides(config(), { FACTORY_MODEL: "prov/a" });
   assert.deepEqual(head.runtime.modelChain, ["prov/a", "prov/b", "prov/c"]);
+  // Bare alias resolves against the committed chain by model id.
+  const alias = applyFactoryEnvOverrides(config(), { FACTORY_MODEL: "b" });
+  assert.deepEqual(alias.runtime.modelChain, ["prov/b", "prov/c"]);
+  assert.throws(() => applyFactoryEnvOverrides(config(), { FACTORY_MODEL: "noslash" }), /FACTORY_MODEL/);
+  // Ambiguous alias (same id on two providers) must not silently pin a provider.
+  const ambiguous = { runtime: { modelChain: ["prov1/b", "prov2/b"] }, limits: {} };
+  assert.throws(() => applyFactoryEnvOverrides(ambiguous, { FACTORY_MODEL: "b" }), /FACTORY_MODEL/);
+  // Bare alias with no committed chain keeps the wrapped error contract.
+  assert.throws(
+    () => applyFactoryEnvOverrides({ runtime: {}, limits: {} }, { FACTORY_MODEL: "b" }),
+    /Invalid FACTORY_MODEL/,
+  );
 });
 
 test("a missing or crashed handoff cannot open a pull request", () => {
