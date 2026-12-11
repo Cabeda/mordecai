@@ -101,7 +101,12 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
     } catch (error) {
       throw new Error(`Invalid FACTORY_MODEL: ${error instanceof Error ? error.message : String(error)}`);
     }
-    const rest = parseModelChain(config.runtime.modelChain ?? [model]).slice(1);
+    // Dedupe: FACTORY_MODEL may equal a later chain entry (a consumer pinning
+    // today's fallback as primary). Manufacturing a duplicate chain made
+    // parseModelChain reject the config and killed every agent run at
+    // startup (Convocados reviewer, 2026-12-11).
+    const rest = parseModelChain(config.runtime.modelChain ?? [model]).slice(1)
+      .filter((entry) => `${entry.providerID}/${entry.id}` !== model);
     config.runtime.modelChain = [model, ...rest.map((entry) => `${entry.providerID}/${entry.id}`)];
   }
 

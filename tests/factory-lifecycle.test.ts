@@ -6,6 +6,7 @@ import {
   decideAdmission, liveLeaseAt, newestLease, pickReadyIssues, type AdmissionInput, type IssueRef,
 } from "../scripts/factory/admission.ts";
 import { computeBaseline } from "../scripts/factory/baseline.ts";
+import { applyFactoryEnvOverrides } from "../scripts/factory/config.mjs";
 import { changesetFor, changesetMarker, parseChangeset } from "../scripts/factory/changeset.ts";
 import {
   decideFactoryMerge, latestReview, REQUIRED_CHECKS, reviewedAt, signedMessage, signedVerifier,
@@ -161,6 +162,14 @@ test("baseline math: lead time, queue, blocked, CI, merge-queue capability", () 
   assert.equal(b.reviewDurationMinutes.p95, 9);
   assert.equal(b.reviewDurationMinutes.runs, 2);
   assert.equal(b.mergeQueue, false);
+});
+
+test("FACTORY_MODEL override never manufactures a duplicated chain", () => {
+  const config = () => ({ runtime: { modelChain: ["prov/a", "prov/b", "prov/c"] }, limits: {} });
+  const applied = applyFactoryEnvOverrides(config(), { FACTORY_MODEL: "prov/b" });
+  assert.deepEqual(applied.runtime.modelChain, ["prov/b", "prov/c"]);
+  const head = applyFactoryEnvOverrides(config(), { FACTORY_MODEL: "prov/a" });
+  assert.deepEqual(head.runtime.modelChain, ["prov/a", "prov/b", "prov/c"]);
 });
 
 test("a missing or crashed handoff cannot open a pull request", () => {
