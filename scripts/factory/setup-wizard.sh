@@ -194,7 +194,7 @@ note "The model id is a repository *variable* (FACTORY_MODEL); the key is a *sec
 step "Press Enter to accept the pinned model, or type another provider/model id."
 # Seeded first: `ask` defaults to the value already in .env, and that is how
 # "press Enter" keeps the model this repo actually runs on.
-write_env FACTORY_MODEL "${FACTORY_MODEL:-opencode-go/space-bunny-free}"
+write_env FACTORY_MODEL "${FACTORY_MODEL:-opencode-go/muse-ember-1.1-free}"
 ask FACTORY_MODEL "Model id (provider/model):"
 if [ -z "$FACTORY_MODEL" ]; then
   warn "no model given; the workflows will pass an empty model and the action will fail loudly"

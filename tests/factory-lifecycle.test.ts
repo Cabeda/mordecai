@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import {
   decideAdmission, liveLeaseAt, newestLease, pickReadyIssues, type AdmissionInput, type IssueRef,
@@ -86,6 +89,47 @@ test("a live lease consumes a slot and excludes its issue; expiry frees both", (
     { body: "<!-- factory:lease:1:2026-01-03T10:00:00Z -->\nfactory: claiming", createdAt: "2026-01-03T10:00:00Z" },
     { body: "<!-- factory:lease:2:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z" },
   ]), { runId: "2", at: "2026-01-03T11:00:00Z" });
+  // Trust is by author: a forged marker from anyone else is invisible, and a
+  // future-dated forgery cannot mask the genuine trusted lease underneath.
+  const trusted = new Set(["github-actions[bot]"]);
+  assert.deepEqual(newestLease([
+    { body: "<!-- factory:lease:777:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z", author: { login: "github-actions[bot]" } },
+    { body: "<!-- factory:lease:999:2027-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:30:00Z", author: { login: "random-user" } },
+  ], trusted), { runId: "777", at: "2026-01-03T11:00:00Z" });
+  assert.equal(newestLease([
+    { body: "<!-- factory:lease:999:not-a-date -->", createdAt: "2026-01-03T11:00:00Z", author: { login: "github-actions[bot]" } },
+  ], trusted), null);
+});
+
+test("force counts leases against the cap; a same-run re-run resumes its own lease", () => {
+  const leasesOn = (n: number): IssueRef[] => Array.from({ length: n }, (_, i) => ({
+    number: 40 + i, createdAt: "2026-01-01T10:00:00Z", labels: ["ready-for-agent"],
+    leaseAt: now, leaseRun: String(900 + i),
+  }));
+  const candidate: IssueRef = { number: 21, createdAt: "2026-01-01T10:00:00Z", labels: ["ready-for-agent"] };
+  const atCap = { issues: [...leasesOn(3), candidate], openChanges: [], maxInFlight: 3, activeHours: 2, now };
+  // Force (the heartbeat's dispatch mode) must not breach the cap via leases.
+  const forced = decideAdmission({ ...atCap, candidate: 21, force: true });
+  assert.equal(forced.run, false);
+  assert.match(forced.reason, /3 live lease\(s\)/);
+  const underCap = { ...atCap, issues: [...leasesOn(2), candidate] };
+  assert.equal(decideAdmission({ ...underCap, candidate: 21, force: true }).run, true);
+  // Re-run attempt of the same workflow run: own lease does not self-block,
+  // and does not consume a slot against itself even at cap 1.
+  const own: IssueRef = { ...candidate, leaseAt: now, leaseRun: "777" };
+  const rerun = { issues: [own], openChanges: [], maxInFlight: 1, activeHours: 2, now, liveRunToken: "777" };
+  assert.equal(decideAdmission({ ...rerun, candidate: 21 }).run, true);
+  assert.equal(decideAdmission({ ...rerun, candidate: 21, liveRunToken: "888" }).run, false);
+  assert.equal(decideAdmission({ ...rerun, candidate: 21, liveRunToken: "888", force: true }).run, false);
+  // The picker shares the predicate: at cap 1 it offers the own-leased issue.
+  const { liveRunToken: _token, ...rerunNoToken } = rerun;
+  assert.deepEqual(pickReadyIssues({ ...rerunNoToken, liveRunToken: "777" }).map((i) => i.number), [21]);
+  assert.deepEqual(pickReadyIssues(rerunNoToken), []);
+  // A lease with no run id is never treated as own when no token is supplied.
+  const runless: IssueRef = { ...candidate, leaseAt: now };
+  assert.deepEqual(pickReadyIssues({
+    issues: [runless], openChanges: [], maxInFlight: 2, activeHours: 2, now,
+  }), []);
 });
 
 test("the risk lane runs one risk-labelled issue at a time", () => {
@@ -105,8 +149,29 @@ test("the risk lane runs one risk-labelled issue at a time", () => {
   // Picker admits at most one risk issue, plus the plain one.
   assert.deepEqual(pickReadyIssues(base).map((i) => i.number), [31, 33]);
   assert.deepEqual(pickReadyIssues({ ...base, openChanges: [schemaChange] }).map((i) => i.number), [33]);
-  // Force bypasses the lane (owner hand-dispatch), as it bypasses rank.
-  assert.equal(decideAdmission({ ...base, candidate: 32, force: true, openChanges: [schemaChange] }).run, true);
+  // Force bypasses FIFO rank (incl. older-risk-ahead) but never a busy lane:
+  // the heartbeat dispatches with --force, so the lane must hold there too.
+  assert.equal(decideAdmission({ ...base, candidate: 32, force: true }).run, true);
+  assert.match(
+    decideAdmission({ ...base, candidate: 32, force: true, openChanges: [schemaChange] }).reason,
+    /risk lane busy/,
+  );
+});
+
+test("picker and admission agree: a lane-blocked risk issue ahead consumes no slot", () => {
+  const leasedDb: IssueRef = { ...{ number: 31, createdAt: "2026-01-01T09:00:00Z", labels: ["ready-for-agent", "database"] }, leaseAt: now, leaseRun: "1" };
+  const leasedPlain: IssueRef = { ...{ number: 32, createdAt: "2026-01-01T10:00:00Z", labels: ["ready-for-agent"] }, leaseAt: now, leaseRun: "2" };
+  const db2: IssueRef = { number: 33, createdAt: "2026-01-01T11:00:00Z", labels: ["ready-for-agent", "database"] };
+  const plain2: IssueRef = { number: 34, createdAt: "2026-01-01T12:00:00Z", labels: ["ready-for-agent"] };
+  const input = {
+    issues: [plain2, db2, leasedPlain, leasedDb], openChanges: [], maxInFlight: 3,
+    activeHours: 2, now, riskLabels: ["database"],
+  };
+  // One free slot (cap 3, two live leases). The picker skips lane-blocked
+  // #33 and offers #34; label admission must agree, not rank #34 behind #33.
+  assert.deepEqual(pickReadyIssues(input).map((i) => i.number), [34]);
+  assert.equal(decideAdmission({ ...input, candidate: 34 }).run, true);
+  assert.match(decideAdmission({ ...input, candidate: 33 }).reason, /risk lane busy/);
 });
 
 test("changeset identity is stable per issue+base and revises with head", () => {
@@ -170,6 +235,50 @@ test("FACTORY_MODEL override never manufactures a duplicated chain", () => {
   assert.deepEqual(applied.runtime.modelChain, ["prov/b", "prov/c"]);
   const head = applyFactoryEnvOverrides(config(), { FACTORY_MODEL: "prov/a" });
   assert.deepEqual(head.runtime.modelChain, ["prov/a", "prov/b", "prov/c"]);
+  // Bare alias resolves against the committed chain by model id.
+  const alias = applyFactoryEnvOverrides(config(), { FACTORY_MODEL: "b" });
+  assert.deepEqual(alias.runtime.modelChain, ["prov/b", "prov/c"]);
+  assert.throws(() => applyFactoryEnvOverrides(config(), { FACTORY_MODEL: "noslash" }), /FACTORY_MODEL/);
+  // Ambiguous alias (same id on two providers) must not silently pin a provider.
+  const ambiguous = { runtime: { modelChain: ["prov1/b", "prov2/b"] }, limits: {} };
+  assert.throws(() => applyFactoryEnvOverrides(ambiguous, { FACTORY_MODEL: "b" }), /FACTORY_MODEL/);
+  // Bare alias with no committed chain keeps the wrapped error contract.
+  assert.throws(
+    () => applyFactoryEnvOverrides({ runtime: {}, limits: {} }, { FACTORY_MODEL: "b" }),
+    /Invalid FACTORY_MODEL/,
+  );
+});
+
+test("claim fences: another run's live lease exits nonzero, own lease refreshes", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "factory-claim-"));
+  try {
+    const bin = path.join(root, "bin");
+    mkdirSync(bin, { recursive: true });
+    const leasedAt = new Date().toISOString();
+    writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env bash
+case "$1 $2" in
+  "issue list") printf '%s' '[{"number":21,"createdAt":"2026-01-01T10:00:00Z","labels":[{"name":"ready-for-agent"}],"comments":[{"body":"<!-- factory:lease:777:${leasedAt} -->","createdAt":"${leasedAt}","author":{"login":"github-actions[bot]"}}]}]' ;;
+  "issue comment") exit 0 ;;
+  "pr list") printf '[]' ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    chmodSync(path.join(bin, "gh"), 0o755);
+    const admission = new URL("../scripts/factory/admission.ts", import.meta.url).pathname;
+    const run = (runId: string) => spawnSync(process.execPath, [admission, "--claim", "21"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_RUN_ID: runId, GITHUB_REPOSITORY: "" },
+    });
+    // Another run holds the lease: the claim must fail closed (nonzero),
+    // never wave the duplicate through to the work jobs.
+    const other = run("999");
+    assert.equal(other.status, 65);
+    assert.match(other.stderr, /already leased by run 777/);
+    // Same run (re-run attempt): refresh succeeds.
+    assert.equal(run("777").status, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a missing or crashed handoff cannot open a pull request", () => {

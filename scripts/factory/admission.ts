@@ -54,12 +54,21 @@ export interface AdmissionInput {
   now: string;
   /** Label names from the repo's own vocabulary; the defaults are this repo's. */
   waitingOnHuman?: string[];
-  /** Manual dispatch: keep the cap, skip the FIFO rule. */
+  /**
+   * Manual/heartbeat dispatch: skip the FIFO rank rule only. Cap, leases,
+   * ready/blocked state and the exclusive risk lane still apply.
+   */
   force?: boolean;
   /** Lease TTL in hours; a live lease excludes its issue and consumes a slot. */
   leaseTtlHours?: number;
   /** Labels marking the exclusive risk lane (schema/trust changes): one at a time. */
   riskLabels?: string[];
+  /**
+   * This workflow run's id (GITHUB_RUN_ID). A live lease written by this same
+   * run (a re-run attempt resuming its own claim) does not self-block and
+   * does not consume a slot against its own candidate.
+   */
+  liveRunToken?: string;
 }
 
 /** A lease is a Claim comment marker: run id (fencing token) + claim time. */
@@ -149,13 +158,14 @@ export function readyIssues(
   issues: IssueRef[],
   openChanges: OpenChange[],
   waitingOnHuman: readonly string[] = DEFAULT_WAITING_ON_HUMAN,
-  opts?: { now?: string; leaseTtlHours?: number },
+  opts?: { now?: string; leaseTtlHours?: number; liveRunToken?: string },
 ): IssueRef[] {
   const waiting = new Set(waitingOnHuman);
   return issues
     .filter((i) => !i.labels.some((l) => waiting.has(l)))
     .filter((i) => !changeForIssue(i.number, openChanges))
-    .filter((i) => !opts?.now || !liveLeaseAt(i, opts.now, opts.leaseTtlHours))
+    .filter((i) => !opts?.now || !liveLeaseAt(i, opts.now, opts.leaseTtlHours) ||
+      (i.leaseRun !== undefined && i.leaseRun === opts.liveRunToken))
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.number - b.number);
 }
 
@@ -191,19 +201,26 @@ export function actionableCount(
  */
 export function pickReadyIssues(input: Omit<AdmissionInput, "candidate">): IssueRef[] {
   const waitingOnHuman = input.waitingOnHuman;
+  const ownLeased = (i: IssueRef) =>
+    liveLeaseAt(i, input.now, input.leaseTtlHours) !== undefined &&
+    i.leaseRun !== undefined && i.leaseRun === input.liveRunToken;
+  // Own live leases do not occupy slots against the picker either: the same
+  // run resuming its claim must be pickable (picked ⟹ admitted).
   const occupied = actionableCount(input.openChanges, input.now, input.activeHours, waitingOnHuman)
-    + liveLeaseCount(input.issues, input.now, input.leaseTtlHours);
+    + input.issues.filter((i) => liveLeaseAt(i, input.now, input.leaseTtlHours) && !ownLeased(i)).length;
   const slots = input.maxInFlight - occupied;
   if (slots <= 0) return [];
   const ready = readyIssues(input.issues, input.openChanges, waitingOnHuman, {
-    now: input.now, leaseTtlHours: input.leaseTtlHours,
+    now: input.now, leaseTtlHours: input.leaseTtlHours, liveRunToken: input.liveRunToken,
   });
   const riskBusy = riskLaneBusy(input, -1);
   const picked: IssueRef[] = [];
   for (const issue of ready) {
     if (picked.length >= slots) break;
+    // An own-leased risk issue is not lane-blocked by itself.
+    const laneBusy = ownLeased(issue) ? riskLaneBusy(input, issue.number) : riskBusy;
     if (isRisk(issue, input.riskLabels ?? []) &&
-        (riskBusy !== null || picked.some((p) => isRisk(p, input.riskLabels ?? [])))) continue;
+        (laneBusy !== null || picked.some((p) => isRisk(p, input.riskLabels ?? [])))) continue;
     picked.push(issue);
   }
   return picked;
@@ -226,18 +243,24 @@ export function decideAdmission(input: AdmissionInput): Admission {
 
   // A live lease on the candidate means another run claimed it within the TTL.
   // Not force-bypassed: duplicate protection is safety, not scheduling. The
-  // claim is written after admission, so this run's own lease never self-blocks.
-  if (liveLeaseAt(candidate, input.now, input.leaseTtlHours)) {
+  // claim is written after admission, so this run's own lease never self-blocks
+  // within one attempt; a re-run attempt of the SAME workflow run resumes its
+  // own claim (run id matches) instead of stalling until TTL expiry.
+  const ownLease = liveLeaseAt(candidate, input.now, input.leaseTtlHours) !== undefined &&
+    candidate.leaseRun !== undefined && candidate.leaseRun === input.liveRunToken;
+  if (liveLeaseAt(candidate, input.now, input.leaseTtlHours) && !ownLease) {
     return { run: false, reason: `issue #${candidate.number} is leased by run ${candidate.leaseRun ?? "?"}` };
   }
 
   const inFlight = actionableCount(input.openChanges, input.now, input.activeHours, input.waitingOnHuman);
-  const leased = liveLeaseCount(input.issues, input.now, input.leaseTtlHours);
-  const capReason = `${inFlight} actionable Change(s) open (cap ${input.maxInFlight})`;
+  const leased = liveLeaseCount(input.issues, input.now, input.leaseTtlHours) - (ownLease ? 1 : 0);
+  const capReason = leased > 0
+    ? `${inFlight} actionable Change(s) + ${leased} live lease(s) open (cap ${input.maxInFlight})`
+    : `${inFlight} actionable Change(s) open (cap ${input.maxInFlight})`;
   if (!input.force) {
     if (inFlight + leased >= input.maxInFlight) return { run: false, reason: capReason };
     const ready = readyIssues(input.issues, input.openChanges, input.waitingOnHuman, {
-      now: input.now, leaseTtlHours: input.leaseTtlHours,
+      now: input.now, leaseTtlHours: input.leaseTtlHours, liveRunToken: input.liveRunToken,
     });
     const rank = ready.findIndex((issue) => issue.number === input.candidate);
     if (rank < 0) return { run: false, reason: "no ready issue" };
@@ -250,11 +273,37 @@ export function decideAdmission(input: AdmissionInput): Admission {
       }
     }
     const slots = input.maxInFlight - inFlight - leased;
-    if (rank >= slots) {
-      return { run: false, reason: `older issue #${ready[0].number} goes first (rank ${rank + 1}, ${slots} free slot(s))` };
+    // Effective rank counts only issues the picker would actually take ahead
+    // of the candidate: lane-blocked risk issues (lane busy, or a risk issue
+    // already ahead) are skipped by pickReadyIssues without consuming a slot,
+    // so they must not consume one here either. Keeps the invariant
+    // picked-by-heartbeat ⟹ admitted-by-label.
+    const anyRiskBusy = riskLaneBusy(input, -1) !== null;
+    let effectiveRank = 0;
+    let firstBlocking = ready[0];
+    let seenRisk = false;
+    for (const ahead of ready.slice(0, rank)) {
+      const laneBlocked = isRisk(ahead, input.riskLabels ?? []) && (anyRiskBusy || seenRisk);
+      if (isRisk(ahead, input.riskLabels ?? [])) seenRisk = true;
+      if (!laneBlocked) {
+        if (effectiveRank === 0) firstBlocking = ahead;
+        effectiveRank++;
+      }
     }
-  } else if (inFlight >= input.maxInFlight) {
-    return { run: false, reason: capReason };
+    if (effectiveRank >= slots) {
+      return { run: false, reason: `older issue #${firstBlocking.number} goes first (rank ${effectiveRank + 1}, ${slots} free slot(s))` };
+    }
+  } else {
+    // Force skips FIFO rank only — never the cap, leases, or the exclusive
+    // risk lane. The heartbeat dispatches with --force, so this branch is
+    // the automatic path: a forced second schema change must still refuse
+    // while the lane is busy. (Owner override of the lane is a separate,
+    // deliberate decision, not a dispatch-mode side effect.)
+    if (inFlight + leased >= input.maxInFlight) return { run: false, reason: capReason };
+    if (isRisk(candidate, input.riskLabels ?? [])) {
+      const busy = riskLaneBusy(input, candidate.number);
+      if (busy !== null) return { run: false, reason: `risk lane busy: issue #${busy} in flight` };
+    }
   }
   return { run: true, reason: input.force ? "ready issue, under the cap" : "ready issue within the free slots, under the cap" };
 }
@@ -268,27 +317,42 @@ function flag(args: string[], name: string): string | undefined {
   return index >= 0 ? args[index + 1] : undefined;
 }
 
-/** Newest lease claim among an issue's comments, for the admission snapshot. */
-export function newestLease(comments: Array<{ body: string; createdAt: string }>): { runId: string; at: string } | null {
-  let best: { runId: string; at: string } | null = null;
+/**
+ * Newest trusted lease claim among an issue's comments. Trust is by author:
+ * only comments from the identities that write claims count — on a public
+ * repo anyone can post a marker, and an untrusted (possibly future-dated)
+ * marker must neither consume a slot nor mask a genuine lease underneath.
+ * Selection is by server-side comment time; malformed timestamps are skipped.
+ */
+export function newestLease(
+  comments: Array<{ body: string; createdAt: string; author?: { login: string } }>,
+  trustedLogins?: ReadonlySet<string>,
+): { runId: string; at: string } | null {
+  let best: { runId: string; at: string; commentedAt: number } | null = null;
   for (const comment of comments) {
+    if (trustedLogins && !(comment.author && trustedLogins.has(comment.author.login))) continue;
     const lease = parseLease(comment.body);
-    if (lease && (!best || Date.parse(lease.at) > Date.parse(best.at))) best = lease;
+    if (!lease || !Number.isFinite(Date.parse(lease.at))) continue;
+    const commentedAt = Date.parse(comment.createdAt);
+    if (!best || commentedAt > best.commentedAt) best = { ...lease, commentedAt };
   }
-  return best;
+  return best ? { runId: best.runId, at: best.at } : null;
 }
 
-function fetchQueue(readyLabel: string): { issues: IssueRef[]; openChanges: OpenChange[] } {
+function fetchQueue(readyLabel: string, trustedLeaseLogins?: ReadonlySet<string>): { issues: IssueRef[]; openChanges: OpenChange[] } {
   type RawIssue = Omit<IssueRef, "labels" | "leaseAt" | "leaseRun"> & {
     labels: Array<{ name: string }>;
-    comments: Array<{ body: string; createdAt: string }>;
+    comments: Array<{ body: string; createdAt: string; author?: { login: string } }>;
   };
   type RawChange = Omit<OpenChange, "labels"> & { labels: Array<{ name: string }> };
+  // Oldest-first search: the FIFO snapshot must include the oldest ready
+  // issues even past the limit (gh lists newest-first by default).
   const issues = gh<RawIssue[]>([
     "issue", "list", "--state", "open", "--label", readyLabel,
-    "--limit", "100", "--json", "number,createdAt,labels,comments",
+    "--search", "sort:created-asc",
+    "--limit", "500", "--json", "number,createdAt,labels,comments",
   ]).map((i) => {
-    const lease = newestLease(i.comments ?? []);
+    const lease = newestLease(i.comments ?? [], trustedLeaseLogins);
     return {
       number: i.number, createdAt: i.createdAt,
       labels: i.labels.map((l) => l.name),
@@ -309,7 +373,13 @@ function main(args: string[]): number {
   const readyLabel = process.env.FACTORY_READY_LABEL || DEFAULT_READY_LABEL;
   const blockedLabel = process.env.FACTORY_BLOCKED_LABEL || "factory:blocked";
   const waitingOnHuman = ["needs-human", "ready-for-human", "wayfinder:grilling", blockedLabel];
-  const queue = fetchQueue(readyLabel);
+  // Lease claims are written by the admit job's GITHUB_TOKEN
+  // (github-actions[bot]) or, in App-token templates, a configured identity.
+  const trustedLeaseLogins = new Set<string>([
+    "github-actions[bot]",
+    ...Object.values(loadConfig().identities ?? {}).map((v) => (v as { login?: string }).login).filter(Boolean) as string[],
+  ]);
+  const queue = fetchQueue(readyLabel, trustedLeaseLogins);
   const { openChanges } = queue;
   const now = new Date().toISOString();
   const leaseTtlHours = positive(process.env.FACTORY_LEASE_TTL_HOURS, DEFAULT_LEASE_TTL_HOURS);
@@ -318,20 +388,23 @@ function main(args: string[]): number {
     ? process.env.FACTORY_RISK_LABELS.split(",").map((s) => s.trim()).filter(Boolean)
     : Array.isArray(configRiskLabels) ? configRiskLabels.map(String) : [];
 
-  // Claim: write this run's lease after admission said run. Idempotent under a
-  // live lease (a racing duplicate claims nothing). Fencing token = run id.
+  // Claim: write this run's lease after admission said run. The claim is the
+  // fencing token: another run's live lease fails the step (exit 65) so the
+  // work jobs downstream stay gated off — never a green wave-through.
+  // Fencing token = run id; own-lease refresh (re-run attempt) exits 0 below.
   if (args.includes("--claim")) {
     const target = Number(flag(args, "--claim") ?? process.env.ISSUE_NUMBER ?? "");
     if (!Number.isInteger(target) || target <= 0) {
       console.error("admission: --claim <number> is required");
       return 64;
     }
-    const existing = queue.issues.find((i) => i.number === target);
-    if (existing && liveLeaseAt(existing, now, leaseTtlHours)) {
-      console.log(`already leased by run ${existing.leaseRun ?? "?"}`);
-      return 0;
-    }
     const runId = process.env.GITHUB_RUN_ID || "manual";
+    const existing = queue.issues.find((i) => i.number === target);
+    if (existing && liveLeaseAt(existing, now, leaseTtlHours) && existing.leaseRun !== runId) {
+      console.error(`already leased by run ${existing.leaseRun ?? "?"}`);
+      return 65;
+    }
+    // Own live lease (re-run attempt): fall through and refresh the timestamp.
     const claimArgs = ["issue", "comment", String(target), "--body",
       `${leaseMarker(runId, now)}\nfactory: claiming`];
     if (process.env.GITHUB_REPOSITORY) claimArgs.push("--repo", process.env.GITHUB_REPOSITORY);
@@ -352,6 +425,7 @@ function main(args: string[]): number {
     const picked = pickReadyIssues({
       issues, openChanges, maxInFlight, activeHours, waitingOnHuman,
       now, leaseTtlHours, riskLabels,
+      liveRunToken: process.env.GITHUB_RUN_ID || undefined,
     });
     console.log(picked.map((issue) => String(issue.number)).join("\n"));
     return 0;
@@ -373,6 +447,7 @@ function main(args: string[]): number {
     now,
     leaseTtlHours,
     riskLabels,
+    liveRunToken: process.env.GITHUB_RUN_ID || undefined,
     force: args.includes("--force"),
   });
 

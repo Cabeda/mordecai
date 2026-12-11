@@ -69,13 +69,25 @@ if ! ready_issues="$(node scripts/factory/admission.ts --pick)"; then
   echo "- \`factory-issue.yml\`: the picker failed — the ready queue was not advanced" | tee -a "$summary"
 fi
 if [ -n "$ready_issues" ]; then
-  # The waiting cap is the pick count: each dispatch queues visibly before
-  # the next check, so a cap of 1 would refuse issues 2..N of the same pick.
+  # Room = picks minus runs already waiting BEFORE this loop. Counting only
+  # the loop's own dispatches re-dispatches issues whose runs are already
+  # queued (each dispatch queues visibly, so a naive per-call cap of the pick
+  # count lets issue 1 through again whenever waiting < picked_count).
   picked_count="$(printf '%s\n' "$ready_issues" | grep -c .)"
+  issue_waiting="$(waiting factory-issue.yml)"
+  room=$((picked_count - issue_waiting))
+  [ "$room" -lt 0 ] && room=0
+  dispatched_now=0
   while IFS= read -r ready_issue; do
     [ -n "$ready_issue" ] || continue
-    dispatch factory-issue.yml "$picked_count" -f issue="$ready_issue"
+    [ "$dispatched_now" -lt "$room" ] || break
+    gh workflow run factory-issue.yml --repo "$repo" --ref "$ref" -f issue="$ready_issue"
+    echo "- \`factory-issue.yml\` (issue=$ready_issue): dispatched" | tee -a "$summary"
+    dispatched_now=$((dispatched_now + 1))
   done <<< "$ready_issues"
+  if [ "$dispatched_now" -lt "$picked_count" ]; then
+    echo "- \`factory-issue.yml\`: $issue_waiting run(s) already waiting — dispatched $dispatched_now of $picked_count picked" | tee -a "$summary"
+  fi
 else
   echo "- \`factory-issue.yml\`: no ready Issue — skipped" | tee -a "$summary"
 fi
