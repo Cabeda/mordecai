@@ -377,7 +377,7 @@ function main(args: string[]): number {
   // (github-actions[bot]) or, in App-token templates, a configured identity.
   const trustedLeaseLogins = new Set<string>([
     "github-actions[bot]",
-    ...Object.values(loadConfig().identities ?? {}).map((v: { login?: string }) => v.login).filter(Boolean) as string[],
+    ...Object.values(loadConfig().identities ?? {}).map((v) => (v as { login?: string }).login).filter(Boolean) as string[],
   ]);
   const queue = fetchQueue(readyLabel, trustedLeaseLogins);
   const { openChanges } = queue;
