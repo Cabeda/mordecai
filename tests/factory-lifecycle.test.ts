@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import {
   decideAdmission, liveLeaseAt, newestLease, pickReadyIssues, type AdmissionInput, type IssueRef,
@@ -234,6 +237,38 @@ test("FACTORY_MODEL override never manufactures a duplicated chain", () => {
     () => applyFactoryEnvOverrides({ runtime: {}, limits: {} }, { FACTORY_MODEL: "b" }),
     /Invalid FACTORY_MODEL/,
   );
+});
+
+test("claim fences: another run's live lease exits nonzero, own lease refreshes", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "factory-claim-"));
+  try {
+    const bin = path.join(root, "bin");
+    mkdirSync(bin, { recursive: true });
+    const leasedAt = new Date().toISOString();
+    writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env bash
+case "$1 $2" in
+  "issue list") printf '%s' '[{"number":21,"createdAt":"2026-01-01T10:00:00Z","labels":[{"name":"ready-for-agent"}],"comments":[{"body":"<!-- factory:lease:777:${leasedAt} -->","createdAt":"${leasedAt}"}]}]' ;;
+  "issue comment") exit 0 ;;
+  "pr list") printf '[]' ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    chmodSync(path.join(bin, "gh"), 0o755);
+    const admission = new URL("../scripts/factory/admission.ts", import.meta.url).pathname;
+    const run = (runId: string) => spawnSync(process.execPath, [admission, "--claim", "21"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_RUN_ID: runId, GITHUB_REPOSITORY: "" },
+    });
+    // Another run holds the lease: the claim must fail closed (nonzero),
+    // never wave the duplicate through to the work jobs.
+    const other = run("999");
+    assert.equal(other.status, 65);
+    assert.match(other.stderr, /already leased by run 777/);
+    // Same run (re-run attempt): refresh succeeds.
+    assert.equal(run("777").status, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a missing or crashed handoff cannot open a pull request", () => {

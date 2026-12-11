@@ -367,8 +367,10 @@ function main(args: string[]): number {
     ? process.env.FACTORY_RISK_LABELS.split(",").map((s) => s.trim()).filter(Boolean)
     : Array.isArray(configRiskLabels) ? configRiskLabels.map(String) : [];
 
-  // Claim: write this run's lease after admission said run. Idempotent under a
-  // live lease (a racing duplicate claims nothing). Fencing token = run id.
+  // Claim: write this run's lease after admission said run. The claim is the
+  // fencing token: another run's live lease fails the step (exit 65) so the
+  // work jobs downstream stay gated off — never a green wave-through.
+  // Fencing token = run id; own-lease refresh (re-run attempt) exits 0 below.
   if (args.includes("--claim")) {
     const target = Number(flag(args, "--claim") ?? process.env.ISSUE_NUMBER ?? "");
     if (!Number.isInteger(target) || target <= 0) {
@@ -378,8 +380,8 @@ function main(args: string[]): number {
     const runId = process.env.GITHUB_RUN_ID || "manual";
     const existing = queue.issues.find((i) => i.number === target);
     if (existing && liveLeaseAt(existing, now, leaseTtlHours) && existing.leaseRun !== runId) {
-      console.log(`already leased by run ${existing.leaseRun ?? "?"}`);
-      return 0;
+      console.error(`already leased by run ${existing.leaseRun ?? "?"}`);
+      return 65;
     }
     // Own live lease (re-run attempt): fall through and refresh the timestamp.
     const claimArgs = ["issue", "comment", String(target), "--body",

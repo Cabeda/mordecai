@@ -72,7 +72,7 @@ test("the standard issue entry point serializes attempts through publication", (
   assert.match(workflow, /^concurrency:\n[\s\S]*?factory-issue-[\s\S]*?'delivery'[\s\S]*?queue: max\n/m);
   // Admit decide+claim is serialised across issues (job-level group), or two
   // admits for different issues can both pass the cap/lane snapshot.
-  assert.match(workflow, /concurrency:\n      group: factory-admit\n      cancel-in-progress: false/);
+  assert.match(workflow, /concurrency:\n      group: factory-admit\n      cancel-in-progress: false\n      queue: max/);
   assert.match(workflow, /run: \$\{\{ steps\.reserve\.outputs\.run \}\}/);
   assert.match(workflow, /deliver:\n    needs: \[admit, factory, validate\]/);
 });
