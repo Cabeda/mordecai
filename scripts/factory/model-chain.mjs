@@ -41,7 +41,7 @@ export function isUnavailableError(error) {
   const status = error?.status;
   if (status === 429 || status === 408 || status === 404) return true;
   if (typeof status === "number" && status >= 500) return true;
-  return /unavailable|overloaded|overload|capacity|not found|timeout|timed.?out|network|fetch failed|ECONN|rate.?limit|quota/i.test(
+  return /unavailable|overloaded|overload|capacity|not found|timeout|timed.?out|network|fetch failed|ECONN|rate.?limit|quota|limit (?:is )?used up|limit resets|balance is empty|insufficient|usage limit|out of credits/i.test(
     `${error?.type ?? ""} ${error?.message ?? ""}`,
   );
 }
