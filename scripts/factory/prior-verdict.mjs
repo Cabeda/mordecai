@@ -19,20 +19,24 @@ function gh(args) {
   return JSON.parse(execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
 }
 
-function main() {
-  const pr = process.env.PR;
-  const repo = process.env.GITHUB_REPOSITORY;
-  const key = process.env.FACTORY_REVIEW_KEY || process.env.APP_KEY || "";
+export function priorVerdictExitCode(env = process.env) {
+  const pr = env.PR;
+  const repo = env.GITHUB_REPOSITORY;
+  const key = env.FACTORY_REVIEW_KEY || env.APP_KEY || "";
   if (!pr || !/^[1-9]\d*$/.test(pr) || !repo || !key) return 2;
   try {
     const view = gh(["pr", "view", pr, "--repo", repo, "--json", "headRefOid,comments,reviews"]);
-    const head = process.env.EXPECTED_HEAD || view.headRefOid;
+    const head = env.EXPECTED_HEAD || view.headRefOid;
     if (!head) return 2;
     const latest = latestReview(reviewEntries(view), signedVerifier(key));
     return latest && (latest.head === head || head.startsWith(latest.head)) ? 0 : 1;
   } catch {
     return 2;
   }
+}
+
+function main() {
+  return priorVerdictExitCode(process.env);
 }
 
 if (process.argv[1]?.endsWith("prior-verdict.mjs")) process.exitCode = main();
