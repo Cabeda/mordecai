@@ -14,6 +14,7 @@
  * things the human has not looked at cannot stop the factory from working.
  *
  * Usage: node scripts/factory/admission.ts --issue <n> [--max <n>] [--force]
+ *        node scripts/factory/admission.ts --release <n> | --verify <n>
  * Prints `run` or `skip: <reason>`; with GITHUB_OUTPUT set, writes `run=` too.
  * Exit 0 either way: a skip is a decision, not a failure.
  */
@@ -464,6 +465,25 @@ function main(args: string[]): number {
     if (process.env.GITHUB_REPOSITORY) releaseArgs.push("--repo", process.env.GITHUB_REPOSITORY);
     execFileSync("gh", releaseArgs, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     console.log(`released issue #${target} (run ${runId})`);
+    return 0;
+  }
+  // Verify: does THIS run hold the Issue's live claim? The claim is written
+  // only after admission passed and the attempt was reserved, so its presence
+  // proves both — the work job may proceed on it without re-spending either.
+  if (args.includes("--verify")) {
+    const target = Number(flag(args, "--verify") ?? process.env.ISSUE_NUMBER ?? "");
+    if (!Number.isInteger(target) || target <= 0) {
+      console.error("admission: --verify <number> is required");
+      return 64;
+    }
+    const runId = process.env.GITHUB_RUN_ID || "manual";
+    const existing = queue.issues.find((i) => i.number === target);
+    const live = existing && liveLeaseAt(existing, now, leaseTtlHours);
+    const ours = Boolean(live) && existing?.leaseRun === runId;
+    const reason = !live ? "no live claim"
+      : ours ? "this run holds the claim" : `claim belongs to run ${existing?.leaseRun ?? "?"}`;
+    console.log(ours ? "run" : `skip: ${reason}`);
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run=${ours}\n`);
     return 0;
   }
   const repo = process.env.GITHUB_REPOSITORY;

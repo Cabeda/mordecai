@@ -40,7 +40,7 @@ function indent(line: string): number {
   return line.length - line.trimStart().length;
 }
 
-test("a dispatched run reaches the work job: it re-reads admission, not admit's output (#57)", () => {
+test("a dispatched run reaches the work job: it re-reads admission and proves its claim (#57)", () => {
   const work = job("factory");
   // Comments explain the bug; only executable lines decide behaviour.
   const code = work.split("\n").filter((line) => !line.trim().startsWith("#")).join("\n");
@@ -53,17 +53,33 @@ test("a dispatched run reaches the work job: it re-reads admission, not admit's 
   assert.match(recheck, /admission\.ts --issue "\$ISSUE" --max 1/, "same decision, same inputs");
   assert.match(recheck, /id: admission/, "its decision must be readable by later steps");
 
-  // Nothing after the decision may run ungated: a job that starts and then
-  // ignores the re-check is the silent no-op this bug was.
+  // Admission alone is necessary but not sufficient: admit's output is the
+  // attempt reservation's, and a refused reservation must not reach the agent.
+  const claim = step(work, "Confirm this run holds the claim");
+  assert.match(claim, /admission\.ts --verify "\$ISSUE"/, "the claim is the proof admit reserved");
+  assert.match(claim, /if: steps\.admission\.outputs\.run == 'true'/,
+    "and it is only asked for after admission agrees");
+
+  // Nothing after the decisions may run ungated: a job that starts and then
+  // ignores them is the silent no-op this bug was, and an ungated agent spends
+  // an attempt the ledger never recorded.
   for (const name of [
     "Fetch issue context outside the model container",
     "Implement in an isolated workspace",
     "Package the candidate without credentials",
     "Stage bounded handoff files",
   ]) {
-    assert.match(step(work, name), /steps\.admission\.outputs\.run == 'true'/,
-      `step "${name}" must run only on admission`);
+    assert.match(step(work, name), /steps\.claim\.outputs\.run == 'true'/,
+      `step "${name}" must run only on the proven claim`);
   }
+});
+
+test("a work job that declined publishes no work for the gate to validate (#57)", () => {
+  const work = job("factory");
+  assert.match(work, /worked: \$\{\{ steps\.admission\.outputs\.run \}\}/,
+    "the job must publish whether it worked");
+  assert.match(job("validate"), /needs\.factory\.outputs\.worked == 'true'/,
+    "the gate may not run against a handoff the work job skipped");
 });
 
 test("delivery requires the work job to have run, and covers a skipped one explicitly (#57)", () => {
@@ -74,9 +90,20 @@ test("delivery requires the work job to have run, and covers a skipped one expli
   const release = job("release");
   assert.match(release, /needs\.factory\.result == 'skipped'/,
     "a skipped work job must be settled, not delivered");
-  assert.match(release, /admission\.ts --release "\$ISSUE"/, "and it releases the lease it took");
+  assert.match(release, /needs\.admit\.result == 'success'/,
+    "and only when admit itself succeeded — the skip this issue cannot explain");
+  assert.match(release, /admission\.ts --release "\$ISSUE"/, "it releases the lease it took");
   assert.doesNotMatch(release, /issue comment|deliver\.ts/,
     "a run that produced no work posts no Blocked notice");
+});
+
+test("every job that runs admission.ts may list pull requests, as the script does", () => {
+  // `fetchQueue` runs `gh pr list`; an explicit `permissions:` block leaves
+  // every unlisted scope `none`, so the step would fail before deciding.
+  for (const name of ["admit", "factory", "release"]) {
+    assert.match(job(name).split("\n").slice(0, 20).join("\n"), /pull-requests: read/,
+      `job "${name}" must grant pull-requests: read`);
+  }
 });
 
 test("a release marker is outside every lease TTL, so the Issue is free again", () => {
@@ -89,14 +116,14 @@ test("a release marker is outside every lease TTL, so the Issue is free again", 
   assert.ok(Date.parse(RELEASED_AT) < Date.parse("2000-01-01T00:00:00Z"));
 });
 
-test("--release clears the lease this run took, and never another run's", (context) => {
-  const temp = mkdtempSync(join(tmpdir(), "mordecai-release-"));
+/** A fake `gh` that answers the two queue reads and records issue comments. */
+function fixture(context: { after: (fn: () => void) => void }) {
+  const temp = mkdtempSync(join(tmpdir(), "mordecai-admission-"));
   context.after(() => rmSync(temp, { recursive: true, force: true }));
   const bin = join(temp, "bin");
   const calls = join(temp, "calls");
   mkdirSync(bin);
-  const gh = join(bin, "gh");
-  writeFileSync(gh, `#!/bin/sh
+  writeFileSync(join(bin, "gh"), `#!/bin/sh
 case "$1 $2" in
   "issue list") cat "$FIXTURE_ISSUES" ;;
   "pr list") printf '[]' ;;
@@ -104,40 +131,68 @@ case "$1 $2" in
 esac
 exit 0
 `, { mode: 0o700 });
-  chmodSync(gh, 0o700);
+  chmodSync(join(bin, "gh"), 0o700);
   writeFileSync(calls, "");
 
-  const leaseOf = (run: string) => ({
+  // Lease age is read from the marker, so it must be "now" for the TTL, whatever
+  // the wall clock is when the suite runs.
+  const leaseOf = (run: string | null) => ({
     number: 57, createdAt: "2026-12-11T19:20:27Z", labels: [{ name: "ready-for-agent" }],
-    comments: [{
-      body: leaseMarker(run, "2026-12-11T20:00:00Z"),
-      createdAt: "2026-12-11T20:00:00Z",
+    comments: run === null ? [] : [{
+      body: leaseMarker(run, new Date().toISOString()),
+      createdAt: new Date().toISOString(),
       author: { login: "github-actions[bot]" },
     }],
   });
-  const run = (runId: string, leaser: string) => {
-    const fixture = join(temp, `issues-${runId}.json`);
-    writeFileSync(fixture, JSON.stringify([leaseOf(leaser)]));
-    return spawnSync(process.execPath, [join(root, "scripts/factory/admission.ts"), "--release", "57"], {
+  const cli = (args: string[], runId: string, leaser: string | null) => {
+    const file = join(temp, `issues-${runId}-${leaser ?? "none"}.json`);
+    writeFileSync(file, JSON.stringify([leaseOf(leaser)]));
+    const output = join(temp, `output-${runId}-${leaser ?? "none"}`);
+    writeFileSync(output, "");
+    const result = spawnSync(process.execPath, [join(root, "scripts/factory/admission.ts"), ...args, "57"], {
       cwd: root, encoding: "utf8",
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
-        FIXTURE_ISSUES: fixture, CALLS: calls,
+        FIXTURE_ISSUES: file, CALLS: calls, GITHUB_OUTPUT: output,
         GITHUB_RUN_ID: runId, GITHUB_REPOSITORY: "Cabeda/mordecai", ISSUE_NUMBER: "57",
       },
     });
+    return { ...result, output: readFileSync(output, "utf8") };
   };
+  return { calls, cli };
+}
+
+test("--release clears the lease this run took, and never another run's", (context) => {
+  const { calls, cli } = fixture(context);
 
   // A fresher run took the Issue: this run's ending must not free it.
-  const foreign = run("4002", "4999");
+  const foreign = cli(["--release"], "4002", "4999");
   assert.equal(foreign.status, 0, foreign.stderr);
   assert.equal(readFileSync(calls, "utf8"), "");
 
   // Own lease: released with a marker the TTL reads as expired.
-  const own = run("4001", "4001");
+  const own = cli(["--release"], "4001", "4001");
   assert.equal(own.status, 0, own.stderr);
   const wrote = readFileSync(calls, "utf8");
   assert.match(wrote, /issue comment 57/);
   assert.match(wrote, new RegExp(`factory:lease:released:${RELEASED_AT.replace(/[.]/g, "\\.")}`));
 });
+
+test("--verify is the claim fence: only the run that holds it may work", (context) => {
+  const { cli } = fixture(context);
+
+  const own = cli(["--verify"], "4001", "4001");
+  assert.equal(own.status, 0, own.stderr);
+  assert.equal(own.output, "run=true\n");
+
+  const foreign = cli(["--verify"], "4002", "4999");
+  assert.equal(foreign.status, 0, foreign.stderr);
+  assert.match(foreign.stdout, /claim belongs to run 4999/);
+  assert.equal(foreign.output, "run=false\n");
+
+  const none = cli(["--verify"], "4003", null);
+  assert.match(none.stdout, /no live claim|leased by run/);
+  assert.equal(none.output, "run=false\n");
+});
+

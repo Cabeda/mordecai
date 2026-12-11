@@ -113,6 +113,13 @@ jobs:
     permissions:
       contents: read
       issues: read
+      # `admission.ts` builds its queue with `gh pr list`; an explicit block
+      # leaves every unlisted scope `none`, and the re-check would fail there.
+      pull-requests: read
+    outputs:
+      # Read by `validate`: a declined re-check must not run the gate against a
+      # handoff the work job never produced.
+      worked: ${{ steps.admission.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -131,9 +138,11 @@ jobs:
           package-manager-cache: false
       # #57: the job-level gate on admit's output skipped this job while the
       # same output let `deliver` run. Re-derive the decision here, from the
-      # same script and inputs the admit job used (it treats this run's own
-      # lease — same GITHUB_RUN_ID — as not self-blocking, so the claim admit
-      # just wrote does not refuse this step).
+      # same scripts the admit job ran. Admission alone is not enough: admit
+      # publishes `steps.reserve.outputs.run`, and the claim is written only
+      # after the attempt was reserved, so the work job also proves it holds
+      # the claim — otherwise a refused reservation runs the full agent with no
+      # attempt recorded and no lease (`--verify` is the fence, not a re-spend).
       - name: Re-check admission
         id: admission
         env:
@@ -145,8 +154,16 @@ jobs:
         run: |
           node runtime/scripts/factory/issue-authority.ts
           node runtime/scripts/factory/admission.ts --issue "$ISSUE" --max 1
-      - name: Fetch issue context outside the model container
+      - name: Confirm this run holds the claim
+        id: claim
         if: steps.admission.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
+          FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
+        run: node runtime/scripts/factory/admission.ts --verify "$ISSUE"
+      - name: Fetch issue context outside the model container
+        if: steps.claim.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -160,7 +177,7 @@ jobs:
           git -C candidate switch --create "$branch" origin/main
       - name: Implement in an isolated workspace
         id: agent
-        if: steps.admission.outputs.run == 'true'
+        if: steps.claim.outputs.run == 'true'
         continue-on-error: true
         timeout-minutes: 45
         env:
@@ -188,7 +205,7 @@ jobs:
 
           $(cat runtime/VISION.md)"
       - name: Package the candidate without credentials
-        if: steps.admission.outputs.run == 'true' && steps.agent.outcome != '' && !cancelled()
+        if: steps.claim.outputs.run == 'true' && steps.agent.outcome != '' && !cancelled()
         env:
           RUN_OUTCOME: ${{ steps.agent.outcome }}
         run: |
@@ -201,7 +218,7 @@ jobs:
             -v "$PWD/runtime:/runtime:ro" -v "$PWD/candidate:/candidate" -v "$PWD/package:/package" \
             -w /candidate "$RUNNER_IMAGE" bash /runtime/scripts/factory/package-issue.sh
       - name: Stage bounded handoff files
-        if: always() && !cancelled() && steps.admission.outputs.run == 'true'
+        if: always() && !cancelled() && steps.claim.outputs.run == 'true'
         env:
           RUN_OUTCOME: ${{ steps.agent.outcome }}
         run: |
@@ -213,7 +230,7 @@ jobs:
           done
           if [[ "$RUN_OUTCOME" != "success" ]]; then printf '%s\n' blocked > handoff/status; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && !cancelled() && steps.admission.outputs.run == 'true'
+        if: always() && !cancelled() && steps.claim.outputs.run == 'true'
         with:
           name: factory-handoff
           path: handoff/
@@ -221,7 +238,11 @@ jobs:
 
   validate:
     needs: [admit, factory]
-    if: always() && !cancelled() && needs.admit.outputs.run == 'true'
+    # A declined re-check produced no handoff: running the gate here would fail
+    # downloading an artifact the work job deliberately skipped uploading.
+    if: >-
+      always() && !cancelled() && needs.admit.outputs.run == 'true' &&
+      needs.factory.outputs.worked == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -325,15 +346,20 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HANDOFF_DIR: handoff
+          # `deliver.ts` frees the lease through `admission.ts`, whose queue
+          # reads this label.
+          FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
         run: node scripts/factory/deliver.ts
 
   # #57: a lease taken by a run that produced no work must not outlive the run.
-  # `deliver` no longer runs when the work job was skipped, so the release lives
-  # here: same run, no comment on the Issue, and the next heartbeat can offer it.
+  # `deliver` settles a run that declined its own re-check; this job covers the
+  # one case it cannot — the work job skipped although admit succeeded, which is
+  # the unexplained skip this issue is about (run 48864667075). It frees the
+  # lease, posts no Blocked notice, and the next heartbeat can offer the Issue.
   release:
     needs: [admit, factory]
     if: >-
-      always() && !cancelled() && needs.admit.outputs.run == 'true' &&
+      always() && !cancelled() && needs.admit.result == 'success' &&
       needs.factory.result == 'skipped' &&
       vars.FACTORY_PAUSED == 'false'
     runs-on: ubuntu-latest
@@ -341,6 +367,8 @@ jobs:
     permissions:
       contents: read
       issues: write
+      # `admission.ts` reads open Changes to build its queue.
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -353,5 +381,6 @@ jobs:
       - name: Release the lease this run took without working
         env:
           GH_TOKEN: ${{ github.token }}
+          FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
           FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
         run: node scripts/factory/admission.ts --release "$ISSUE"
