@@ -317,27 +317,42 @@ function flag(args: string[], name: string): string | undefined {
   return index >= 0 ? args[index + 1] : undefined;
 }
 
-/** Newest lease claim among an issue's comments, for the admission snapshot. */
-export function newestLease(comments: Array<{ body: string; createdAt: string }>): { runId: string; at: string } | null {
-  let best: { runId: string; at: string } | null = null;
+/**
+ * Newest trusted lease claim among an issue's comments. Trust is by author:
+ * only comments from the identities that write claims count — on a public
+ * repo anyone can post a marker, and an untrusted (possibly future-dated)
+ * marker must neither consume a slot nor mask a genuine lease underneath.
+ * Selection is by server-side comment time; malformed timestamps are skipped.
+ */
+export function newestLease(
+  comments: Array<{ body: string; createdAt: string; author?: { login: string } }>,
+  trustedLogins?: ReadonlySet<string>,
+): { runId: string; at: string } | null {
+  let best: { runId: string; at: string; commentedAt: number } | null = null;
   for (const comment of comments) {
+    if (trustedLogins && !(comment.author && trustedLogins.has(comment.author.login))) continue;
     const lease = parseLease(comment.body);
-    if (lease && (!best || Date.parse(lease.at) > Date.parse(best.at))) best = lease;
+    if (!lease || !Number.isFinite(Date.parse(lease.at))) continue;
+    const commentedAt = Date.parse(comment.createdAt);
+    if (!best || commentedAt > best.commentedAt) best = { ...lease, commentedAt };
   }
-  return best;
+  return best ? { runId: best.runId, at: best.at } : null;
 }
 
-function fetchQueue(readyLabel: string): { issues: IssueRef[]; openChanges: OpenChange[] } {
+function fetchQueue(readyLabel: string, trustedLeaseLogins?: ReadonlySet<string>): { issues: IssueRef[]; openChanges: OpenChange[] } {
   type RawIssue = Omit<IssueRef, "labels" | "leaseAt" | "leaseRun"> & {
     labels: Array<{ name: string }>;
-    comments: Array<{ body: string; createdAt: string }>;
+    comments: Array<{ body: string; createdAt: string; author?: { login: string } }>;
   };
   type RawChange = Omit<OpenChange, "labels"> & { labels: Array<{ name: string }> };
+  // Oldest-first search: the FIFO snapshot must include the oldest ready
+  // issues even past the limit (gh lists newest-first by default).
   const issues = gh<RawIssue[]>([
     "issue", "list", "--state", "open", "--label", readyLabel,
-    "--limit", "100", "--json", "number,createdAt,labels,comments",
+    "--search", "sort:created-asc",
+    "--limit", "500", "--json", "number,createdAt,labels,comments",
   ]).map((i) => {
-    const lease = newestLease(i.comments ?? []);
+    const lease = newestLease(i.comments ?? [], trustedLeaseLogins);
     return {
       number: i.number, createdAt: i.createdAt,
       labels: i.labels.map((l) => l.name),
@@ -358,7 +373,13 @@ function main(args: string[]): number {
   const readyLabel = process.env.FACTORY_READY_LABEL || DEFAULT_READY_LABEL;
   const blockedLabel = process.env.FACTORY_BLOCKED_LABEL || "factory:blocked";
   const waitingOnHuman = ["needs-human", "ready-for-human", "wayfinder:grilling", blockedLabel];
-  const queue = fetchQueue(readyLabel);
+  // Lease claims are written by the admit job's GITHUB_TOKEN
+  // (github-actions[bot]) or, in App-token templates, a configured identity.
+  const trustedLeaseLogins = new Set<string>([
+    "github-actions[bot]",
+    ...Object.values(loadConfig().identities ?? {}).map((v: { login?: string }) => v.login).filter(Boolean) as string[],
+  ]);
+  const queue = fetchQueue(readyLabel, trustedLeaseLogins);
   const { openChanges } = queue;
   const now = new Date().toISOString();
   const leaseTtlHours = positive(process.env.FACTORY_LEASE_TTL_HOURS, DEFAULT_LEASE_TTL_HOURS);

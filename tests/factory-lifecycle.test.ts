@@ -89,6 +89,16 @@ test("a live lease consumes a slot and excludes its issue; expiry frees both", (
     { body: "<!-- factory:lease:1:2026-01-03T10:00:00Z -->\nfactory: claiming", createdAt: "2026-01-03T10:00:00Z" },
     { body: "<!-- factory:lease:2:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z" },
   ]), { runId: "2", at: "2026-01-03T11:00:00Z" });
+  // Trust is by author: a forged marker from anyone else is invisible, and a
+  // future-dated forgery cannot mask the genuine trusted lease underneath.
+  const trusted = new Set(["github-actions[bot]"]);
+  assert.deepEqual(newestLease([
+    { body: "<!-- factory:lease:777:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z", author: { login: "github-actions[bot]" } },
+    { body: "<!-- factory:lease:999:2027-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:30:00Z", author: { login: "random-user" } },
+  ], trusted), { runId: "777", at: "2026-01-03T11:00:00Z" });
+  assert.equal(newestLease([
+    { body: "<!-- factory:lease:999:not-a-date -->", createdAt: "2026-01-03T11:00:00Z", author: { login: "github-actions[bot]" } },
+  ], trusted), null);
 });
 
 test("force counts leases against the cap; a same-run re-run resumes its own lease", () => {
@@ -247,7 +257,7 @@ test("claim fences: another run's live lease exits nonzero, own lease refreshes"
     const leasedAt = new Date().toISOString();
     writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env bash
 case "$1 $2" in
-  "issue list") printf '%s' '[{"number":21,"createdAt":"2026-01-01T10:00:00Z","labels":[{"name":"ready-for-agent"}],"comments":[{"body":"<!-- factory:lease:777:${leasedAt} -->","createdAt":"${leasedAt}"}]}]' ;;
+  "issue list") printf '%s' '[{"number":21,"createdAt":"2026-01-01T10:00:00Z","labels":[{"name":"ready-for-agent"}],"comments":[{"body":"<!-- factory:lease:777:${leasedAt} -->","createdAt":"${leasedAt}","author":{"login":"github-actions[bot]"}}]}]' ;;
   "issue comment") exit 0 ;;
   "pr list") printf '[]' ;;
 esac
