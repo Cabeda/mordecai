@@ -108,6 +108,15 @@ test("force counts leases against the cap; a same-run re-run resumes its own lea
   assert.equal(decideAdmission({ ...rerun, candidate: 21 }).run, true);
   assert.equal(decideAdmission({ ...rerun, candidate: 21, liveRunToken: "888" }).run, false);
   assert.equal(decideAdmission({ ...rerun, candidate: 21, liveRunToken: "888", force: true }).run, false);
+  // The picker shares the predicate: at cap 1 it offers the own-leased issue.
+  const { liveRunToken: _token, ...rerunNoToken } = rerun;
+  assert.deepEqual(pickReadyIssues({ ...rerunNoToken, liveRunToken: "777" }).map((i) => i.number), [21]);
+  assert.deepEqual(pickReadyIssues(rerunNoToken), []);
+  // A lease with no run id is never treated as own when no token is supplied.
+  const runless: IssueRef = { ...candidate, leaseAt: now };
+  assert.deepEqual(pickReadyIssues({
+    issues: [runless], openChanges: [], maxInFlight: 2, activeHours: 2, now,
+  }), []);
 });
 
 test("the risk lane runs one risk-labelled issue at a time", () => {

@@ -162,7 +162,7 @@ export function readyIssues(
     .filter((i) => !i.labels.some((l) => waiting.has(l)))
     .filter((i) => !changeForIssue(i.number, openChanges))
     .filter((i) => !opts?.now || !liveLeaseAt(i, opts.now, opts.leaseTtlHours) ||
-      i.leaseRun === opts.liveRunToken)
+      (i.leaseRun !== undefined && i.leaseRun === opts.liveRunToken))
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.number - b.number);
 }
 
@@ -198,8 +198,13 @@ export function actionableCount(
  */
 export function pickReadyIssues(input: Omit<AdmissionInput, "candidate">): IssueRef[] {
   const waitingOnHuman = input.waitingOnHuman;
+  const ownLeased = (i: IssueRef) =>
+    liveLeaseAt(i, input.now, input.leaseTtlHours) !== undefined &&
+    i.leaseRun !== undefined && i.leaseRun === input.liveRunToken;
+  // Own live leases do not occupy slots against the picker either: the same
+  // run resuming its claim must be pickable (picked ⟹ admitted).
   const occupied = actionableCount(input.openChanges, input.now, input.activeHours, waitingOnHuman)
-    + liveLeaseCount(input.issues, input.now, input.leaseTtlHours);
+    + input.issues.filter((i) => liveLeaseAt(i, input.now, input.leaseTtlHours) && !ownLeased(i)).length;
   const slots = input.maxInFlight - occupied;
   if (slots <= 0) return [];
   const ready = readyIssues(input.issues, input.openChanges, waitingOnHuman, {
@@ -209,8 +214,10 @@ export function pickReadyIssues(input: Omit<AdmissionInput, "candidate">): Issue
   const picked: IssueRef[] = [];
   for (const issue of ready) {
     if (picked.length >= slots) break;
+    // An own-leased risk issue is not lane-blocked by itself.
+    const laneBusy = ownLeased(issue) ? riskLaneBusy(input, issue.number) : riskBusy;
     if (isRisk(issue, input.riskLabels ?? []) &&
-        (riskBusy !== null || picked.some((p) => isRisk(p, input.riskLabels ?? [])))) continue;
+        (laneBusy !== null || picked.some((p) => isRisk(p, input.riskLabels ?? [])))) continue;
     picked.push(issue);
   }
   return picked;
@@ -385,6 +392,7 @@ function main(args: string[]): number {
     const picked = pickReadyIssues({
       issues, openChanges, maxInFlight, activeHours, waitingOnHuman,
       now, leaseTtlHours, riskLabels,
+      liveRunToken: process.env.GITHUB_RUN_ID || undefined,
     });
     console.log(picked.map((issue) => String(issue.number)).join("\n"));
     return 0;
