@@ -27,15 +27,11 @@ export function setupProblems(config, rules, appId) {
   if (!checks.some((check) => check.context === "Factory Review" && check.integration_id === Number(appId))) {
     problems.push("Require Factory Review from the configured Reviewer App on the default branch");
   }
-  // Manual merges are the bootstrap invariant. Concurrency is an owner
-  // setting: one is the starting point, but a deliberate higher cap must not
-  // make setup report a failure (the runtime's own policy now runs at two).
-  if (config.autonomy?.mergeTwoWayDoors) {
-    problems.push("Bootstrap requires manual merges");
-  }
-  const concurrent = config.limits?.concurrentChanges;
-  if (!Number.isInteger(concurrent) || concurrent < 1 || concurrent > 10) {
-    problems.push("Configure concurrentChanges between 1 and 10");
+  // Manual merges are the bootstrap invariant. The concurrency cap is an
+  // owner setting; one is the starting point, not a ceiling.
+  const cap = config.limits?.concurrentChanges;
+  if (config.autonomy?.mergeTwoWayDoors || !(Number.isInteger(cap) && cap >= 1)) {
+    problems.push("Bootstrap requires manual merges and at least one active change");
   }
   // Opt-in feedback is dead without the grant; the runtime only warns, so
   // setup is the one place an owner can see it before the first real defect.

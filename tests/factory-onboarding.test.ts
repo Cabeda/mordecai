@@ -145,3 +145,30 @@ test("config PR staging refuses links and submodule paths in the target checkout
   assert.throws(() => safeDestination(consumer, "scripts/start.sh", new Set(["scripts"])), /Unsafe enrollment path/);
   assert.equal(safeDestination(consumer, "factory.yaml"), join(consumer, "factory.yaml"));
 });
+
+test("bootstrap accepts the owner-approved change cap but never auto-merges a one-way door", async () => {
+  const { setupProblems } = await import("../scripts/factory/doctor.mjs");
+  const { loadConfig } = await import("../scripts/factory/config.mjs");
+  const base = loadConfig();
+  const rules = [
+    { type: "pull_request", parameters: { required_approving_review_count: 0 } },
+    { type: "update" },
+    { type: "required_status_checks", parameters: { required_status_checks: [
+      { context: "CI", integration_id: 15368 },
+      { context: "Factory Review", integration_id: 123 },
+    ] } },
+  ];
+  const withLimits = (limits: Record<string, number>, autonomy = { mergeTwoWayDoors: false }) => ({
+    ...base, autonomy, limits,
+  });
+
+  // The cap is a policy number, not a constant: the owner raised it to two on
+  // 2026-12-11 and the doctor must not fail activation for it.
+  assert.deepEqual(setupProblems(withLimits({ concurrentChanges: 2 }), rules, 123), []);
+  assert.deepEqual(setupProblems(withLimits({ concurrentChanges: 1 }), rules, 123), []);
+  // Zero changes is not a bootstrap; neither is machine-merged one-way doors.
+  assert.ok(setupProblems(withLimits({ concurrentChanges: 0 }), rules, 123)
+    .some((problem) => problem.includes("at least one active change")));
+  assert.ok(setupProblems(withLimits({ concurrentChanges: 2 }, { mergeTwoWayDoors: true }), rules, 123)
+    .some((problem) => problem.includes("at least one active change")));
+});
