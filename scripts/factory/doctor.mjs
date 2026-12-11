@@ -12,6 +12,14 @@ export function setupProblems(config, rules, appId) {
       !rules.some((rule) => rule.type === "update")) {
     problems.push("Require pull requests and restrict default branch updates to the owner or repository administrators");
   }
+  // Single-bot deadlock (dropped in the bootstrap rewrite, restored): a
+  // shared implementer/reviewer identity can never be natively approved by
+  // its own App, so any required approval count deadlocks delivery.
+  const sharedReview = resolveRole(config, "implementer").identity === resolveRole(config, "reviewer").identity;
+  if (sharedReview && rules.some((rule) => rule.type === "pull_request" &&
+      (rule.parameters?.required_approving_review_count > 0 || rule.parameters?.require_last_push_approval))) {
+    problems.push("Single-bot operation requires native approval count zero and last-push approval disabled in every applicable ruleset");
+  }
   const checks = rules.flatMap((rule) => rule.parameters?.required_status_checks ?? []);
   if (!checks.some((check) => check.context === "CI" && check.integration_id === 15368)) {
     problems.push("Require CI from GitHub Actions on the default branch");
