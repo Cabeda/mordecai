@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { ownerOffered } from "../scripts/factory/issue-authority.ts";
 import { completedVerdict } from "../scripts/factory/review-publication.ts";
-import { inspectHandoff, issueBranch, stageHandoff } from "../scripts/factory/trusted-handoff.ts";
+import { inspectHandoff, issueBranch, stageHandoff, assertPublishable } from "../scripts/factory/trusted-handoff.ts";
 
 function fixture(context: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-trust-"));
@@ -72,6 +73,47 @@ test("protected content in candidate history requires owner publication", (conte
   f.commit();
   f.bundle();
   assert.throws(() => inspectHandoff(f.handoff, f.repo, "21", f.base), /Owner publication required/);
+});
+
+test("a repair range may not publish protected paths or links", (context) => {
+  const f = fixture(context);
+  writeFileSync(join(f.repo, "README.md"), "# Updated fixture\n");
+  const clean = f.commit();
+  assert.doesNotThrow(() => assertPublishable(f.repo, f.base, clean));
+  mkdirSync(join(f.repo, ".github"));
+  writeFileSync(join(f.repo, ".github", "settings.yml"), "fixture: true\n");
+  const workflow = f.commit();
+  assert.throws(() => assertPublishable(f.repo, f.base, workflow), /Owner publication required/);
+  rmSync(join(f.repo, ".github"), { recursive: true });
+  symlinkSync(join(f.repo, "README.md"), join(f.repo, "linked.md"));
+  const link = f.commit();
+  assert.throws(() => assertPublishable(f.repo, clean, link), /Owner publication required/);
+});
+
+test("a repair range may merge main without treating main's workflow as branch-authored", (context) => {
+  const f = fixture(context);
+  writeFileSync(join(f.repo, "README.md"), "# Branch fixture\n");
+  const branchTip = f.commit();
+  f.git("switch", "main");
+  mkdirSync(join(f.repo, ".github"));
+  writeFileSync(join(f.repo, ".github", "main.yml"), "fixture: true\n");
+  const mainTip = f.commit();
+  f.git("switch", issueBranch("21"));
+  f.git("merge", "main", "-m", "Merge main");
+  const merged = f.git("rev-parse", "HEAD");
+  assert.doesNotThrow(() => assertPublishable(f.repo, branchTip, merged, mainTip));
+  // The workflow invokes the CLI from its own checkout; prove the command
+  // exists and succeeds before the guard is wired into the push job.
+  const cli = fileURLToPath(new URL("../scripts/factory/trusted-handoff.ts", import.meta.url));
+  const guard = spawnSync(process.execPath, [cli, "guard", branchTip, merged, mainTip], {
+    cwd: f.repo, encoding: "utf8",
+  });
+  assert.equal(guard.status, 0, guard.stderr);
+  // The same guard still rejects a branch-authored protected change.
+  mkdirSync(join(f.repo, ".github"), { recursive: true });
+  writeFileSync(join(f.repo, ".github", "branch.yml"), "fixture: true\n");
+  const tampered = f.commit();
+  assert.throws(() => assertPublishable(f.repo, branchTip, tampered, mainTip), /Owner publication required/);
 });
 
 test("artifact staging rejects a linked file and keeps unrelated files out", (context) => {

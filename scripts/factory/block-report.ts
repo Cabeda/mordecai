@@ -36,10 +36,23 @@ export function blockedByMarker(issue: number): string {
   return `<!-- factory:blocked-by:#${issue} -->`;
 }
 
-/** The most recent blocker Issue a thread names, or null when it was never parked. */
-export function latestBlockedBy(bodies: Array<string | null | undefined>): number | null {
+export interface BlockedByReport { body?: string | null; author?: string }
+
+/**
+ * The most recent blocker Issue a thread names, or null when it was never
+ * parked. With a writer set, only the ledger's own park comments count: the
+ * marker is public text, and a stranger could otherwise point a held Change at
+ * a closed Issue and have the sweep resume it without the owner.
+ */
+export function latestBlockedBy(
+  reports: Array<BlockedByReport | string | null | undefined>,
+  writers?: ReadonlySet<string>,
+): number | null {
   let found: number | null = null;
-  for (const body of bodies) {
+  for (const report of reports) {
+    const body = typeof report === "string" || report == null ? report : report.body;
+    const author = typeof report === "string" || report == null ? undefined : report.author;
+    if (writers && !writers.has(author ?? "")) continue;
     for (const match of body?.matchAll(/<!-- factory:blocked-by:#(\d+) -->/g) ?? []) {
       found = Number(match[1]);
     }

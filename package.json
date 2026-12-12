@@ -2,13 +2,13 @@
   "name": "mordecai",
   "version": "1.6.0",
   "description": "Mordecai Delivery Factory CLI: GitHub App onboarding and repository enrollment",
+  "type": "module",
   "bin": {
     "mordecai": "bin/mordecai.mjs"
   },
   "engines": {
     "node": ">=24"
   },
-  "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"
   },

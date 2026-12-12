@@ -49,9 +49,14 @@ roles:
   sweeper:
     permissions:
       contents: read
-      pull_requests: write
+      pull_requests: read
       issues: write
 autonomy:
+  # This file mirrors the running Convocados policy, not a template default.
+  # Automatic promotion, two-way-door merges and conflict resolution are
+  # deliberate, owner-approved settings; VISION.md's "one active change,
+  # owner-controlled merges" baseline is what a new repository starts from
+  # (see factory.yaml). Changing authority here is an owner decision.
   promoteIssues: true
   mergeTwoWayDoors: true
   resolveConflicts: true

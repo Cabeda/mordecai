@@ -1,0 +1,10 @@
+{
+  "name": "@mordecai/factory-kit",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Experimental config contract and validator for the agentic pipeline",
+  "dependencies": {
+    "yaml": "2.8.1"
+  }
+}

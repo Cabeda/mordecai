@@ -22,11 +22,14 @@ env:
   RUNNER_IMAGE: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
 
 concurrency:
+  # One run per Issue, not one run for the whole queue: different Issues must
+  # be able to work at once or `limits.concurrentChanges` is decorative. The
+  # claim/lease and the admission rank are what keep the global cap.
   group: >-
     factory-issue-${{
       vars.FACTORY_PAUSED == 'false' &&
       (github.event_name == 'workflow_dispatch' || github.event.label.name == 'ready-for-agent')
-      && 'delivery' || format('noise-{0}', github.run_id)
+      && (github.event.issue.number || inputs.issue) || format('noise-{0}', github.run_id)
     }}
   cancel-in-progress: false
   queue: max

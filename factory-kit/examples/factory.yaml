@@ -44,6 +44,12 @@ pipeline:
   gatedPaths:
     - prisma/migrations/**
     - .github/workflows/**
+    # Keep the merge gate's own inputs behind the human gate too.
+    - scripts/factory/**
+    - .opencode/**
+    - AGENTS.md
+    - package.json
+    - pnpm-lock.yaml
   gates:
     - { name: lint, run: pnpm lint }
     - { name: types, run: pnpm typecheck }

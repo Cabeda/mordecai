@@ -133,7 +133,7 @@ export function configPullRequest(repo, owner) {
     }
     const policy = execFileSync("git", ["show", "HEAD:factory.yaml"], { cwd: runtime, encoding: "utf8" });
     writeFileSync(join(cwd, "factory.yaml"), policy.replace(/^owner: .*$/m, `owner: ${owner}`));
-    const additions = [".factory-context/", ".factory-handoff/", ".factory-review/"].join("\n");
+    const additions = [".factory-context/", ".factory-handoff/", ".factory-review/", ".factory-runtime/"].join("\n");
     writeFileSync(join(cwd, ".gitignore"), `\n# Mordecai run artifacts\n${additions}\n`, { flag: "a" });
     git(cwd, ["add", "--", ...templatePaths(), ".gitignore"]);
     git(cwd, ["commit", "-m", "Enroll the repository in Mordecai"]);

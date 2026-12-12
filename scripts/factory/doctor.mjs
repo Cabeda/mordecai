@@ -38,7 +38,7 @@ export function setupProblems(config, rules, appId, doctorRole = "reviewer") {
   // Opt-in feedback is dead without the grant; the runtime only warns, so
   // setup is the one place an owner can see it before the first real defect.
   if (config.feedback?.reportFactoryDefects === true &&
-      config.roles?.implementer?.permissions?.discussions !== "write") {
+      !["write", "admin"].includes(config.roles?.implementer?.permissions?.discussions)) {
     problems.push("feedback.reportFactoryDefects requires discussions: write on the implementer role");
   }
   return problems;
@@ -54,7 +54,7 @@ export function feedbackProblems(config, permissions, repository) {
   // An unreadable installation is a problem, not a warning: a green setup
   // check must not hide a mint that fails on the next delivery.
   if (!permissions) problems.push("Could not read the App installation permissions");
-  else if (permissions.discussions !== "write") {
+  else if (!["write", "admin"].includes(permissions.discussions)) {
     problems.push("Grant the App installation discussions: write before enabling feedback.reportFactoryDefects");
   }
   if (!repository || !("hasDiscussionsEnabled" in repository)) {

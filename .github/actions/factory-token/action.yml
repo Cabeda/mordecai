@@ -37,12 +37,21 @@ runs:
       with:
         script: |
           const { resolveRole, loadConfig } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/factory/config.mjs`);
+          // The composite action is fetched at the released tag while the
+          // workspace runtime is the consumer's pin; a pin older than this
+          // helper must not break every token mint. Fallback carries the same
+          // ranking until the pin catches up.
+          const { permissionExceeds } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/factory/role-permissions.mjs`)
+            .catch(() => ({ permissionExceeds: (level, allowed) => {
+              const rank = { read: 1, write: 2, admin: 3 };
+              return !(level in rank) || !(allowed in rank) || rank[level] > rank[allowed];
+            } }));
           const config = loadConfig();
           const { identity, login } = resolveRole(config, process.env.FACTORY_ROLE);
           const permissions = JSON.parse(process.env.FACTORY_PERMISSIONS || JSON.stringify(config.roles[process.env.FACTORY_ROLE].permissions));
           const allowed = config.roles[process.env.FACTORY_ROLE].permissions;
           for (const [scope, level] of Object.entries(permissions)) {
-            if (!allowed[scope] || (level === 'write' && allowed[scope] !== 'write')) throw new Error(`Permission ${scope} exceeds role profile`);
+            if (!allowed[scope] || permissionExceeds(level, allowed[scope])) throw new Error(`Permission ${scope}:${level} exceeds role profile`);
           }
           const credentials = JSON.parse(process.env.FACTORY_IDENTITIES || '{}')[identity]
             || (identity === 'master' && { clientId: process.env.FACTORY_LEGACY_ID, privateKey: process.env.FACTORY_LEGACY_KEY });

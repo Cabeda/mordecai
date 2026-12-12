@@ -24,6 +24,13 @@ inputs:
 runs:
   using: "composite"
   steps:
+    # An unset `vars.FACTORY_RUNTIME_SHA` would otherwise become an empty
+    # `ref`, and actions/checkout would silently use the repository default
+    # branch instead of failing closed.
+    - name: Require an explicit runtime revision
+      shell: bash
+      run: test -n "${{ inputs.ref }}"
+
     # Already materialized (a still-submoduled consumer, or a second job step
     # in the same job): do not check out over the top of it.
     - name: Check out the Mordecai runtime
@@ -57,3 +64,18 @@ runs:
         test -f scripts/factory/gate.sh
         test -d .opencode/agents
         echo "factory-runtime: Mordecai ${{ inputs.ref }} materialized at $rt"
+
+    # The materialized tree is untracked. A consumer enrolled before
+    # `.factory-runtime/` was written to its .gitignore would otherwise stage
+    # the whole runtime into the next agent commit with `git add -A`; keep it
+    # out locally, so packaging stays correct without touching their files.
+    - name: Keep the runtime out of consumer commits
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE"
+        rt="${{ inputs.runtime-path }}"
+        exclude="$(git rev-parse --git-path info/exclude)"
+        mkdir -p "$(dirname "$exclude")"
+        pattern="/${rt}/"
+        grep -qxF "$pattern" "$exclude" 2>/dev/null || printf '%s\n' "$pattern" >> "$exclude"
