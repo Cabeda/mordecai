@@ -153,7 +153,7 @@ export function renderSuccessMetrics(b: Baseline): string {
     `| Ready queue oldest age (d) | ${fmt(b.readyOldestAgeDays, 2)} | trend ↓ (drain, don't just admit) |`,
     `| Blocked issues | ${b.blockedIssues} | trend ↓ |`,
     `| CI minutes per landed change (approx) | ${fmt(m.ciMinutesPerMerged)} | trend ↓ without weakening required checks |`,
-    `| Unauthorized landings / approval bypasses | 0 by construction (signed exact-head review + merge gate) | 0 |`,
+    `| Unauthorized landings / approval bypasses | unverifiable — the baseline does not audit landings; run landing-audit.ts (#75) | 0 verified |`,
   ].join("\n");
 }
 
