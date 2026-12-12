@@ -21,8 +21,22 @@ test("disabled wake paths name the precise reason and the owner action", () => {
   const on = queueLiveness({ paused: "false", auxiliary: "true", appId: "1", model: "m" });
   assert.equal(on.state, "enabled");
   assert.equal(on.ownerAction, null);
-  assert.match(renderLiveness(on, [56, 58]), /#56, #58/);
+  assert.match(renderLiveness(on, [56, 58], true), /#56, #58/);
   assert.match(renderLiveness(aux, []), /Owner action: set FACTORY_AUXILIARY=true/);
+
+  // Unset/empty/other FACTORY_PAUSED mirrors the job gate (== 'false'),
+  // so it can never read as enabled.
+  for (const paused of [undefined, "", "0", "FALSE"]) {
+    const unset = queueLiveness({ paused, auxiliary: "true", appId: "1", model: "m" });
+    assert.equal(unset.state, "paused", String(paused));
+    assert.match(unset.ownerAction ?? "", /FACTORY_PAUSED=false/);
+  }
+  assert.match(queueLiveness({ auxiliary: "true" }).reason, /is unset/);
+
+  // Enabled but the pick never ran: no empty-queue claim.
+  const noPick = renderLiveness(on, []);
+  assert.doesNotMatch(noPick, /eligible right now/);
+  assert.match(renderLiveness(on, [], true), /admission --pick is empty/);
 });
 
 test("the janitor workflow reports liveness read-only and enables nothing", () => {
@@ -54,4 +68,13 @@ test("CLI names the disabled reason from env without touching GitHub", () => {
 
   const paused = run({ FACTORY_PAUSED: "true", FACTORY_AUXILIARY: "true", FACTORY_APP_ID: "1", FACTORY_MODEL: "m" });
   assert.match(paused.stdout, /State: paused/);
+
+  const envUnset = { ...process.env, FACTORY_PAUSED: "", FACTORY_AUXILIARY: "true", FACTORY_APP_ID: "1", FACTORY_MODEL: "m" };
+  const unset = spawnSync(process.execPath, [script], { encoding: "utf8", env: envUnset });
+  assert.match(unset.stdout, /State: paused/);
+  assert.match(unset.stdout, /is unset/);
+
+  const enabledNoPick = run({ FACTORY_PAUSED: "false", FACTORY_AUXILIARY: "true", FACTORY_APP_ID: "1", FACTORY_MODEL: "m" });
+  assert.match(enabledNoPick.stdout, /State: enabled/);
+  assert.doesNotMatch(enabledNoPick.stdout, /eligible right now/);
 });

@@ -32,10 +32,20 @@ export interface QueueLiveness {
 }
 
 export function queueLiveness(input: QueueLivenessInput): QueueLiveness {
+  // Mirror the job gates exactly: every factory job requires
+  // vars.FACTORY_PAUSED == 'false', so anything else (including unset)
+  // means wake never runs.
   if (input.paused === "true") {
     return {
       state: "paused",
       reason: "FACTORY_PAUSED=true — the factory is stopped; deferred ready work is not reconsidered.",
+      ownerAction: "set FACTORY_PAUSED=false to resume",
+    };
+  }
+  if (input.paused !== "false") {
+    return {
+      state: "paused",
+      reason: `FACTORY_PAUSED is ${input.paused ? `'${input.paused}'` : "unset"} — every factory job gate requires vars.FACTORY_PAUSED == 'false', so the wake heartbeat never runs and deferred ready work is not reconsidered.`,
       ownerAction: "set FACTORY_PAUSED=false to resume",
     };
   }
@@ -60,7 +70,7 @@ export function queueLiveness(input: QueueLivenessInput): QueueLiveness {
   };
 }
 
-export function renderLiveness(liveness: QueueLiveness, pickedIssues: number[]): string {
+export function renderLiveness(liveness: QueueLiveness, pickedIssues: number[], pickRan = false): string {
   const lines = [
     "### Queue liveness",
     "",
@@ -68,7 +78,7 @@ export function renderLiveness(liveness: QueueLiveness, pickedIssues: number[]):
     `- ${liveness.reason}`,
   ];
   if (liveness.ownerAction) lines.push(`- Owner action: ${liveness.ownerAction}`);
-  if (liveness.state === "enabled") {
+  if (liveness.state === "enabled" && pickRan) {
     lines.push(pickedIssues.length
       ? `- Oldest eligible now (admission --pick): ${pickedIssues.map((n) => `#${n}`).join(", ")} — wake.sh dispatches these on the next tick.`
       : "- No ready issue is eligible right now (admission --pick is empty).");
@@ -84,7 +94,8 @@ function main(args: string[]): number {
     model: process.env.FACTORY_MODEL,
   });
   let picked: number[] = [];
-  if (liveness.state === "enabled" && args.includes("--pick")) {
+  const pickRan = liveness.state === "enabled" && args.includes("--pick");
+  if (pickRan) {
     const run = spawnSync(process.execPath, ["scripts/factory/admission.ts", "--pick"], { encoding: "utf8" });
     if (run.status !== 0) {
       console.error(`queue-liveness: admission --pick failed (${run.status})\n${run.stderr ?? ""}`);
@@ -92,7 +103,7 @@ function main(args: string[]): number {
     }
     picked = (run.stdout ?? "").split("\n").map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n > 0);
   }
-  console.log(renderLiveness(liveness, picked));
+  console.log(renderLiveness(liveness, picked, pickRan));
   return 0;
 }
 

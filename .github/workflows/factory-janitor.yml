@@ -129,6 +129,7 @@ jobs:
           FACTORY_MODEL: ${{ vars.FACTORY_MODEL }}
           FACTORY_MAX_IN_FLIGHT: ${{ vars.FACTORY_MAX_IN_FLIGHT }}
         run: |
+          set -o pipefail
           node scripts/factory/queue-liveness.ts --pick | tee -a "$GITHUB_STEP_SUMMARY"
 
   janitor:
