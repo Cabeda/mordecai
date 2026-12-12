@@ -55,8 +55,11 @@ test("hand-reconciled fixture: successes, failure, retry, rescue, unrelated CI, 
   assert.equal(r.totals.unpricedAttempts, 1);
   assert.equal(r.totals.runnerMinutesKnown, 37);
   assert.equal(r.totals.runnerUnknown, 1);
-  assert.equal(r.totals.interventionFreeShare, 1);
-  assert.deepEqual(r.totals.costPerQualifyingDelivery, { USD: 5.5, EUR: 1.25 });
+  // Issue 1 is qualifying but carries one unknown-attribution event, so it
+  // is deliberately NOT intervention-free (unknown never reads as zero).
+  assert.equal(r.totals.interventionFreeShare, 0);
+  assert.deepEqual(r.totals.pricedByBucket, { "USD@v1": 5.5, "EUR@v2": 1.25 });
+  assert.deepEqual(r.totals.costPerQualifyingDelivery, { "USD@v1": 5.5, "EUR@v2": 1.25 });
   assert.deepEqual(r.totals.rateVersions, ["v1", "v2"]);
   assert.match(renderAttribution(r), /never summed across currencies/);
   assert.match(renderAttribution(r), /elapsed waiting was not converted/);
@@ -73,6 +76,35 @@ test("no qualifying deliveries: shares and per-delivery cost are undefined, not 
   assert.deepEqual(r.totals.pricedByCurrency, { USD: 4 });
   assert.match(r.notes.join(";"), /undefined, not zero/);
   assert.match(renderAttribution(r), /undefined \(no qualifying deliveries\)/);
+});
+
+test("same currency under different rate versions never mixes; unknown-only is not intervention-free", () => {
+  const mixed = buildAttribution({
+    issues: [{ issue: 1, qualifyingDelivery: true }],
+    interventions: [
+      { issue: 1, kind: "unknown", source: "comment", at: "2026-12-11T01:00:00Z", humanMinutes: 12 },
+    ],
+    attempts: [
+      { issue: 1, runId: "1", attempt: "1", phase: "implement", pricedAmount: 2, currency: "USD", rateVersion: "v1" },
+      { issue: 1, runId: "2", attempt: "1", phase: "implement", pricedAmount: 3, currency: "USD", rateVersion: "v2" },
+      { issue: 1, runId: "3", attempt: "1", phase: "review", pricedAmount: null, currency: null, rateVersion: "v9" },
+    ],
+  });
+  assert.deepEqual(mixed.totals.pricedByCurrency, { USD: 5 });
+  assert.deepEqual(mixed.totals.pricedByBucket, { "USD@v1": 2, "USD@v2": 3 });
+  assert.deepEqual(mixed.totals.costPerQualifyingDelivery, { "USD@v1": 2, "USD@v2": 3 });
+  assert.deepEqual(mixed.totals.rateVersions, ["v1", "v2"]); // unpriced v9 stays out
+  assert.equal(mixed.totals.interventionFreeShare, 0);
+  assert.equal(mixed.totals.unknownHumanMinutes, 12);
+  assert.equal(mixed.issues[0].unknownHumanMinutes, 12);
+
+  const unpriced = buildAttribution({
+    issues: [{ issue: 1, qualifyingDelivery: true }],
+    interventions: [],
+    attempts: [{ issue: 1, runId: "1", attempt: "1", phase: "implement", pricedAmount: null, currency: null }],
+  });
+  assert.deepEqual(unpriced.totals.costPerQualifyingDelivery, {});
+  assert.match(renderAttribution(unpriced), /none known \(qualifying deliveries exist but nothing is priced\)/);
 });
 
 test("CLI --input renders attribution offline", () => {
