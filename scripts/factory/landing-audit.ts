@@ -220,9 +220,13 @@ export function successfulCheckNames(runs: Array<{ name: string; conclusion: str
  * not descendants of the accepted head; equal patch-ids are the equivalence.
  */
 export function landedPatchId(files: Array<{ filename: string; patch?: string }>): string | null {
-  const diff = files.filter((f) => f.patch).map((f) =>
+  // Any file whose patch the API omitted makes the diff incomplete: a
+  // subset patch-id compared to the whole-PR id would manufacture a
+  // violation from missing evidence, so it reads unknown instead.
+  if (!files.length || files.some((f) => !f.patch)) return null;
+  const diff = files.map((f) =>
     `diff --git a/${f.filename} b/${f.filename}\n--- a/${f.filename}\n+++ b/${f.filename}\n${f.patch}`).join("\n");
-  return diff.trim() ? patchIdFromDiff(diff) : null;
+  return patchIdFromDiff(diff);
 }
 
 export interface FetchAuditDeps {
@@ -353,6 +357,11 @@ export function fetchAuditInput(repo: string, branch: string, days: number, owne
     }
     return { sha, prNumber, author: w.author, mergedBy: null, mergedAt: w.mergedAt, files: w.files };
   });
+  const landingsPerPr = new Map<number, number>();
+  for (const l of landings) if (l.prNumber !== null) landingsPerPr.set(l.prNumber, (landingsPerPr.get(l.prNumber) ?? 0) + 1);
+  for (const [pr, count] of landingsPerPr) {
+    if (count > 1 && evidenceByPr[pr]) evidenceByPr[pr].headLanded = null;
+  }
   return { landings, evidenceByPr, owner, enumerationComplete, requiredChecks: requiredChecks ?? [] };
 }
 

@@ -165,18 +165,20 @@ test("builder: merge-gate subject recovers its PR, diverged squash verifies by p
   const PARENT = "c".repeat(40);
   const now = new Date().toISOString();
   const old = new Date(Date.parse(now) - 40 * 86_400_000).toISOString();
-  const detail = (sha: string, message: string, at: string, parents: string[]) => ({
+  const MID = "e".repeat(40);
+  const detail = (sha: string, message: string, at: string, parents: string[], files: Array<{ filename: string; patch?: string }> = [{ filename: "a.ts", patch: "@@ -1 +1 @@\n-old\n+new\n" }]) => ({
     sha,
     commit: { message, committer: { date: at }, author: { name: "x", email: "x@x" } },
     author: { login: "mordecai-factory[bot]" },
-    files: [{ filename: "a.ts", patch: "@@ -1 +1 @@\n-old\n+new\n" }],
+    files,
     parents: parents.map((p) => ({ sha: p })),
   });
-  const makeGh = (checkRuns: unknown) => (args: string[]): unknown => {
+  const makeGh = (checkRuns: unknown, opts: { files?: Array<{ filename: string; patch?: string }>; secondCommit?: boolean } = {}) => (args: string[]): unknown => {
     const joined = args.join(" ");
     if (joined.includes("/commits/main")) return { sha: LANDED };
-    if (joined.includes(`/commits/${LANDED}/pulls`)) return [{ number: 77, base: { ref: "main" } }];
-    if (joined.includes(`/commits/${LANDED}`)) return detail(LANDED, "factory/9-x: merge (two-way door, green, approved)", now, [PARENT]);
+    if (joined.includes(`/commits/${LANDED}/pulls`) || joined.includes(`/commits/${MID}/pulls`)) return [{ number: 77, base: { ref: "main" } }];
+    if (joined.includes(`/commits/${LANDED}`)) return detail(LANDED, "factory/9-x: merge (two-way door, green, approved)", now, opts.secondCommit ? [MID] : [PARENT], opts.files);
+    if (opts.secondCommit && joined.includes(`/commits/${MID}`)) return detail(MID, "rebased step two", now, [PARENT]);
     if (joined.includes(`/commits/${PARENT}`)) return detail(PARENT, "parent", old, []);
     if (joined.endsWith("repos/o/r/rulesets")) return [{ id: 1, enforcement: "active" }];
     if (joined.includes("repos/o/r/rulesets/1")) return { rules: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "CI" }, { context: "Factory Review" }] } }] };
@@ -219,6 +221,28 @@ test("builder: merge-gate subject recovers its PR, diverged squash verifies by p
   const goodReport = auditLandings(goodRuns);
   assert.notEqual(goodReport.landings[0].verdict, "confirmed-violation");
   assert.doesNotMatch(goodReport.landings[0].reasons.join(";"), /not successful|did not land/);
+
+  // Patch-less landed file: incomplete evidence, unverifiable — never a violation.
+  const patchless = fetchAuditInput("o/r", "main", 30, owner,
+    makeGh(runs([["success", "2026-01-02T00:00:00Z"]]), { files: [{ filename: "a.ts" }] }), { prDiff });
+  assert.equal(patchless.evidenceByPr[77].headLanded, null);
+  const patchlessReport = auditLandings(patchless);
+  assert.equal(patchlessReport.landings[0].verdict, "unverifiable");
+  assert.equal(landedPatchId([{ filename: "a.ts" }]), null);
+
+  // A genuinely different diff in the builder: confirmed violation.
+  const different = fetchAuditInput("o/r", "main", 30, owner,
+    makeGh(runs([["success", "2026-01-02T00:00:00Z"]])),
+    { prDiff: () => "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -40 +40 @@\n-old\n+other\n" });
+  assert.equal(different.evidenceByPr[77].headLanded, false);
+  assert.equal(auditLandings(different).landings[0].verdict, "confirmed-violation");
+
+  // Two-commit rebase landing: no landing inherits another's head verdict.
+  const rebased = fetchAuditInput("o/r", "main", 30, owner,
+    makeGh(runs([["success", "2026-01-02T00:00:00Z"]]), { secondCommit: true }), { prDiff });
+  assert.deepEqual(rebased.landings.map((l) => l.prNumber), [77, 77]);
+  assert.equal(rebased.evidenceByPr[77].headLanded, null);
+  assert.equal(auditLandings(rebased).landings[0].verdict, "unverifiable");
 });
 
 test("CLI --input audits offline and replays a #33-shaped compliant landing", () => {
