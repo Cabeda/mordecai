@@ -183,6 +183,47 @@ test("duplicates merge: earliest clock retained without losing a later handoff, 
   assert.match(conflict.issues[0].reasons.join(";"), /conflict on withdrawn/);
 });
 
+test("contradictory duplicate handoffs and unknown current head never pass", () => {
+  const rescueConflict = buildCohortReport([
+    issueAt(1, 0),
+    issueAt(1, 0, { handoffs: [timely(1, 0, { humanRescue: true })] }),
+  ], { asOf: iso(30) });
+  assert.equal(rescueConflict.issues[0].outcome, "unknown");
+  assert.equal(rescueConflict.timelyClean, 0);
+  assert.match(rescueConflict.issues[0].reasons.join(";"), /conflict on evidence\/rescue\/draft/);
+
+  const reviewConflict = buildCohortReport([
+    issueAt(2, 0),
+    issueAt(2, 0, { handoffs: [timely(2, 0, { reviewPassed: null })] }),
+  ], { asOf: iso(30) });
+  assert.equal(reviewConflict.issues[0].outcome, "unknown");
+  assert.equal(reviewConflict.timelyClean, 0);
+
+  for (const patch of [{ currentHeadRefOid: undefined }, { currentHeadRefOid: "" }, { headRefOid: "" }]) {
+    const r = buildCohortReport([issueAt(3, 0, { handoffs: [timely(3, 0, patch)] })], { asOf: iso(30) });
+    assert.equal(r.issues[0].outcome, "unknown", JSON.stringify(patch));
+    assert.equal(r.timelyClean, 0);
+  }
+});
+
+test("records[] enrolls with its clock and cannot be beaten by a later duplicate clock", () => {
+  const rec = (issue: number, at: string) => ({
+    version: 1, repository: "o/r", issue, owner: "Cabeda", firstAuthorizedAt: at,
+    episodes: [], unattachedDecisions: [], unattachedAttempts: [], unattachedLinkedPrs: [], incomplete: [],
+  });
+  const only = buildCohortReport([
+    { issue: 1, records: [rec(1, iso(0)) as never], handoffs: [timely(1, 0)] },
+  ], { asOf: iso(30) });
+  assert.equal(only.issues[0].outcome, "delivered-timely");
+
+  const dup = buildCohortReport([
+    { issue: 2, records: [rec(2, iso(0)) as never], handoffs: [] },
+    issueAt(2, 10, { handoffs: [timely(2, 10, { evidenceAt: iso(26) })] }),
+  ], { asOf: iso(40) });
+  assert.equal(dup.issues[0].authorizedAt, iso(0));
+  assert.equal(dup.issues[0].outcome, "delivered-late");
+});
+
 test("CLI --input renders the cohort report offline", () => {
   const root = mkdtempSync(path.join(tmpdir(), "factory-cohort-"));
   try {

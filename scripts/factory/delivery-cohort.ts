@@ -109,14 +109,17 @@ const hours = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) 
  * Tri-state evidence: every field must be *known* (omitted and null both
  * count as unknown) before a handoff can pass, be rescued, or be late.
  */
+const recordsOf = (input: CohortIssueInput): LedgerRecord[] =>
+  input.records ?? (input.record ? [input.record] : []);
 const hasUnknownEvidence = (h: HandoffEvidence, authorizedAt: string, asOf: string) =>
   h.acceptanceEvidence == null || h.validationPassed == null || h.reviewPassed == null ||
   h.isDraft == null || h.humanRescue == null || h.evidenceAt == null ||
+  !h.headRefOid || !h.currentHeadRefOid ||
   Date.parse(h.evidenceAt) < Date.parse(authorizedAt) || Date.parse(h.evidenceAt) > Date.parse(asOf);
 const hasAllEvidence = (h: HandoffEvidence) =>
   h.acceptanceEvidence === true && h.validationPassed === true && h.reviewPassed === true;
 const isStale = (h: HandoffEvidence) =>
-  h.currentHeadRefOid != null && h.currentHeadRefOid !== "" && h.currentHeadRefOid !== h.headRefOid;
+  Boolean(h.headRefOid) && Boolean(h.currentHeadRefOid) && h.currentHeadRefOid !== h.headRefOid;
 
 function classifyIssue(input: CohortIssueInput, authorizedAt: string, opts: Required<CohortOptions>): CohortIssueResult {
   const reasons: string[] = [];
@@ -135,7 +138,7 @@ function classifyIssue(input: CohortIssueInput, authorizedAt: string, opts: Requ
 
   let outcome: IssueOutcome;
   let chosen: HandoffEvidence | null = cleanTimely[0] ?? rescueTimely[0] ?? late[0] ?? null;
-  const records = input.records ?? (input.record ? [input.record] : []);
+  const records = recordsOf(input);
   const recordIncomplete = records.some((r) => r.incomplete.length > 0);
   if (cleanTimely.length) {
     outcome = "delivered-timely";
@@ -220,7 +223,7 @@ export function buildCohortReport(inputs: CohortIssueInput[], options: CohortOpt
       continue;
     }
     const clocks = group
-      .map((i) => i.record?.firstAuthorizedAt ?? i.firstAuthorizedAt ?? null)
+      .flatMap((i) => [...recordsOf(i).map((r) => r.firstAuthorizedAt ?? null), i.firstAuthorizedAt ?? null])
       .filter((c): c is string => c !== null && Number.isFinite(Date.parse(c)))
       .sort((a, b) => Date.parse(a) - Date.parse(b));
     if (!clocks.length) {
@@ -228,12 +231,29 @@ export function buildCohortReport(inputs: CohortIssueInput[], options: CohortOpt
       continue;
     }
     const handoffSeen = new Set<string>();
-    const handoffs = group.flatMap((i) => i.handoffs ?? []).filter((h) => {
+    const unioned = group.flatMap((i) => i.handoffs ?? []).filter((h) => {
       const key = JSON.stringify(h);
       if (handoffSeen.has(key)) return false;
       handoffSeen.add(key);
       return true;
     });
+    // Copies of one handoff identity (PR + head + evidenceAt) that disagree
+    // on evidence/rescue/draft state contribute no candidate at all.
+    const identityGroups = new Map<string, HandoffEvidence[]>();
+    for (const h of unioned) {
+      const idKey = JSON.stringify([h.prNumber, h.headRefOid, h.evidenceAt ?? null]);
+      identityGroups.set(idKey, [...(identityGroups.get(idKey) ?? []), h]);
+    }
+    const handoffs: HandoffEvidence[] = [];
+    let handoffConflict = false;
+    for (const copies of identityGroups.values()) {
+      const fields = (h: HandoffEvidence) => JSON.stringify([
+        h.acceptanceEvidence ?? null, h.validationPassed ?? null, h.reviewPassed ?? null,
+        h.isDraft ?? null, h.humanRescue ?? null,
+      ]);
+      if (new Set(copies.map(fields)).size > 1) { handoffConflict = true; continue; }
+      handoffs.push(copies[0]);
+    }
     const terminal = (pick: (i: CohortIssueInput) => boolean | undefined) => {
       const values = new Set(group.map((i) => pick(i) === true));
       const explicit = group.some((i) => pick(i) === false);
@@ -242,7 +262,8 @@ export function buildCohortReport(inputs: CohortIssueInput[], options: CohortOpt
     const withdrawn = terminal((i) => i.withdrawn);
     const manuallyCompleted = terminal((i) => i.manuallyCompleted);
     const conflictReason = withdrawn === "conflict" ? "duplicate inputs conflict on withdrawn state"
-      : manuallyCompleted === "conflict" ? "duplicate inputs conflict on manually-completed state" : undefined;
+      : manuallyCompleted === "conflict" ? "duplicate inputs conflict on manually-completed state"
+      : handoffConflict ? "duplicate handoff copies conflict on evidence/rescue/draft state" : undefined;
     eligible.push({
       authorizedAt: clocks[0],
       input: {
