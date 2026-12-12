@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import {
-  auditLandings, fetchAuditInput, landedPatchId, prNumberFromMessage, renderLandingReport,
+  auditLandings, canonicalPatchId, fetchAuditInput, landedPatchId, prNumberFromMessage, renderLandingReport,
   successfulCheckNames, type LandingEvidence,
 } from "../scripts/factory/landing-audit.ts";
 import { patchIdFromDiff } from "../scripts/factory/patch-id.ts";
@@ -157,6 +157,27 @@ test("latest-per-name checks and landed patch-id equivalence (review blockers 2-
   const prSide = patchIdFromDiff("diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -40 +40 @@\n-old\n+new\n");
   assert.equal(landed, prSide);
   assert.notEqual(landed, patchIdFromDiff("diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -40 +40 @@\n-old\n+different\n"));
+
+  // Add/delete/rename canonicalise identically on both sides; swapped
+  // contents between files must not equalise.
+  const addReal = "diff --git a/new.ts b/new.ts\nnew file mode 100644\nindex 0000000..1234567\n--- /dev/null\n+++ b/new.ts\n@@ -0,0 +1 @@\n+hello\n";
+  assert.equal(landedPatchId([{ filename: "new.ts", patch: "@@ -0,0 +1 @@\n+hello\n" }]), canonicalPatchId(addReal));
+  const delReal = "diff --git a/old.ts b/old.ts\ndeleted file mode 100644\nindex 1234567..0000000\n--- a/old.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-hello\n";
+  assert.equal(landedPatchId([{ filename: "old.ts", patch: "@@ -1 +0,0 @@\n-hello\n" }]), canonicalPatchId(delReal));
+  const renReal = "diff --git a/x.ts b/y.ts\nsimilarity index 90%\nrename from x.ts\nrename to y.ts\nindex 1111111..2222222\n--- a/x.ts\n+++ b/y.ts\n@@ -1 +1 @@\n-old\n+new\n";
+  assert.equal(
+    landedPatchId([{ filename: "y.ts", previousFilename: "x.ts", patch: "@@ -1 +1 @@\n-old\n+new\n" }]),
+    canonicalPatchId(renReal),
+  );
+  const swappedReal = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -0,0 +1 @@\n+two\n"
+    + "diff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -0,0 +1 @@\n+one\n";
+  assert.notEqual(
+    landedPatchId([
+      { filename: "a.ts", patch: "@@ -0,0 +1 @@\n+one\n" },
+      { filename: "b.ts", patch: "@@ -0,0 +1 @@\n+two\n" },
+    ]),
+    canonicalPatchId(swappedReal),
+  );
 });
 
 test("builder: merge-gate subject recovers its PR, diverged squash verifies by patch", () => {
@@ -243,6 +264,13 @@ test("builder: merge-gate subject recovers its PR, diverged squash verifies by p
   assert.deepEqual(rebased.landings.map((l) => l.prNumber), [77, 77]);
   assert.equal(rebased.evidenceByPr[77].headLanded, null);
   assert.equal(auditLandings(rebased).landings[0].verdict, "unverifiable");
+
+  // Diverged squash that adds a file: canonical equivalence verifies.
+  const added = fetchAuditInput("o/r", "main", 30, owner,
+    makeGh(runs([["success", "2026-01-02T00:00:00Z"]]), { files: [{ filename: "new.ts", patch: "@@ -0,0 +1 @@\n+hello\n" }] }),
+    { prDiff: () => "diff --git a/new.ts b/new.ts\nnew file mode 100644\nindex 0000000..1234567\n--- /dev/null\n+++ b/new.ts\n@@ -0,0 +1 @@\n+hello\n" });
+  assert.equal(added.evidenceByPr[77].headLanded, true);
+  assert.doesNotMatch(auditLandings(added).landings[0].reasons.join(";"), /did not land/);
 });
 
 test("CLI --input audits offline and replays a #33-shaped compliant landing", () => {

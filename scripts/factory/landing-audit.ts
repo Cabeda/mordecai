@@ -215,18 +215,54 @@ export function successfulCheckNames(runs: Array<{ name: string; conclusion: str
 }
 
 /**
- * Patch-id of a landed commit reconstructed from the commits API's per-file
- * patches (headers the API omits are restored). Squash/rebase landings are
- * not descendants of the accepted head; equal patch-ids are the equivalence.
+ * One canonical patch-id for both sides of the squash comparison. Real
+ * `gh pr diff` headers (new-file mode, index lines, /dev/null sides) and
+ * commits-API reconstructions differ in ways git patch-id hashes, so both
+ * are canonicalised identically: per-file `diff --git a/X b/Y` attribution
+ * (renames keep both names, so swapped contents cannot equalise) plus
+ * `-- a/X` / `++ b/Y` lines, then hunk content lines only.
  */
-export function landedPatchId(files: Array<{ filename: string; patch?: string }>): string | null {
+export function canonicalPatch(diff: string): string {
+  const out: string[] = [];
+  let inHunks = false;
+  for (const line of diff.split("\n")) {
+    const header = /^diff --git a\/(.*) b\/(.*)$/.exec(line);
+    if (header) {
+      out.push(line, `--- a/${header[1]}`, `+++ b/${header[2]}`);
+      inHunks = false;
+      continue;
+    }
+    if (line.startsWith("@@")) { out.push(line); inHunks = true; continue; }
+    if (inHunks && (line.startsWith(" ") || line.startsWith("+") || line.startsWith("-") || line.startsWith("\\"))) {
+      out.push(line);
+    }
+  }
+  return out.join("\n");
+}
+export function canonicalPatchId(diff: string): string | null {
+  const canonical = canonicalPatch(diff);
+  if (!canonical.trim()) return null;
+  // git patch-id hashes the trailing newline too; pin one form for both sides.
+  return patchIdFromDiff(canonical.endsWith("\n") ? canonical : `${canonical}\n`);
+}
+
+/**
+ * Patch-id of a landed commit reconstructed from the commits API's per-file
+ * patches. Squash/rebase landings are not descendants of the accepted head;
+ * equal canonical patch-ids are the equivalence.
+ */
+export function landedPatchId(
+  files: Array<{ filename: string; patch?: string; previousFilename?: string }>,
+): string | null {
   // Any file whose patch the API omitted makes the diff incomplete: a
   // subset patch-id compared to the whole-PR id would manufacture a
   // violation from missing evidence, so it reads unknown instead.
   if (!files.length || files.some((f) => !f.patch)) return null;
-  const diff = files.map((f) =>
-    `diff --git a/${f.filename} b/${f.filename}\n--- a/${f.filename}\n+++ b/${f.filename}\n${f.patch}`).join("\n");
-  return patchIdFromDiff(diff);
+  const diff = files.map((f) => {
+    const prev = f.previousFilename ?? f.filename;
+    return `diff --git a/${prev} b/${f.filename}\n${f.patch}`;
+  }).join("\n");
+  return canonicalPatchId(diff);
 }
 
 export interface FetchAuditDeps {
@@ -262,7 +298,7 @@ export function fetchAuditInput(repo: string, branch: string, days: number, owne
   // Landings are the first-parent chain from the branch head, walked by
   // commit detail: branch commits merged via a PR are not direct pushes,
   // and the chain ends exactly at the window boundary.
-  interface Walked { sha: string; message: string; author: string | null; mergedAt: string; files?: string[]; patches: Array<{ filename: string; patch?: string }> }
+  interface Walked { sha: string; message: string; author: string | null; mergedAt: string; files?: string[]; patches: Array<{ filename: string; patch?: string; previousFilename?: string }> }
   const walked: Walked[] = [];
   let current: string | null = null;
   try {
@@ -281,7 +317,7 @@ export function fetchAuditInput(repo: string, branch: string, days: number, owne
       author: detail.author?.login ? String(detail.author.login) : detail.commit?.author?.name ? String(detail.commit.author.name) : null,
       mergedAt: at,
       files: ((detail.files ?? []) as Array<{ filename: string }>).map((f) => f.filename),
-      patches: ((detail.files ?? []) as Array<{ filename: string; patch?: string }>).map((f) => ({ filename: f.filename, patch: f.patch })),
+      patches: ((detail.files ?? []) as Array<{ filename: string; patch?: string; previous_filename?: string }>).map((f) => ({ filename: f.filename, patch: f.patch, previousFilename: f.previous_filename })),
     });
     current = detail.parents?.[0]?.sha ?? null;
   }
@@ -338,7 +374,7 @@ export function fetchAuditInput(repo: string, branch: string, days: number, owne
             // head, so equivalence is the diff's patch-id, not ancestry.
             const landedId = landedPatchId(w.patches);
             const diffText = (deps.prDiff ?? defaultPrDiff)(repo, prNumber);
-            const prId = diffText ? patchIdFromDiff(diffText) : null;
+            const prId = diffText ? canonicalPatchId(diffText) : null;
             headLanded = landedId && prId ? landedId === prId : null;
           }
         } catch { /* unknown */ }
