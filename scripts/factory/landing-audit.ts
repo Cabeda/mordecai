@@ -17,8 +17,9 @@
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { loadConfig } from "./config.mjs";
-import { ONE_WAY_PATHS, REQUIRED_CHECKS } from "./automerge-eligibility.ts";
+import { loadConfig, roleLogin } from "./config.mjs";
+import { latestCheck, ONE_WAY_PATHS, REQUIRED_CHECKS, type Check } from "./automerge-eligibility.ts";
+import { patchIdFromDiff } from "./patch-id.ts";
 import { coversHead, defaultVerifier, latestSignedVerdict, reviewEntries } from "./verdict-ledger.ts";
 
 export const AUDIT_VERSION = 1;
@@ -80,9 +81,15 @@ export interface LandingReport {
 }
 
 const FACTORY_PATH = /^(\.github\/|scripts\/factory(\/|$)|factory-kit(\/|$)|\.opencode(\/|$)|\.factory-runtime(\/|$)|factory\.ya?ml$)/;
-const FACTORY_AUTHOR = /^(app\/)?[a-z0-9-]*factory(\[bot\])?$/i;
+// Only App identities carry the [bot] suffix (or app/ prefix), so a plain
+// *factory login from a human account never reads as the factory App; the
+// configured implementer login always matches either way.
+const FACTORY_AUTHOR = /^(app\/)?[a-z0-9-]*factory\[bot\]$/i;
+const stripBot = (login: string) => login.replace(/^app\//, "").replace(/\[bot\]$/, "").toLowerCase();
+export const isFactoryAuthor = (author?: string | null): boolean =>
+  author != null && (stripBot(author) === stripBot(String(roleLogin("implementer"))) || FACTORY_AUTHOR.test(author));
 export const isFactoryScoped = (files: string[] | undefined, author?: string | null): boolean =>
-  (author != null && FACTORY_AUTHOR.test(author)) || (files ?? []).some((f) => FACTORY_PATH.test(f));
+  isFactoryAuthor(author) || (files ?? []).some((f) => FACTORY_PATH.test(f));
 
 function auditFactoryPr(landing: LandingInput, ev: LandingEvidence, required: string[]): LandingResult {
   const violations: string[] = [];
@@ -201,6 +208,32 @@ export const prNumberFromMessage = (message: string): number | null => {
   return squash ? Number(squash[1]) : null;
 };
 
+/** Names whose *latest* completed run succeeded (gate semantics, automerge-eligibility). */
+export function successfulCheckNames(runs: Array<{ name: string; conclusion: string | null; completed_at?: string | null }>): string[] {
+  const checks: Check[] = runs.map((r) => ({ name: r.name, conclusion: r.conclusion, completedAt: r.completed_at ?? null }));
+  return [...new Set(checks.map((c) => c.name))].filter((name) => latestCheck(checks, name)?.conclusion === "success");
+}
+
+/**
+ * Patch-id of a landed commit reconstructed from the commits API's per-file
+ * patches (headers the API omits are restored). Squash/rebase landings are
+ * not descendants of the accepted head; equal patch-ids are the equivalence.
+ */
+export function landedPatchId(files: Array<{ filename: string; patch?: string }>): string | null {
+  const diff = files.filter((f) => f.patch).map((f) =>
+    `diff --git a/${f.filename} b/${f.filename}\n--- a/${f.filename}\n+++ b/${f.filename}\n${f.patch}`).join("\n");
+  return diff.trim() ? patchIdFromDiff(diff) : null;
+}
+
+export interface FetchAuditDeps {
+  prDiff?: (repo: string, prNumber: number) => string | null;
+}
+const defaultPrDiff = (repo: string, prNumber: number): string | null => {
+  try {
+    return execFileSync("gh", ["pr", "diff", String(prNumber), "--repo", repo], { encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "pipe"] });
+  } catch { return null; }
+};
+
 /** Required status-check contexts from active branch rulesets; null = unknown. */
 function fetchRequiredChecks(repo: string, gh: GhRunner): string[] | null {
   try {
@@ -218,14 +251,14 @@ function fetchRequiredChecks(repo: string, gh: GhRunner): string[] | null {
   } catch { return null; }
 }
 
-function fetchAuditInput(repo: string, branch: string, days: number, owner: string, gh: GhRunner): LandingAuditInput {
+export function fetchAuditInput(repo: string, branch: string, days: number, owner: string, gh: GhRunner, deps: FetchAuditDeps = {}): LandingAuditInput {
   const sinceMs = Date.parse(new Date().toISOString()) - days * 86_400_000;
   let enumerationComplete = true;
 
   // Landings are the first-parent chain from the branch head, walked by
   // commit detail: branch commits merged via a PR are not direct pushes,
   // and the chain ends exactly at the window boundary.
-  interface Walked { sha: string; message: string; author: string | null; mergedAt: string; files?: string[] }
+  interface Walked { sha: string; message: string; author: string | null; mergedAt: string; files?: string[]; patches: Array<{ filename: string; patch?: string }> }
   const walked: Walked[] = [];
   let current: string | null = null;
   try {
@@ -244,6 +277,7 @@ function fetchAuditInput(repo: string, branch: string, days: number, owner: stri
       author: detail.author?.login ? String(detail.author.login) : detail.commit?.author?.name ? String(detail.commit.author.name) : null,
       mergedAt: at,
       files: ((detail.files ?? []) as Array<{ filename: string }>).map((f) => f.filename),
+      patches: ((detail.files ?? []) as Array<{ filename: string; patch?: string }>).map((f) => ({ filename: f.filename, patch: f.patch })),
     });
     current = detail.parents?.[0]?.sha ?? null;
   }
@@ -254,7 +288,16 @@ function fetchAuditInput(repo: string, branch: string, days: number, owner: stri
   const evidenceByPr: Record<number, LandingEvidence> = {};
   const landings: LandingInput[] = walked.map((w) => {
     const { sha } = w;
-    const prNumber = prNumberFromMessage(w.message);
+    let prNumber = prNumberFromMessage(w.message);
+    if (prNumber === null) {
+      // Merge-gate landings carry a custom subject with no PR number; the
+      // commits-associated-pulls API is the recovery path.
+      try {
+        const pulls = gh(["api", `repos/${repo}/commits/${sha}/pulls`]) as Array<Record<string, any>>;
+        const match = pulls.find((pr) => pr.base?.ref === branch) ?? pulls[0];
+        if (match?.number) prNumber = Number(match.number);
+      } catch { /* stays a direct push */ }
+    }
     if (prNumber !== null && !evidenceByPr[prNumber]) {
       try {
         const pr = gh(["pr", "view", String(prNumber), "--repo", repo,
@@ -264,9 +307,11 @@ function fetchAuditInput(repo: string, branch: string, days: number, owner: stri
         let successfulChecks: string[] | null = null;
         let checksComplete = false;
         try {
-          const runs = gh(["api", `repos/${repo}/commits/${head}/check-runs?per_page=100`]) as { check_runs?: Array<{ name: string; conclusion: string | null }> };
-          successfulChecks = (runs.check_runs ?? []).filter((r) => r.conclusion === "success").map((r) => r.name);
-          checksComplete = requiredChecks !== null;
+          const runs = gh(["api", `repos/${repo}/commits/${head}/check-runs?per_page=100`]) as { total_count?: number; check_runs?: Array<{ name: string; conclusion: string | null; completed_at?: string | null }> };
+          const fetched = runs.check_runs ?? [];
+          successfulChecks = successfulCheckNames(fetched);
+          // Truncated evidence (more runs than the one fetched page) stays unknown.
+          checksComplete = requiredChecks !== null && (runs.total_count ?? fetched.length) <= fetched.length;
         } catch { /* stays unknown */ }
         let review: LandingEvidence["review"] = undefined;
         let reviewKnown = false;
@@ -282,12 +327,21 @@ function fetchAuditInput(repo: string, branch: string, days: number, owner: stri
         let headLanded: boolean | null = null;
         try {
           const cmp = gh(["api", `repos/${repo}/compare/${head}...${sha}`]) as { status?: string };
-          headLanded = cmp.status === "ahead" || cmp.status === "identical";
+          if (cmp.status === "ahead" || cmp.status === "identical") {
+            headLanded = true;
+          } else {
+            // Squash/rebase: the landed commit is not a descendant of the
+            // head, so equivalence is the diff's patch-id, not ancestry.
+            const landedId = landedPatchId(w.patches);
+            const diffText = (deps.prDiff ?? defaultPrDiff)(repo, prNumber);
+            const prId = diffText ? patchIdFromDiff(diffText) : null;
+            headLanded = landedId && prId ? landedId === prId : null;
+          }
         } catch { /* unknown */ }
         const ownerApproved = ((pr.reviews ?? []) as Array<{ author?: { login?: string }; state?: string }>)
           .some((r) => r.state === "APPROVED" && r.author?.login?.toLowerCase() === owner.toLowerCase());
         evidenceByPr[prNumber] = {
-          isFactory: String(pr.headRefName ?? "").startsWith("factory/") || FACTORY_AUTHOR.test(String(pr.author?.login ?? "")),
+          isFactory: String(pr.headRefName ?? "").startsWith("factory/") || isFactoryAuthor(String(pr.author?.login ?? "")),
           headRefOid: head,
           successfulChecks, checksComplete,
           review, reviewKnown,

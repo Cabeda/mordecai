@@ -4,7 +4,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { auditLandings, prNumberFromMessage, renderLandingReport, type LandingEvidence } from "../scripts/factory/landing-audit.ts";
+import {
+  auditLandings, fetchAuditInput, landedPatchId, prNumberFromMessage, renderLandingReport,
+  successfulCheckNames, type LandingEvidence,
+} from "../scripts/factory/landing-audit.ts";
+import { patchIdFromDiff } from "../scripts/factory/patch-id.ts";
 import { renderBaseline } from "../scripts/factory/baseline.ts";
 import { REQUIRED_CHECKS } from "../scripts/factory/automerge-eligibility.ts";
 
@@ -136,6 +140,85 @@ test("the baseline no longer claims zero bypasses by construction", () => {
   });
   assert.doesNotMatch(rendered, /by construction/);
   assert.match(rendered, /unverifiable — the baseline does not audit landings/);
+});
+
+test("latest-per-name checks and landed patch-id equivalence (review blockers 2-3)", () => {
+  const runs = [
+    { name: "CI", conclusion: "success", completed_at: "2026-01-01T00:00:00Z" },
+    { name: "CI", conclusion: "failure", completed_at: "2026-01-02T00:00:00Z" },
+    { name: "Factory Review", conclusion: "success", completed_at: "2026-01-01T01:00:00Z" },
+  ];
+  assert.deepEqual(successfulCheckNames(runs), ["Factory Review"]);
+  const fixed = [...runs];
+  fixed[1] = { name: "CI", conclusion: "success", completed_at: "2026-01-03T00:00:00Z" };
+  assert.deepEqual(new Set(successfulCheckNames(fixed)), new Set(["CI", "Factory Review"]));
+
+  const landed = landedPatchId([{ filename: "a.ts", patch: "@@ -1 +1 @@\n-old\n+new\n" }]);
+  const prSide = patchIdFromDiff("diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -40 +40 @@\n-old\n+new\n");
+  assert.equal(landed, prSide);
+  assert.notEqual(landed, patchIdFromDiff("diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -40 +40 @@\n-old\n+different\n"));
+});
+
+test("builder: merge-gate subject recovers its PR, diverged squash verifies by patch", () => {
+  const HEAD = "a".repeat(40);
+  const LANDED = "b".repeat(40);
+  const PARENT = "c".repeat(40);
+  const now = new Date().toISOString();
+  const old = new Date(Date.parse(now) - 40 * 86_400_000).toISOString();
+  const detail = (sha: string, message: string, at: string, parents: string[]) => ({
+    sha,
+    commit: { message, committer: { date: at }, author: { name: "x", email: "x@x" } },
+    author: { login: "mordecai-factory[bot]" },
+    files: [{ filename: "a.ts", patch: "@@ -1 +1 @@\n-old\n+new\n" }],
+    parents: parents.map((p) => ({ sha: p })),
+  });
+  const makeGh = (checkRuns: unknown) => (args: string[]): unknown => {
+    const joined = args.join(" ");
+    if (joined.includes("/commits/main")) return { sha: LANDED };
+    if (joined.includes(`/commits/${LANDED}/pulls`)) return [{ number: 77, base: { ref: "main" } }];
+    if (joined.includes(`/commits/${LANDED}`)) return detail(LANDED, "factory/9-x: merge (two-way door, green, approved)", now, [PARENT]);
+    if (joined.includes(`/commits/${PARENT}`)) return detail(PARENT, "parent", old, []);
+    if (joined.endsWith("repos/o/r/rulesets")) return [{ id: 1, enforcement: "active" }];
+    if (joined.includes("repos/o/r/rulesets/1")) return { rules: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "CI" }, { context: "Factory Review" }] } }] };
+    if (args[0] === "pr" && args[1] === "view") return {
+      number: 77, headRefName: "factory/9-x", headRefOid: HEAD,
+      author: { login: "mordecai-factory[bot]" }, mergedBy: { login: "mordecai-factory[bot]" },
+      reviews: [], comments: [], files: [{ path: "a.ts" }],
+    };
+    if (joined.includes(`/commits/${HEAD}/check-runs`)) return checkRuns;
+    if (joined.includes("/compare/")) return { status: "diverged" };
+    throw new Error(`unexpected gh stub call: ${joined}`);
+  };
+  const prDiff = () => "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -40 +40 @@\n-old\n+new\n";
+  const runs = (ci: Array<[string, string]>, total = 3) => ({
+    total_count: total,
+    check_runs: [
+      ...ci.map(([conclusion, at]) => ({ name: "CI", conclusion, completed_at: at })),
+      { name: "Factory Review", conclusion: "success", completed_at: "2026-01-01T01:00:00Z" },
+    ],
+  });
+
+  // Latest CI failed after an older success: violation, PR recovered from pulls API.
+  const failed = fetchAuditInput("o/r", "main", 30, owner, makeGh(runs([["success", "2026-01-01T00:00:00Z"], ["failure", "2026-01-02T00:00:00Z"]])), { prDiff });
+  assert.equal(failed.landings[0].prNumber, 77);
+  assert.equal(failed.evidenceByPr[77].headLanded, true);
+  assert.deepEqual(failed.evidenceByPr[77].successfulChecks, ["Factory Review"]);
+  const failedReport = auditLandings(failed);
+  assert.equal(failedReport.landings[0].verdict, "confirmed-violation");
+  assert.match(failedReport.landings[0].reasons.join(";"), /CI/);
+
+  // Truncated check evidence (total > fetched page): unverifiable, not compliant.
+  const truncated = fetchAuditInput("o/r", "main", 30, owner, makeGh(runs([["success", "2026-01-01T00:00:00Z"]], 500)), { prDiff });
+  assert.equal(truncated.evidenceByPr[77].checksComplete, false);
+  assert.equal(auditLandings(truncated).landings[0].verdict, "unverifiable");
+
+  // Latest runs green + patch equivalence: no violation (review stays unknown
+  // without a signing key in this environment, by design).
+  const goodRuns = fetchAuditInput("o/r", "main", 30, owner, makeGh(runs([["success", "2026-01-02T00:00:00Z"]])), { prDiff });
+  assert.equal(goodRuns.evidenceByPr[77].headLanded, true);
+  const goodReport = auditLandings(goodRuns);
+  assert.notEqual(goodReport.landings[0].verdict, "confirmed-violation");
+  assert.doesNotMatch(goodReport.landings[0].reasons.join(";"), /not successful|did not land/);
 });
 
 test("CLI --input audits offline and replays a #33-shaped compliant landing", () => {
