@@ -1,0 +1,285 @@
+/**
+ * Owner-ready → evidence-ready cohort (#71, part of #11). Pure, read-only:
+ * given #70 ledger records plus per-issue handoff evidence, score a fixed
+ * cohort of consecutive eligible issues against the proposed pilot gate —
+ * at least 18 of 20 reach evidence-ready within 24 elapsed hours from
+ * authorized readiness, with no unplanned human rescue.
+ *
+ * Success is a linked non-draft factory PR whose acceptance evidence,
+ * required validation and valid independent review all name the same
+ * current head at `evidenceAt`. A push after that invalidates the earlier
+ * evidence (rework, reported separately); missing evidence is `unknown`,
+ * never a pass. Owner approval and merge are reported as separate events,
+ * never folded into the delivery clock. This module changes no policy.
+ *
+ *   node scripts/factory/delivery-cohort.ts --input cohort-input.json [--markdown]
+ */
+import { readFileSync } from "node:fs";
+import type { LedgerRecord } from "./readiness-ledger.ts";
+
+export const COHORT_VERSION = 1;
+export const DEFAULT_WINDOW_HOURS = 24;
+export const DEFAULT_COHORT_SIZE = 20;
+export const DEFAULT_THRESHOLD = 18;
+
+export interface HandoffEvidence {
+  prNumber: number;
+  /** Head the evidence names. */
+  headRefOid: string;
+  /** Head the PR is on now; a mismatch makes this evidence stale. */
+  currentHeadRefOid?: string | null;
+  isDraft?: boolean | null;
+  acceptanceEvidence?: boolean | null;
+  validationPassed?: boolean | null;
+  reviewPassed?: boolean | null;
+  /** Latest timestamp at which all evidence held for `headRefOid`. */
+  evidenceAt?: string | null;
+  humanRescue?: boolean | null;
+}
+
+export interface CohortIssueInput {
+  issue: number;
+  /** Frozen at intake by the caller; absent means eligible. */
+  eligible?: boolean;
+  exclusionReason?: string;
+  record?: LedgerRecord;
+  firstAuthorizedAt?: string;
+  handoffs?: HandoffEvidence[];
+  withdrawn?: boolean;
+  manuallyCompleted?: boolean;
+  ownerDecisionAt?: string | null;
+  mergedAt?: string | null;
+}
+
+export interface CohortOptions {
+  asOf: string;
+  windowHours?: number;
+  cohortSize?: number;
+  threshold?: number;
+}
+
+export type IssueOutcome =
+  | "delivered-timely"
+  | "delivered-late"
+  | "delivered-with-rescue"
+  | "failed"
+  | "pending"
+  | "overdue"
+  | "unknown";
+
+export interface CohortIssueResult {
+  issue: number;
+  authorizedAt: string;
+  outcome: IssueOutcome;
+  evidenceReadyAt: string | null;
+  timeToAdmissionHours: number | null;
+  timeToHandoffHours: number | null;
+  ownerWaitHours: number | null;
+  mergeAfterHandoffHours: number | null;
+  rework: boolean;
+  prNumber: number | null;
+  reasons: string[];
+}
+
+export interface CohortReport {
+  version: number;
+  asOf: string;
+  windowHours: number;
+  cohortSize: number;
+  threshold: number;
+  enrolled: number;
+  timelyClean: number;
+  thresholdPasses: boolean | null;
+  counts: Record<IssueOutcome, number>;
+  beyondCohort: number;
+  exclusions: Array<{ issue: number; reason: string }>;
+  issues: CohortIssueResult[];
+  handoffHours: { samples: number; p50: number | null; p95: number | null };
+  notes: string[];
+}
+
+const hours = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 3_600_000;
+const hasAllEvidence = (h: HandoffEvidence) =>
+  h.acceptanceEvidence === true && h.validationPassed === true && h.reviewPassed === true;
+const hasUnknownEvidence = (h: HandoffEvidence) =>
+  h.acceptanceEvidence === null || h.validationPassed === null || h.reviewPassed === null ||
+  h.humanRescue === null || h.isDraft == null || h.evidenceAt == null;
+const isStale = (h: HandoffEvidence) =>
+  h.currentHeadRefOid != null && h.currentHeadRefOid !== "" && h.currentHeadRefOid !== h.headRefOid;
+
+function classifyIssue(input: CohortIssueInput, authorizedAt: string, opts: Required<CohortOptions>): CohortIssueResult {
+  const reasons: string[] = [];
+  const elapsed = hours(authorizedAt, opts.asOf);
+  const handoffs = input.handoffs ?? [];
+  const rework = handoffs.some(isStale);
+  const complete = handoffs.filter((h) => hasAllEvidence(h) && !isStale(h) && h.isDraft !== true && h.evidenceAt != null);
+  const timely = complete.filter((h) => hours(authorizedAt, h.evidenceAt as string) <= opts.windowHours);
+  const cleanTimely = timely.filter((h) => h.humanRescue !== true);
+  const rescueTimely = timely.filter((h) => h.humanRescue === true);
+  const late = complete.filter((h) => hours(authorizedAt, h.evidenceAt as string) > opts.windowHours);
+
+  let outcome: IssueOutcome;
+  let chosen: HandoffEvidence | null = cleanTimely[0] ?? rescueTimely[0] ?? late[0] ?? null;
+  const recordIncomplete = input.record != null && input.record.incomplete.length > 0;
+  if (cleanTimely.length) {
+    outcome = "delivered-timely";
+  } else if (rescueTimely.length) {
+    outcome = "delivered-with-rescue";
+    reasons.push("timely handoff needed unplanned human rescue");
+  } else if (recordIncomplete || handoffs.some((h) => !isStale(h) && hasUnknownEvidence(h)) || (chosen === null && handoffs.some((h) => !isStale(h) && h.evidenceAt == null))) {
+    outcome = "unknown";
+    reasons.push(recordIncomplete ? "ledger record incomplete" : "handoff evidence incomplete; missing evidence cannot pass");
+    chosen = null;
+  } else if (late.length) {
+    outcome = "delivered-late";
+    reasons.push("evidence-ready after the window");
+  } else if (input.withdrawn) {
+    outcome = "failed";
+    reasons.push("withdrawn after intake");
+  } else if (input.manuallyCompleted) {
+    outcome = "failed";
+    reasons.push("completed manually, not by the factory");
+  } else if (elapsed >= opts.windowHours) {
+    outcome = "overdue";
+    reasons.push("window elapsed with no qualifying handoff");
+  } else {
+    outcome = "pending";
+    reasons.push("inside the window with no qualifying handoff yet");
+  }
+  if (rework) reasons.push("evidence invalidated by a newer head; rework reported separately");
+
+  const evidenceReadyAt = chosen?.evidenceAt ?? null;
+  const firstWorkStart = input.record?.episodes.find((e) => e.workStartedAt)?.workStartedAt ?? null;
+  return {
+    issue: input.issue,
+    authorizedAt,
+    outcome,
+    evidenceReadyAt,
+    timeToAdmissionHours: firstWorkStart ? hours(authorizedAt, firstWorkStart) : null,
+    timeToHandoffHours: evidenceReadyAt ? hours(authorizedAt, evidenceReadyAt) : null,
+    ownerWaitHours: evidenceReadyAt && input.ownerDecisionAt ? hours(evidenceReadyAt, input.ownerDecisionAt) : null,
+    mergeAfterHandoffHours: evidenceReadyAt && input.mergedAt ? hours(evidenceReadyAt, input.mergedAt) : null,
+    rework,
+    prNumber: chosen?.prNumber ?? null,
+    reasons,
+  };
+}
+
+const pct = (values: number[], q: number): number | null => {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))];
+};
+
+export function buildCohortReport(inputs: CohortIssueInput[], options: CohortOptions): CohortReport {
+  const opts: Required<CohortOptions> = {
+    asOf: options.asOf,
+    windowHours: options.windowHours ?? DEFAULT_WINDOW_HOURS,
+    cohortSize: options.cohortSize ?? DEFAULT_COHORT_SIZE,
+    threshold: options.threshold ?? DEFAULT_THRESHOLD,
+  };
+  const notes: string[] = [];
+  const exclusions: Array<{ issue: number; reason: string }> = [];
+  const byIssue = new Map<number, CohortIssueInput>();
+  for (const input of inputs) {
+    const existing = byIssue.get(input.issue);
+    if (!existing) { byIssue.set(input.issue, input); continue; }
+    // Distinct issues only: a re-submitted issue keeps its earliest clock.
+    const a = existing.record?.firstAuthorizedAt ?? existing.firstAuthorizedAt ?? "";
+    const b = input.record?.firstAuthorizedAt ?? input.firstAuthorizedAt ?? "";
+    if (b && (!a || Date.parse(b) < Date.parse(a))) byIssue.set(input.issue, input);
+  }
+
+  const eligible: Array<{ input: CohortIssueInput; authorizedAt: string }> = [];
+  for (const input of byIssue.values()) {
+    if (input.eligible === false) {
+      exclusions.push({ issue: input.issue, reason: input.exclusionReason ?? "excluded at intake" });
+      continue;
+    }
+    const authorizedAt = input.record?.firstAuthorizedAt ?? input.firstAuthorizedAt ?? null;
+    if (!authorizedAt) {
+      exclusions.push({ issue: input.issue, reason: "no owner-authorized readiness time; cannot enroll" });
+      continue;
+    }
+    eligible.push({ input, authorizedAt });
+  }
+  eligible.sort((a, b) => Date.parse(a.authorizedAt) - Date.parse(b.authorizedAt) || a.input.issue - b.input.issue);
+  const enrolled = eligible.slice(0, opts.cohortSize);
+  const beyondCohort = eligible.length - enrolled.length;
+
+  const issues = enrolled.map(({ input, authorizedAt }) => classifyIssue(input, authorizedAt, opts));
+  const counts: Record<IssueOutcome, number> = {
+    "delivered-timely": 0, "delivered-late": 0, "delivered-with-rescue": 0,
+    failed: 0, pending: 0, overdue: 0, unknown: 0,
+  };
+  for (const i of issues) counts[i.outcome] += 1;
+
+  const horizon = Date.parse(opts.asOf) - opts.windowHours * 3_600_000;
+  const mature = enrolled.length === opts.cohortSize &&
+    issues.every((i) => Date.parse(i.authorizedAt) <= horizon || ["delivered-timely", "delivered-late", "delivered-with-rescue", "failed"].includes(i.outcome));
+  const thresholdPasses = mature ? counts["delivered-timely"] >= opts.threshold : null;
+  if (!mature) notes.push("cohort not yet fully mature (size or window); the threshold cannot pass yet");
+
+  const handoffSamples = issues
+    .filter((i) => i.timeToHandoffHours !== null && ["delivered-timely", "delivered-late", "delivered-with-rescue"].includes(i.outcome))
+    .map((i) => i.timeToHandoffHours as number);
+  if (handoffSamples.length < 5) notes.push("fewer than 5 completed handoffs: percentiles suppressed as misleading on this sample");
+  notes.push("percentiles are conditional on observed completions only; late and rescued deliveries stay in the denominator");
+
+  return {
+    version: COHORT_VERSION,
+    asOf: opts.asOf,
+    windowHours: opts.windowHours,
+    cohortSize: opts.cohortSize,
+    threshold: opts.threshold,
+    enrolled: enrolled.length,
+    timelyClean: counts["delivered-timely"],
+    thresholdPasses,
+    counts,
+    beyondCohort,
+    exclusions,
+    issues,
+    handoffHours: {
+      samples: handoffSamples.length,
+      p50: handoffSamples.length >= 5 ? pct(handoffSamples, 0.5) : null,
+      p95: handoffSamples.length >= 5 ? pct(handoffSamples, 0.95) : null,
+    },
+    notes,
+  };
+}
+
+export function renderCohortReport(r: CohortReport): string {
+  const lines = [
+    `## Delivery cohort (as of ${r.asOf}, ${r.windowHours}h window)`,
+    "",
+    `- Enrolled: ${r.enrolled} (cohort ${r.cohortSize}); timely clean handoffs: ${r.timelyClean} (threshold ${r.threshold}: ${r.thresholdPasses === null ? "not yet decidable" : r.thresholdPasses ? "PASS" : "FAIL"})`,
+    `- Outcomes: ${Object.entries(r.counts).filter(([, n]) => n > 0).map(([k, n]) => `${k}=${n}`).join(", ") || "none"}`,
+    `- Excluded at intake: ${r.exclusions.length}; beyond cohort: ${r.beyondCohort}`,
+    `- Handoff hours (conditional, n=${r.handoffHours.samples}): p50 ${r.handoffHours.p50 ?? "n/a"} / p95 ${r.handoffHours.p95 ?? "n/a"}`,
+    "",
+    "| Issue | Authorized | Outcome | Handoff (h) | PR |",
+    "|---|---|---|---|---|",
+    ...r.issues.map((i) => `| #${i.issue} | ${i.authorizedAt} | ${i.outcome} | ${i.timeToHandoffHours?.toFixed(2) ?? "—"} | ${i.prNumber ?? "—"} |`),
+    ...r.exclusions.map((e) => `- Excluded #${e.issue}: ${e.reason}`),
+    ...r.notes.map((n) => `- Note: ${n}`),
+  ];
+  return lines.join("\n");
+}
+
+function main(args: string[]): number {
+  if (!args.includes("--input")) {
+    console.error("delivery-cohort: --input <file.json> required ({\"issues\": [...], \"asOf\": \"...\"})");
+    return 64;
+  }
+  const parsed = JSON.parse(readFileSync(args[args.indexOf("--input") + 1], "utf8")) as {
+    issues: CohortIssueInput[]; asOf?: string; windowHours?: number; cohortSize?: number; threshold?: number;
+  };
+  const report = buildCohortReport(parsed.issues, {
+    asOf: parsed.asOf ?? new Date().toISOString(),
+    windowHours: parsed.windowHours, cohortSize: parsed.cohortSize, threshold: parsed.threshold,
+  });
+  console.log(args.includes("--markdown") ? renderCohortReport(report) : JSON.stringify(report, null, 2));
+  return 0;
+}
+
+if (process.argv[1]?.endsWith("delivery-cohort.ts")) process.exitCode = main(process.argv.slice(2));

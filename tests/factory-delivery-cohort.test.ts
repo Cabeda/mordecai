@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { buildCohortReport, renderCohortReport, type CohortIssueInput, type HandoffEvidence } from "../scripts/factory/delivery-cohort.ts";
+
+const day0 = Date.parse("2026-12-01T00:00:00Z");
+const iso = (hoursAfterDay0: number) => new Date(day0 + hoursAfterDay0 * 3_600_000).toISOString();
+const head = (n: number) => String(n).repeat(40);
+
+const timely = (issue: number, authorizedHour: number, opts: Partial<HandoffEvidence> = {}): HandoffEvidence => ({
+  prNumber: 1000 + issue,
+  headRefOid: head(issue % 10 || 1),
+  currentHeadRefOid: head(issue % 10 || 1),
+  isDraft: false,
+  acceptanceEvidence: true,
+  validationPassed: true,
+  reviewPassed: true,
+  evidenceAt: iso(authorizedHour + 2),
+  humanRescue: false,
+  ...opts,
+});
+const issueAt = (issue: number, authorizedHour: number, extra: Partial<CohortIssueInput> = {}): CohortIssueInput => ({
+  issue,
+  firstAuthorizedAt: iso(authorizedHour),
+  handoffs: [timely(issue, authorizedHour)],
+  ...extra,
+});
+
+test("fixed 20-issue cohort: 18 timely clean handoffs passes, 17 fails", () => {
+  const passIssues: CohortIssueInput[] = [];
+  for (let i = 1; i <= 18; i++) passIssues.push(issueAt(i, i));
+  passIssues.push(issueAt(19, 19, { handoffs: [timely(19, 19, { evidenceAt: iso(19 + 30) })] })); // late
+  passIssues.push(issueAt(20, 20, { handoffs: [], withdrawn: true }));
+  const pass = buildCohortReport(passIssues, { asOf: iso(24 * 10) });
+  assert.equal(pass.enrolled, 20);
+  assert.equal(pass.timelyClean, 18);
+  assert.equal(pass.thresholdPasses, true);
+  assert.equal(pass.counts["delivered-late"], 1);
+  assert.equal(pass.counts.failed, 1);
+  assert.match(renderCohortReport(pass), /threshold 18: PASS/);
+
+  const failIssues = passIssues.slice(0, 17);
+  failIssues.push(issueAt(18, 18, { handoffs: [] })); // no PR, window long past
+  failIssues.push(issueAt(19, 19, { handoffs: [timely(19, 19, { evidenceAt: iso(19 + 30) })] }));
+  failIssues.push(issueAt(20, 20, { handoffs: [], withdrawn: true }));
+  const fail = buildCohortReport(failIssues, { asOf: iso(24 * 10) });
+  assert.equal(fail.timelyClean, 17);
+  assert.equal(fail.thresholdPasses, false);
+  assert.equal(fail.counts.overdue, 1);
+});
+
+test("pending inside the window cannot pass yet; percentiles suppressed on tiny samples", () => {
+  const r = buildCohortReport(
+    [issueAt(1, 0), issueAt(2, 1, { handoffs: [] })],
+    { asOf: iso(3) },
+  );
+  assert.equal(r.issues[1].outcome, "pending");
+  assert.equal(r.thresholdPasses, null);
+  assert.equal(r.handoffHours.samples, 1);
+  assert.equal(r.handoffHours.p50, null);
+  assert.match(r.notes.join(";"), /percentiles suppressed/);
+});
+
+test("a newer head invalidates earlier evidence; rescue and missing evidence never count clean", () => {
+  const reworked = buildCohortReport([issueAt(1, 0, {
+    handoffs: [
+      timely(1, 0, { headRefOid: head(1), currentHeadRefOid: head(2) }),
+      timely(1, 0, { headRefOid: head(2), currentHeadRefOid: head(2), prNumber: 2001 }),
+    ],
+    mergedAt: iso(5),
+    ownerDecisionAt: iso(4),
+  })], { asOf: iso(30) });
+  assert.equal(reworked.issues[0].outcome, "delivered-timely");
+  assert.equal(reworked.issues[0].rework, true);
+  assert.equal(reworked.issues[0].prNumber, 2001);
+  assert.equal(reworked.issues[0].ownerWaitHours, 2);
+  assert.equal(reworked.issues[0].mergeAfterHandoffHours, 3);
+
+  const rescued = buildCohortReport([issueAt(2, 0, {
+    handoffs: [timely(2, 0, { humanRescue: true })],
+  })], { asOf: iso(30) });
+  assert.equal(rescued.issues[0].outcome, "delivered-with-rescue");
+  assert.equal(rescued.timelyClean, 0);
+
+  const unverified = buildCohortReport([issueAt(3, 0, {
+    handoffs: [timely(3, 0, { reviewPassed: null })],
+  })], { asOf: iso(30) });
+  assert.equal(unverified.issues[0].outcome, "unknown");
+
+  const draft = buildCohortReport([issueAt(4, 0, {
+    handoffs: [timely(4, 0, { isDraft: true })],
+  })], { asOf: iso(30) });
+  assert.equal(draft.issues[0].outcome, "overdue");
+});
+
+test("exclusions are published, duplicates keep the earliest clock, relabels do not reset it", () => {
+  const record = {
+    version: 1, repository: "o/r", issue: 9, owner: "Cabeda",
+    firstAuthorizedAt: iso(0),
+    episodes: [],
+    unattachedDecisions: [], unattachedAttempts: [], unattachedLinkedPrs: [], incomplete: [],
+  };
+  const r = buildCohortReport([
+    issueAt(9, 10, { record: record as never }),
+    { issue: 9, firstAuthorizedAt: iso(0), handoffs: [timely(9, 0)] },
+    issueAt(10, 1, { eligible: false, exclusionReason: "high-risk lane" }),
+    { issue: 11, handoffs: [] },
+  ], { asOf: iso(30) });
+  assert.equal(r.issues.length, 1);
+  assert.equal(r.issues[0].authorizedAt, iso(0));
+  assert.equal(r.issues[0].outcome, "delivered-timely");
+  assert.deepEqual(r.exclusions, [
+    { issue: 10, reason: "high-risk lane" },
+    { issue: 11, reason: "no owner-authorized readiness time; cannot enroll" },
+  ]);
+});
+
+test("cohort is the first 20 in intake order, not the fastest 20", () => {
+  const many: CohortIssueInput[] = [];
+  for (let i = 1; i <= 25; i++) many.push(issueAt(i, i, { handoffs: [] }));
+  const r = buildCohortReport(many, { asOf: iso(24 * 10) });
+  assert.equal(r.enrolled, 20);
+  assert.equal(r.beyondCohort, 5);
+  assert.deepEqual(r.issues.map((i) => i.issue), Array.from({ length: 20 }, (_, k) => k + 1));
+});
+
+test("CLI --input renders the cohort report offline", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "factory-cohort-"));
+  try {
+    const file = path.join(root, "input.json");
+    writeFileSync(file, JSON.stringify({ asOf: iso(30), issues: [issueAt(1, 0)] }));
+    const script = new URL("../scripts/factory/delivery-cohort.ts", import.meta.url).pathname;
+    const run = spawnSync(process.execPath, [script, "--input", file, "--markdown"], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /delivered-timely/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
