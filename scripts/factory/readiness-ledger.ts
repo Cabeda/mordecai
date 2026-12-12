@@ -9,7 +9,9 @@
  * on a `ready-for-agent` label event by the configured owner (same rule as
  * `ownerOffered` in issue-authority.ts) and ends on its removal or on issue
  * close. Re-labelling inside an episode does not move its start, so the
- * delivery clock in #71 cannot be reset by a re-label.
+ * delivery clock in #71 cannot be reset by a re-label. A close/reopen pair
+ * alone starts nothing (labels persist across reopen); only a fresh owner
+ * label after reopen opens a new episode.
  *
  * Admission outcomes are caller-supplied trusted evidence — the admit step's
  * reason/output and the work job's conclusion, parsed from bounded run logs —
@@ -127,14 +129,19 @@ export interface LedgerRecord {
 const isOwner = (actor: string, owner: string) => actor.toLowerCase() === owner.toLowerCase();
 const time = (iso: string) => Date.parse(iso);
 
-/** Classify one admit-step reason. Daily budget defers; per-issue budget blocks. */
+/**
+ * Classify one admit-step reason. Admitted strings win first: the canonical
+ * unforced reason ("ready issue within the free slots, under the cap",
+ * admission.ts) contains "free slot", so capacity patterns must not see it.
+ * Daily budget defers; per-issue budget blocks.
+ */
 export function classifyAdmissionReason(reason: string): AdmissionOutcome {
   const text = reason.toLowerCase();
+  if (/^run\b|^ready issue,|^ready issue within\b/.test(text)) return "admitted";
   if (/daily (issue )?budget/.test(text)) return "deferred-budget";
-  if (/older issue|rank \d|goes first|behind #?\d+/.test(text)) return "deferred-ordering";
-  if (/cap \d|live lease|leased by|risk lane|actionable|already has change|free slot/.test(text)) return "deferred-capacity";
+  if (/older issue|older risk|rank \d|goes first|behind #?\d+/.test(text)) return "deferred-ordering";
+  if (/cap \d|live lease|leased by|risk lane|actionable|already has change/.test(text)) return "deferred-capacity";
   if (/waiting on a human|factory:blocked|attempt budget exhausted|unoffered|closed,/.test(text)) return "blocked";
-  if (/^run\b|ready issue|under the cap/.test(text)) return "admitted";
   return "deferred-unknown";
 }
 
@@ -211,16 +218,26 @@ export function buildReadinessLedger(input: IssueLedgerInput): LedgerRecord {
     return true;
   }).sort((a, b) => time(a.at) - time(b.at));
 
-  // A deferred/blocked run spent no work, even if a marker for its run id exists.
-  const skippedRuns = new Set(decisions
-    .filter((d) => d.outcome.startsWith("deferred") || d.outcome === "blocked")
+  // Attempt identity is run + attempt (admission.ts): a deferred attempt
+  // spent no work, but an attempt-less deferral must not erase a marker
+  // carrying a known (different) attempt, and no attempt is ever invented.
+  const skippedAttempts = new Set(decisions
+    .filter((d) => (d.outcome.startsWith("deferred") || d.outcome === "blocked") && d.attempt !== null)
+    .map((d) => `${d.runId}:${d.attempt}`));
+  // An attempt-less deferral erases its run's markers only when no other
+  // decision for that run is attempt-known or admitted (the rerun shape).
+  const attemptlessDeferredRuns = new Set(decisions
+    .filter((d) => (d.outcome.startsWith("deferred") || d.outcome === "blocked") && d.attempt === null &&
+      !decisions.some((o) => o !== d && o.runId === d.runId && (o.attempt !== null || o.outcome === "admitted")))
     .map((d) => d.runId));
   const workAttempts = [...(input.attempts ?? [])]
-    .filter((a) => !skippedRuns.has(String(a.runId)))
+    .filter((a) => !skippedAttempts.has(`${String(a.runId)}:${String(a.attempt)}`) &&
+      !attemptlessDeferredRuns.has(String(a.runId)))
     .map((a) => ({ runId: String(a.runId), attempt: String(a.attempt), at: a.at ?? null }));
   for (const d of decisions) {
-    if (d.countedAsWorkAttempt && !workAttempts.some((a) => a.runId === d.runId && (d.attempt === null || a.attempt === d.attempt))) {
-      workAttempts.push({ runId: d.runId, attempt: d.attempt ?? "1", at: d.workStartedAt });
+    if (d.countedAsWorkAttempt && d.attempt !== null &&
+      !workAttempts.some((a) => a.runId === d.runId && a.attempt === d.attempt)) {
+      workAttempts.push({ runId: d.runId, attempt: d.attempt, at: d.workStartedAt });
     }
   }
   const dedupedAttempts = workAttempts.filter((a, i) => workAttempts.findIndex((b) => b.runId === a.runId && b.attempt === a.attempt) === i);

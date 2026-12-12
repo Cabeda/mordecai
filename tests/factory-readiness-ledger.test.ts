@@ -183,3 +183,84 @@ exit 0
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("every reason string decideAdmission/issueBudget produces classifies as itself", () => {
+  const cases: Array<[string, string]> = [
+    ["ready issue within the free slots, under the cap", "admitted"],
+    ["ready issue, under the cap", "admitted"],
+    ["issue is closed, unoffered or waiting on a human", "blocked"],
+    ["already has Change #33", "deferred-capacity"],
+    ["no ready issue matches this offer", "deferred-unknown"],
+    ["issue is waiting on a human", "blocked"],
+    ["issue #21 is leased by run 777", "deferred-capacity"],
+    ["2 actionable Change(s) open (cap 2)", "deferred-capacity"],
+    ["1 actionable Change(s) + 1 live lease(s) open (cap 2)", "deferred-capacity"],
+    ["risk lane busy: issue #31 in flight", "deferred-capacity"],
+    ["older risk issue #31 goes first (exclusive lane)", "deferred-ordering"],
+    ["older issue #21 goes first (rank 4, 3 free slot(s))", "deferred-ordering"],
+    ["Attempt already reserved", "deferred-unknown"],
+    ["Issue attempt budget exhausted", "blocked"],
+    ["Daily issue budget exhausted", "deferred-budget"],
+  ];
+  for (const [reason, expected] of cases) assert.equal(classifyAdmissionReason(reason), expected, reason);
+
+  // Reason-only evidence (no admitted flag) through the whole ledger: the
+  // unforced admitted string must count the marker, not filter it out.
+  const r = buildReadinessLedger(base({
+    decisions: [{
+      runId: "55", attempt: "1", at: "2026-12-11T00:05:00Z",
+      reason: "ready issue within the free slots, under the cap", workJob: "success", worked: true,
+    }],
+    attempts: [{ runId: "55", attempt: "1", at: "2026-12-11T00:04:00Z" }],
+  }));
+  assert.equal(r.episodes[0].outcome, "admitted");
+  assert.equal(r.episodes[0].workAttempts.length, 1);
+});
+
+test("rerun attempts are keyed by run + attempt: a deferred attempt 1 cannot erase attempt 2", () => {
+  const r = buildReadinessLedger(base({
+    decisions: [
+      { runId: "7", attempt: "1", at: "2026-12-11T01:00:00Z", reason: "Daily issue budget exhausted", workJob: "skipped" },
+      { runId: "7", at: "2026-12-11T02:00:00Z", admitted: true, workJob: "success", worked: true },
+    ],
+    attempts: [{ runId: "7", attempt: "2", at: "2026-12-11T02:01:00Z" }],
+  }));
+  assert.equal(r.episodes[0].outcome, "admitted");
+  assert.deepEqual(r.episodes[0].workAttempts.map((a) => `${a.runId}:${a.attempt}`), ["7:2"]);
+
+  // A counted decision that names its attempt synthesizes exactly that
+  // attempt when no marker survives; an unnamed one invents nothing.
+  const named = buildReadinessLedger(base({
+    decisions: [{ runId: "8", attempt: "3", at: "2026-12-11T01:00:00Z", admitted: true, workJob: "success" }],
+  }));
+  assert.deepEqual(named.episodes[0].workAttempts.map((a) => a.attempt), ["3"]);
+  const unnamed = buildReadinessLedger(base({
+    decisions: [{ runId: "9", at: "2026-12-11T01:00:00Z", admitted: true, workJob: "success" }],
+  }));
+  assert.equal(unnamed.episodes[0].outcome, "admitted");
+  assert.equal(unnamed.episodes[0].workAttempts.length, 0);
+});
+
+test("close then reopen starts nothing; only a fresh owner label opens a new episode", () => {
+  const r = buildReadinessLedger(base({
+    timeline: [
+      labeled("2026-12-11T00:00:00Z"),
+      { event: "closed", actor: owner, at: "2026-12-11T01:00:00Z" },
+      { event: "reopened", actor: owner, at: "2026-12-11T02:00:00Z" },
+    ],
+  }));
+  assert.equal(r.episodes.length, 1);
+  assert.equal(r.episodes[0].status, "withdrawn");
+
+  const resumed = buildReadinessLedger(base({
+    timeline: [
+      labeled("2026-12-11T00:00:00Z"),
+      { event: "closed", actor: owner, at: "2026-12-11T01:00:00Z" },
+      { event: "reopened", actor: owner, at: "2026-12-11T02:00:00Z" },
+      labeled("2026-12-11T03:00:00Z"),
+    ],
+  }));
+  assert.equal(resumed.episodes.length, 2);
+  assert.equal(resumed.episodes[1].authorizedAt, "2026-12-11T03:00:00Z");
+  assert.equal(resumed.firstAuthorizedAt, "2026-12-11T00:00:00Z");
+});
