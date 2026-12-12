@@ -50,10 +50,14 @@ export interface TimelineEventInput {
   at: string;
 }
 
-/** Trusted admit-step evidence for one run, parsed by the caller from run logs. */
+/**
+ * Trusted admit-step evidence for one run, parsed by the caller from run logs.
+ * Attempt identity is required: claim identity is run + attempt, and
+ * attempt-less evidence is never guessed at (see buildReadinessLedger).
+ */
 export interface AdmissionEvidence {
   runId: string;
-  attempt?: string;
+  attempt: string;
   at: string;
   /** Admit-step result text, e.g. `skip: older issue #56 goes first (rank 2, 1 free slot(s))`. */
   reason?: string;
@@ -122,6 +126,7 @@ export interface LedgerRecord {
   episodes: ReadinessEpisode[];
   unattachedDecisions: NormalizedDecision[];
   unattachedAttempts: AttemptEvidence[];
+  unattachedLinkedPrs: LinkedPrEvidence[];
   /** Why this record may be incomplete; empty only when nothing is known missing. */
   incomplete: string[];
 }
@@ -147,8 +152,17 @@ export function classifyAdmissionReason(reason: string): AdmissionOutcome {
 
 export function normalizeDecision(ev: AdmissionEvidence): NormalizedDecision {
   const reason = ev.reason?.trim() || null;
+  const attempt = (ev.attempt ?? "").trim() || null;
   const skipped = ev.workJob === "skipped" || ev.worked === false;
   let outcome: AdmissionOutcome;
+  // No attempt identity, no attribution: the decision is recorded but can
+  // neither pass nor spend an attempt.
+  if (attempt === null) {
+    return {
+      runId: String(ev.runId), attempt: null, at: ev.at, outcome: "unknown",
+      reason, runtimeSha: ev.runtimeSha ?? null, workStartedAt: null, countedAsWorkAttempt: false,
+    };
+  }
   // A skipped work job proves no work ran, whatever the admit step claimed:
   // it cannot be admitted, counted, or read as a success.
   if (skipped) outcome = reason ? classifyAdmissionReason(reason) : "deferred-unknown";
@@ -159,7 +173,7 @@ export function normalizeDecision(ev: AdmissionEvidence): NormalizedDecision {
   const counted = outcome === "admitted" && (ev.workJob != null || ev.workStartedAt != null || ev.worked === true);
   return {
     runId: String(ev.runId),
-    attempt: ev.attempt ?? null,
+    attempt,
     at: ev.at,
     outcome,
     reason,
@@ -218,21 +232,22 @@ export function buildReadinessLedger(input: IssueLedgerInput): LedgerRecord {
     return true;
   }).sort((a, b) => time(a.at) - time(b.at));
 
-  // Attempt identity is run + attempt (admission.ts): a deferred attempt
-  // spent no work, but an attempt-less deferral must not erase a marker
-  // carrying a known (different) attempt, and no attempt is ever invented.
+  // Attempt identity is run + attempt (admission.ts). Attempt-less evidence
+  // is named incomplete and its run's markers are not attributed at all,
+  // unless a counted attempt-known decision names that exact marker.
+  for (const d of decisions) {
+    if (d.attempt === null) incomplete.push(`admission evidence for run ${d.runId} at ${d.at} has no attempt identity; not counted`);
+  }
+  const ambiguousRuns = new Set(decisions.filter((d) => d.attempt === null).map((d) => d.runId));
+  const countedKeys = new Set(decisions.filter((d) => d.countedAsWorkAttempt).map((d) => `${d.runId}:${d.attempt}`));
   const skippedAttempts = new Set(decisions
     .filter((d) => (d.outcome.startsWith("deferred") || d.outcome === "blocked") && d.attempt !== null)
     .map((d) => `${d.runId}:${d.attempt}`));
-  // An attempt-less deferral erases its run's markers only when no other
-  // decision for that run is attempt-known or admitted (the rerun shape).
-  const attemptlessDeferredRuns = new Set(decisions
-    .filter((d) => (d.outcome.startsWith("deferred") || d.outcome === "blocked") && d.attempt === null &&
-      !decisions.some((o) => o !== d && o.runId === d.runId && (o.attempt !== null || o.outcome === "admitted")))
-    .map((d) => d.runId));
   const workAttempts = [...(input.attempts ?? [])]
-    .filter((a) => !skippedAttempts.has(`${String(a.runId)}:${String(a.attempt)}`) &&
-      !attemptlessDeferredRuns.has(String(a.runId)))
+    .filter((a) => {
+      const key = `${String(a.runId)}:${String(a.attempt)}`;
+      return !skippedAttempts.has(key) && (!ambiguousRuns.has(String(a.runId)) || countedKeys.has(key));
+    })
     .map((a) => ({ runId: String(a.runId), attempt: String(a.attempt), at: a.at ?? null }));
   for (const d of decisions) {
     if (d.countedAsWorkAttempt && d.attempt !== null &&
@@ -245,12 +260,22 @@ export function buildReadinessLedger(input: IssueLedgerInput): LedgerRecord {
   const inEpisode = (at: string, d: EpisodeDraft) =>
     time(at) >= time(d.authorizedAt) && (d.endedAt === null || time(at) <= time(d.endedAt));
 
-  const episodes: ReadinessEpisode[] = drafts.map((d, episodeIndex) => {
+  // Undated attempts/PRs are never guessed into an episode.
+  const undatedAttempts = dedupedAttempts.filter((a) => a.at == null || !Number.isFinite(time(a.at)));
+  if (undatedAttempts.length) {
+    incomplete.push(`attempt evidence without timestamps left unattached: ${undatedAttempts.map((a) => `${a.runId}:${a.attempt}`).join(", ")}`);
+  }
+  const undatedPrs = (input.linkedPrs ?? []).filter((pr) => pr.createdAt == null || !Number.isFinite(time(pr.createdAt)));
+  if (undatedPrs.length) {
+    incomplete.push(`linked PR evidence without creation time left unattached: ${undatedPrs.map((pr) => `#${pr.number}`).join(", ")}`);
+  }
+
+  const episodes: ReadinessEpisode[] = drafts.map((d) => {
     const epsDecisions = decisions.filter((dec) => inEpisode(dec.at, d));
     const epsAttempts = dedupedAttempts.filter((a) =>
-      a.at != null ? inEpisode(a.at, d) : episodeIndex === 0);
+      a.at != null && Number.isFinite(time(a.at)) && inEpisode(a.at, d));
     const linkedPrs = (input.linkedPrs ?? []).filter((pr) =>
-      pr.createdAt != null ? inEpisode(pr.createdAt, d) : episodeIndex === 0);
+      pr.createdAt != null && Number.isFinite(time(pr.createdAt)) && inEpisode(pr.createdAt, d));
     const admitted = epsDecisions.some((dec) => dec.countedAsWorkAttempt);
     const latest = epsDecisions.at(-1);
     const outcome: AdmissionOutcome = input.timelineComplete === false || input.evidenceComplete === false
@@ -274,9 +299,10 @@ export function buildReadinessLedger(input: IssueLedgerInput): LedgerRecord {
       linkedPrs,
     };
   });
-  // Decisions/attempts claimed by no episode stay visible, never dropped.
+  // Decisions/attempts/PRs claimed by no episode stay visible, never dropped.
   const claimedDecisions = new Set(episodes.flatMap((e) => e.decisions));
   const claimedAttempts = new Set(episodes.flatMap((e) => e.workAttempts));
+  const claimedPrs = new Set(episodes.flatMap((e) => e.linkedPrs));
   return {
     version: LEDGER_VERSION,
     repository: input.repository,
@@ -287,6 +313,7 @@ export function buildReadinessLedger(input: IssueLedgerInput): LedgerRecord {
     incomplete,
     unattachedDecisions: decisions.filter((d) => !claimedDecisions.has(d)),
     unattachedAttempts: dedupedAttempts.filter((a) => !claimedAttempts.has(a)),
+    unattachedLinkedPrs: (input.linkedPrs ?? []).filter((pr) => !claimedPrs.has(pr)),
   };
 }
 

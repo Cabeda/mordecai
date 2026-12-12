@@ -61,7 +61,7 @@ test("replay #56/#58-like: a skipped work job defers, spends no attempt, and ded
 
   // Admitted evidence contradicted by a skipped work job cannot pass.
   const liar = buildReadinessLedger(base({
-    decisions: [{ runId: "9", at: "2026-12-11T02:00:00Z", admitted: true, workJob: "skipped" }],
+    decisions: [{ runId: "9", attempt: "1", at: "2026-12-11T02:00:00Z", admitted: true, workJob: "skipped" }],
     attempts: [{ runId: "9", attempt: "1" }],
   }));
   assert.equal(liar.episodes[0].outcome, "deferred-unknown");
@@ -101,7 +101,7 @@ test("missing evidence reads unknown, never admitted; stray decisions stay visib
   const incomplete = buildReadinessLedger(base({
     timelineComplete: false,
     decisions: [{
-      runId: "1", at: "2026-12-11T00:01:00Z", admitted: true, workJob: "success", worked: true,
+      runId: "1", attempt: "1", at: "2026-12-11T00:01:00Z", admitted: true, workJob: "success", worked: true,
     }],
   }));
   assert.equal(incomplete.episodes[0].outcome, "unknown");
@@ -109,7 +109,7 @@ test("missing evidence reads unknown, never admitted; stray decisions stay visib
   assert.match(incomplete.incomplete.join(";"), /timeline incomplete/);
 
   const stray = buildReadinessLedger(base({
-    decisions: [{ runId: "early", at: "2026-12-10T23:00:00Z", admitted: true, workJob: "success" }],
+    decisions: [{ runId: "early", attempt: "1", at: "2026-12-10T23:00:00Z", admitted: true, workJob: "success" }],
   }));
   assert.equal(stray.episodes[0].outcome, "no-run");
   assert.equal(stray.unattachedDecisions.length, 1);
@@ -127,7 +127,7 @@ test("admission reasons classify budget, ordering, capacity and blocked distinct
   assert.equal(classifyAdmissionReason("something unexplained"), "deferred-unknown");
 
   const blocked = buildReadinessLedger(base({
-    decisions: [{ runId: "b1", at: "2026-12-11T01:00:00Z", reason: "Issue attempt budget exhausted", workJob: "skipped" }],
+    decisions: [{ runId: "b1", attempt: "1", at: "2026-12-11T01:00:00Z", reason: "Issue attempt budget exhausted", workJob: "skipped" }],
   }));
   assert.equal(blocked.episodes[0].outcome, "blocked");
 });
@@ -140,7 +140,7 @@ test("CLI --input builds the same ledger JSON offline", () => {
       inputs: [{
         repository: "Cabeda/mordecai", issue: 56, owner,
         timeline: [labeled("2026-12-11T00:00:00Z")],
-        decisions: [{ runId: "48857109891", at: "2026-12-11T01:00:00Z", reason: "Daily issue budget exhausted", workJob: "skipped" }],
+        decisions: [{ runId: "48857109891", attempt: "1", at: "2026-12-11T01:00:00Z", reason: "Daily issue budget exhausted", workJob: "skipped" }],
       }],
     }));
     const script = new URL("../scripts/factory/readiness-ledger.ts", import.meta.url).pathname;
@@ -221,7 +221,7 @@ test("rerun attempts are keyed by run + attempt: a deferred attempt 1 cannot era
   const r = buildReadinessLedger(base({
     decisions: [
       { runId: "7", attempt: "1", at: "2026-12-11T01:00:00Z", reason: "Daily issue budget exhausted", workJob: "skipped" },
-      { runId: "7", at: "2026-12-11T02:00:00Z", admitted: true, workJob: "success", worked: true },
+      { runId: "7", attempt: "2", at: "2026-12-11T02:00:00Z", admitted: true, workJob: "success", worked: true },
     ],
     attempts: [{ runId: "7", attempt: "2", at: "2026-12-11T02:01:00Z" }],
   }));
@@ -229,16 +229,67 @@ test("rerun attempts are keyed by run + attempt: a deferred attempt 1 cannot era
   assert.deepEqual(r.episodes[0].workAttempts.map((a) => `${a.runId}:${a.attempt}`), ["7:2"]);
 
   // A counted decision that names its attempt synthesizes exactly that
-  // attempt when no marker survives; an unnamed one invents nothing.
+  // attempt when no marker survives; an attempt-less one (blank at the
+  // runtime boundary) is recorded as unknown and invents nothing.
   const named = buildReadinessLedger(base({
     decisions: [{ runId: "8", attempt: "3", at: "2026-12-11T01:00:00Z", admitted: true, workJob: "success" }],
   }));
   assert.deepEqual(named.episodes[0].workAttempts.map((a) => a.attempt), ["3"]);
   const unnamed = buildReadinessLedger(base({
-    decisions: [{ runId: "9", at: "2026-12-11T01:00:00Z", admitted: true, workJob: "success" }],
+    decisions: [{ runId: "9", attempt: "", at: "2026-12-11T01:00:00Z", admitted: true, workJob: "success" }],
+    attempts: [{ runId: "9", attempt: "1", at: "2026-12-11T01:01:00Z" }],
   }));
-  assert.equal(unnamed.episodes[0].outcome, "admitted");
+  assert.equal(unnamed.episodes[0].outcome, "unknown");
   assert.equal(unnamed.episodes[0].workAttempts.length, 0);
+  assert.match(unnamed.incomplete.join(";"), /has no attempt identity; not counted/);
+});
+
+test("reviewer repros: attempt-less deferrals never leave a skipped marker counted", () => {
+  const deferredAt = "2026-12-11T01:00:00Z";
+  const bothDeferred = buildReadinessLedger(base({
+    decisions: [
+      { runId: "7", attempt: "1", at: deferredAt, reason: "Daily issue budget exhausted", workJob: "skipped" },
+      { runId: "7", attempt: "", at: "2026-12-11T02:00:00Z", reason: "Daily issue budget exhausted", workJob: "skipped" },
+    ],
+    attempts: [
+      { runId: "7", attempt: "1", at: deferredAt },
+      { runId: "7", attempt: "2", at: "2026-12-11T02:00:00Z" },
+    ],
+  }));
+  assert.equal(bothDeferred.episodes[0].outcome, "unknown");
+  assert.equal(bothDeferred.episodes[0].workAttempts.length, 0);
+
+  const mixed = buildReadinessLedger(base({
+    decisions: [
+      { runId: "7", attempt: "", at: deferredAt, reason: "Daily issue budget exhausted", workJob: "skipped" },
+      { runId: "7", attempt: "", at: "2026-12-11T02:00:00Z", admitted: true, workJob: "success" },
+    ],
+    attempts: [
+      { runId: "7", attempt: "1", at: deferredAt },
+      { runId: "7", attempt: "2", at: "2026-12-11T02:00:00Z" },
+    ],
+  }));
+  assert.equal(mixed.episodes[0].outcome, "unknown");
+  assert.equal(mixed.episodes[0].workAttempts.length, 0);
+  assert.match(mixed.incomplete.join(";"), /has no attempt identity/);
+});
+
+test("undated attempts and PRs stay unattached, never guessed into episode 0", () => {
+  const r = buildReadinessLedger(base({
+    timeline: [
+      labeled("2026-12-11T00:00:00Z"),
+      { event: "unlabeled", label: "ready-for-agent", actor: owner, at: "2026-12-11T01:00:00Z" },
+      labeled("2026-12-11T02:00:00Z"),
+    ],
+    attempts: [{ runId: "42", attempt: "1" }],
+    linkedPrs: [{ number: 99 }],
+  }));
+  assert.equal(r.episodes.length, 2);
+  assert.ok(r.episodes.every((e) => e.workAttempts.length === 0 && e.linkedPrs.length === 0));
+  assert.deepEqual(r.unattachedAttempts.map((a) => `${a.runId}:${a.attempt}`), ["42:1"]);
+  assert.deepEqual(r.unattachedLinkedPrs.map((pr) => pr.number), [99]);
+  assert.match(r.incomplete.join(";"), /without timestamps left unattached/);
+  assert.match(r.incomplete.join(";"), /without creation time left unattached/);
 });
 
 test("close then reopen starts nothing; only a fresh owner label opens a new episode", () => {
