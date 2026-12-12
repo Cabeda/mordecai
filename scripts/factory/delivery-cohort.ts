@@ -114,7 +114,7 @@ const recordsOf = (input: CohortIssueInput): LedgerRecord[] =>
 const hasUnknownEvidence = (h: HandoffEvidence, authorizedAt: string, asOf: string) =>
   h.acceptanceEvidence == null || h.validationPassed == null || h.reviewPassed == null ||
   h.isDraft == null || h.humanRescue == null || h.evidenceAt == null ||
-  !h.headRefOid || !h.currentHeadRefOid ||
+  !h.headRefOid || !h.currentHeadRefOid || !Number.isFinite(Date.parse(h.evidenceAt)) ||
   Date.parse(h.evidenceAt) < Date.parse(authorizedAt) || Date.parse(h.evidenceAt) > Date.parse(asOf);
 const hasAllEvidence = (h: HandoffEvidence) =>
   h.acceptanceEvidence === true && h.validationPassed === true && h.reviewPassed === true;
@@ -139,7 +139,7 @@ function classifyIssue(input: CohortIssueInput, authorizedAt: string, opts: Requ
   let outcome: IssueOutcome;
   let chosen: HandoffEvidence | null = cleanTimely[0] ?? rescueTimely[0] ?? late[0] ?? null;
   const records = recordsOf(input);
-  const recordIncomplete = records.some((r) => r.incomplete.length > 0);
+  const recordIncomplete = records.some((r) => (r.incomplete?.length ?? 0) > 0);
   if (cleanTimely.length) {
     outcome = "delivered-timely";
   } else if (rescueTimely.length) {
@@ -173,7 +173,7 @@ function classifyIssue(input: CohortIssueInput, authorizedAt: string, opts: Requ
   if (rework) reasons.push("evidence invalidated by a newer head; rework reported separately");
 
   const evidenceReadyAt = chosen?.evidenceAt ?? null;
-  const workStarts = records.flatMap((r) => r.episodes.map((e) => e.workStartedAt).filter((w): w is string => w !== null))
+  const workStarts = records.flatMap((r) => (r.episodes ?? []).map((e) => e.workStartedAt).filter((w): w is string => w !== null))
     .sort((a, b) => Date.parse(a) - Date.parse(b));
   const firstWorkStart = workStarts[0] ?? null;
   return {
@@ -197,6 +197,10 @@ const pct = (values: number[], q: number): number | null => {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))];
 };
+
+const earliestValid = (values: Array<string | null>): string | null =>
+  values.filter((v): v is string => v !== null && Number.isFinite(Date.parse(v)))
+    .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
 
 export function buildCohortReport(inputs: CohortIssueInput[], options: CohortOptions): CohortReport {
   const opts: Required<CohortOptions> = {
@@ -241,7 +245,7 @@ export function buildCohortReport(inputs: CohortIssueInput[], options: CohortOpt
     // on evidence/rescue/draft state contribute no candidate at all.
     const identityGroups = new Map<string, HandoffEvidence[]>();
     for (const h of unioned) {
-      const idKey = JSON.stringify([h.prNumber, h.headRefOid, h.evidenceAt ?? null]);
+      const idKey = JSON.stringify([h.prNumber, h.headRefOid, h.evidenceAt == null ? null : String(Date.parse(h.evidenceAt))]);
       identityGroups.set(idKey, [...(identityGroups.get(idKey) ?? []), h]);
     }
     const handoffs: HandoffEvidence[] = [];
@@ -249,7 +253,7 @@ export function buildCohortReport(inputs: CohortIssueInput[], options: CohortOpt
     for (const copies of identityGroups.values()) {
       const fields = (h: HandoffEvidence) => JSON.stringify([
         h.acceptanceEvidence ?? null, h.validationPassed ?? null, h.reviewPassed ?? null,
-        h.isDraft ?? null, h.humanRescue ?? null,
+        h.isDraft ?? null, h.humanRescue ?? null, h.currentHeadRefOid ?? null,
       ]);
       if (new Set(copies.map(fields)).size > 1) { handoffConflict = true; continue; }
       handoffs.push(copies[0]);
@@ -269,14 +273,14 @@ export function buildCohortReport(inputs: CohortIssueInput[], options: CohortOpt
       input: {
         issue,
         eligible: true,
-        records: group.flatMap((i) => i.records ?? (i.record ? [i.record] : [])),
+        records: group.flatMap((i) => recordsOf(i)),
         record: group.map((i) => i.record).find(Boolean),
         handoffs,
         withdrawn: withdrawn === true,
         manuallyCompleted: manuallyCompleted === true,
         conflictReason,
-        ownerDecisionAt: group.map((i) => i.ownerDecisionAt ?? null).find(Boolean) ?? null,
-        mergedAt: group.map((i) => i.mergedAt ?? null).find(Boolean) ?? null,
+        ownerDecisionAt: earliestValid(group.map((i) => i.ownerDecisionAt ?? null)),
+        mergedAt: earliestValid(group.map((i) => i.mergedAt ?? null)),
       },
     });
   }

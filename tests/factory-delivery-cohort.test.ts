@@ -224,6 +224,36 @@ test("records[] enrolls with its clock and cannot be beaten by a later duplicate
   assert.equal(dup.issues[0].outcome, "delivered-late");
 });
 
+test("copies differing only in current head (or instant format) conflict in either order", () => {
+  const moved = timely(1, 0, { currentHeadRefOid: head(9) });
+  for (const order of [[timely(1, 0), moved], [moved, timely(1, 0)]]) {
+    const r = buildCohortReport([
+      issueAt(1, 0, { handoffs: [order[0]] }),
+      issueAt(1, 0, { handoffs: [order[1]] }),
+    ], { asOf: iso(30) });
+    assert.equal(r.issues[0].outcome, "unknown");
+    assert.equal(r.timelyClean, 0);
+  }
+  const omitted = timely(2, 0, { currentHeadRefOid: undefined });
+  for (const order of [[timely(2, 0), omitted], [omitted, timely(2, 0)]]) {
+    const r = buildCohortReport([
+      issueAt(2, 0, { handoffs: [order[0]] }),
+      issueAt(2, 0, { handoffs: [order[1]] }),
+    ], { asOf: iso(30) });
+    assert.equal(r.issues[0].outcome, "unknown");
+    assert.equal(r.timelyClean, 0);
+  }
+  // Same instant, different string format, contradictory rescue flag.
+  const fmtA = timely(3, 0, { evidenceAt: "2026-12-01T02:00:00Z" });
+  const fmtB = timely(3, 0, { evidenceAt: "2026-12-01T02:00:00.000Z", humanRescue: true });
+  const fmt = buildCohortReport([
+    issueAt(3, 0, { handoffs: [fmtA] }),
+    issueAt(3, 0, { handoffs: [fmtB] }),
+  ], { asOf: iso(30) });
+  assert.equal(fmt.issues[0].outcome, "unknown");
+  assert.equal(fmt.timelyClean, 0);
+});
+
 test("CLI --input renders the cohort report offline", () => {
   const root = mkdtempSync(path.join(tmpdir(), "factory-cohort-"));
   try {
