@@ -127,6 +127,103 @@ test("cohort is the first 20 in intake order, not the fastest 20", () => {
   assert.deepEqual(r.issues.map((i) => i.issue), Array.from({ length: 20 }, (_, k) => k + 1));
 });
 
+test("omitted or null draft/rescue/acceptance evidence is unknown, never a clean pass", () => {
+  const incompleteCases: Array<Partial<HandoffEvidence>> = [
+    { isDraft: undefined }, { isDraft: null },
+    { humanRescue: undefined }, { humanRescue: null },
+    { acceptanceEvidence: undefined }, { acceptanceEvidence: null },
+    { validationPassed: undefined }, { reviewPassed: undefined },
+    { evidenceAt: undefined }, { evidenceAt: null },
+  ];
+  for (const patch of incompleteCases) {
+    const r = buildCohortReport([issueAt(1, 0, { handoffs: [timely(1, 0, patch)] })], { asOf: iso(30) });
+    assert.equal(r.issues[0].outcome, "unknown", JSON.stringify(patch));
+    assert.equal(r.timelyClean, 0);
+  }
+});
+
+test("complete late handoff survives an unrelated incomplete attempt; withdrawn beats incomplete record", () => {
+  const latePlusUnknown = buildCohortReport([issueAt(1, 0, {
+    handoffs: [
+      timely(1, 0, { evidenceAt: iso(30) }),
+      timely(1, 0, { prNumber: 7777, reviewPassed: null }),
+    ],
+  })], { asOf: iso(40) });
+  assert.equal(latePlusUnknown.issues[0].outcome, "delivered-late");
+  assert.equal(latePlusUnknown.issues[0].evidenceReadyAt, iso(30));
+
+  const incompleteRecord = {
+    version: 1, repository: "o/r", issue: 2, owner: "Cabeda", firstAuthorizedAt: iso(0),
+    episodes: [], unattachedDecisions: [], unattachedAttempts: [], unattachedLinkedPrs: [],
+    incomplete: ["timeline incomplete"],
+  };
+  const withdrawn = buildCohortReport([issueAt(2, 0, {
+    record: incompleteRecord as never, handoffs: [], withdrawn: true,
+  })], { asOf: iso(5) });
+  assert.equal(withdrawn.issues[0].outcome, "failed");
+  assert.match(withdrawn.issues[0].reasons.join(";"), /withdrawn/);
+});
+
+test("duplicates merge: earliest clock retained without losing a later handoff, order-independent", () => {
+  const dupes: CohortIssueInput[] = [
+    { issue: 5, firstAuthorizedAt: iso(0), handoffs: [] },
+    issueAt(5, 10),
+  ];
+  for (const order of [dupes, [...dupes].reverse()]) {
+    const r = buildCohortReport(order, { asOf: iso(30) });
+    assert.equal(r.issues.length, 1);
+    assert.equal(r.issues[0].authorizedAt, iso(0));
+    assert.equal(r.issues[0].outcome, "delivered-timely");
+  }
+  const conflict = buildCohortReport([
+    issueAt(6, 0, { withdrawn: true, handoffs: [] }),
+    issueAt(6, 1, { withdrawn: false, handoffs: [] }),
+  ], { asOf: iso(30) });
+  assert.equal(conflict.issues[0].outcome, "unknown");
+  assert.match(conflict.issues[0].reasons.join(";"), /conflict on withdrawn/);
+});
+
+test("contradictory duplicate handoffs and unknown current head never pass", () => {
+  const rescueConflict = buildCohortReport([
+    issueAt(1, 0),
+    issueAt(1, 0, { handoffs: [timely(1, 0, { humanRescue: true })] }),
+  ], { asOf: iso(30) });
+  assert.equal(rescueConflict.issues[0].outcome, "unknown");
+  assert.equal(rescueConflict.timelyClean, 0);
+  assert.match(rescueConflict.issues[0].reasons.join(";"), /conflict on evidence\/rescue\/draft/);
+
+  const reviewConflict = buildCohortReport([
+    issueAt(2, 0),
+    issueAt(2, 0, { handoffs: [timely(2, 0, { reviewPassed: null })] }),
+  ], { asOf: iso(30) });
+  assert.equal(reviewConflict.issues[0].outcome, "unknown");
+  assert.equal(reviewConflict.timelyClean, 0);
+
+  for (const patch of [{ currentHeadRefOid: undefined }, { currentHeadRefOid: "" }, { headRefOid: "" }]) {
+    const r = buildCohortReport([issueAt(3, 0, { handoffs: [timely(3, 0, patch)] })], { asOf: iso(30) });
+    assert.equal(r.issues[0].outcome, "unknown", JSON.stringify(patch));
+    assert.equal(r.timelyClean, 0);
+  }
+});
+
+test("records[] enrolls with its clock and cannot be beaten by a later duplicate clock", () => {
+  const rec = (issue: number, at: string) => ({
+    version: 1, repository: "o/r", issue, owner: "Cabeda", firstAuthorizedAt: at,
+    episodes: [], unattachedDecisions: [], unattachedAttempts: [], unattachedLinkedPrs: [], incomplete: [],
+  });
+  const only = buildCohortReport([
+    { issue: 1, records: [rec(1, iso(0)) as never], handoffs: [timely(1, 0)] },
+  ], { asOf: iso(30) });
+  assert.equal(only.issues[0].outcome, "delivered-timely");
+
+  const dup = buildCohortReport([
+    { issue: 2, records: [rec(2, iso(0)) as never], handoffs: [] },
+    issueAt(2, 10, { handoffs: [timely(2, 10, { evidenceAt: iso(26) })] }),
+  ], { asOf: iso(40) });
+  assert.equal(dup.issues[0].authorizedAt, iso(0));
+  assert.equal(dup.issues[0].outcome, "delivered-late");
+});
+
 test("CLI --input renders the cohort report offline", () => {
   const root = mkdtempSync(path.join(tmpdir(), "factory-cohort-"));
   try {
