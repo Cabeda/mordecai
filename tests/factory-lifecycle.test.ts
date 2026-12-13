@@ -22,7 +22,7 @@ import {
 import { coversHead, latestSignedVerdict, signedMessage, signedVerifier } from "../scripts/factory/verdict-ledger.ts";
 import { deliveryPlan, parseStatus } from "../scripts/factory/deliver.ts";
 import { isUnavailableError } from "../scripts/factory/model-chain.mjs";
-import { issueBudget } from "../scripts/factory/issue-attempt.ts";
+import { issueBudget, parseAttempt } from "../scripts/factory/issue-attempt.ts";
 import { needsReview, pickReviews } from "../scripts/factory/next-review.ts";
 import { repairReason } from "../scripts/factory/next-fix.ts";
 import { patchIdFromDiff } from "../scripts/factory/patch-id.ts";
@@ -341,6 +341,29 @@ exit 0
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("ledger writer matching accepts gh's bare bot login (github-actions, no [bot])", () => {
+  // gh --json author.login is "github-actions"; REST user.login is
+  // "github-actions[bot]". Writer sets carry the [bot] form, so lease and
+  // attempt markers posted by the admit job were invisible to the factory
+  // job's claim verify ("no live claim") while looking present in the API.
+  const lease = { body: "<!-- factory:lease:777:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z", author: { login: "github-actions" } };
+  assert.deepEqual(newestLease([lease], new Set(["github-actions[bot]"])), { runId: "777", at: "2026-01-03T11:00:00Z" });
+  assert.deepEqual(
+    parseAttempt("<!-- factory:issue-attempt:21:777:1 -->", { login: "github-actions" }),
+    { issue: 21, runId: "777", attempt: "1" },
+  );
+  assert.equal(parseAttempt("<!-- factory:issue-attempt:21:777:1 -->", { login: "github-actions[bot]" })?.runId, "777");
+  assert.equal(parseAttempt("<!-- factory:issue-attempt:21:777:1 -->", { login: "visitor" }), null);
+  assert.equal(netAttempts(
+    [{ body: "factory: attempt", author: { login: "github-actions" } }],
+    "Cabeda", "factory: attempt",
+  ), 1);
+  assert.equal(latestBlockedBy(
+    [{ body: "<!-- factory:blocked-by:#7 -->", author: "github-actions" }],
+    new Set(["github-actions[bot]"]),
+  ), 7);
 });
 
 test("prior-verdict guard: signed marker exits 0, forged/none exits 1, listing failure exits 2", () => {

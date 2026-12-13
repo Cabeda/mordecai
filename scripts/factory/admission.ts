@@ -369,8 +369,12 @@ export function newestLease(
   trustedLogins?: ReadonlySet<string>,
 ): { runId: string; at: string } | null {
   let best: { runId: string; at: string; commentedAt: number } | null = null;
+  // gh reports bot logins bare ("github-actions") in --json author fields
+  // while REST reports "github-actions[bot]": compare suffix-insensitively.
+  const norm = (login: string) => login.replace(/\[bot\]$/, "");
+  const trusted = trustedLogins ? new Set([...trustedLogins].map(norm)) : undefined;
   for (const comment of comments) {
-    if (trustedLogins && !(comment.author && trustedLogins.has(comment.author.login))) continue;
+    if (trusted && !(comment.author && trusted.has(norm(comment.author.login)))) continue;
     const lease = parseLease(comment.body);
     if (!lease || !Number.isFinite(Date.parse(lease.at))) continue;
     const commentedAt = Date.parse(comment.createdAt);

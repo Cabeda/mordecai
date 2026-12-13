@@ -44,6 +44,8 @@ export interface BlockedByReport { body?: string | null; author?: string }
  * marker is public text, and a stranger could otherwise point a held Change at
  * a closed Issue and have the sweep resume it without the owner.
  */
+const normLogin = (login: string) => login.replace(/\[bot\]$/, "");
+
 export function latestBlockedBy(
   reports: Array<BlockedByReport | string | null | undefined>,
   writers?: ReadonlySet<string>,
@@ -52,7 +54,7 @@ export function latestBlockedBy(
   for (const report of reports) {
     const body = typeof report === "string" || report == null ? report : report.body;
     const author = typeof report === "string" || report == null ? undefined : report.author;
-    if (writers && !writers.has(author ?? "")) continue;
+    if (writers && ![...writers].some((w) => normLogin(w) === normLogin(author ?? ""))) continue;
     for (const match of body?.matchAll(/<!-- factory:blocked-by:#(\d+) -->/g) ?? []) {
       found = Number(match[1]);
     }
@@ -65,7 +67,7 @@ interface Report { body: string; author: string; createdAt: string }
 export function reportedBlockKind(reports: Report[], blockedAt: string, publishers: string[]): BlockKind {
   const since = Date.parse(blockedAt);
   if (!Number.isFinite(since)) return "unknown";
-  const recent = reports.filter(report => publishers.includes(report.author) &&
+  const recent = reports.filter(report => publishers.some((pub) => normLogin(pub) === normLogin(report.author)) &&
     Date.parse(report.createdAt) >= since - 60_000 &&
     /^<!-- factory:block:(technical|decision|unknown) -->\r?\n/.test(report.body));
   recent.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));

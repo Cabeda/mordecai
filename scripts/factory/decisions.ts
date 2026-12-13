@@ -55,13 +55,16 @@ export function ledgerWriters(owner: string): Set<string> {
  * posts `factory:attempt-refund` when it retries such a round; the refund is
  * capped in the workflow (three per window), so this cannot loop forever.
  */
+const normLogin = (login: string) => login.replace(/\[bot\]$/, "");
+
 export function netAttempts<T extends Comment>(
   comments: T[],
   owner: string,
   marker: string,
   writers: ReadonlySet<string> = ledgerWriters(owner),
 ): number {
-  const active = activeAttempts(comments, owner).filter((c) => writers.has(c.author?.login ?? ""));
+  const normWriters = new Set([...writers].map(normLogin));
+  const active = activeAttempts(comments, owner).filter((c) => normWriters.has(normLogin(c.author?.login ?? "")));
   const spent = active.filter((c) => (c.body ?? "").includes(marker)).length;
   const refunded = active.filter((c) => (c.body ?? "").includes("factory:attempt-refund")).length;
   return Math.max(0, spent - refunded);
@@ -73,8 +76,9 @@ export function refundCount<T extends Comment>(
   owner: string,
   writers: ReadonlySet<string> = ledgerWriters(owner),
 ): number {
+  const normWriters = new Set([...writers].map(normLogin));
   return activeAttempts(comments, owner)
-    .filter((c) => writers.has(c.author?.login ?? "") && (c.body ?? "").includes("factory:attempt-refund"))
+    .filter((c) => normWriters.has(normLogin(c.author?.login ?? "")) && (c.body ?? "").includes("factory:attempt-refund"))
     .length;
 }
 
