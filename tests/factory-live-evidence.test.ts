@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,6 +9,8 @@ import {
   buildLiveReport, decisionsFromRuns, fetchAssembledIssue, handoffFromPr, renderLiveReport,
   type AssembledIssue, type PrEvidenceRaw,
 } from "../scripts/factory/live-evidence.ts";
+import { signedMessage } from "../scripts/factory/verdict-ledger.ts";
+import { roleLogin } from "../scripts/factory/config.mjs";
 
 const T0 = "2026-12-01T00:00:00Z";
 const at = (h: number) => new Date(Date.parse(T0) + h * 3_600_000).toISOString();
@@ -66,7 +69,9 @@ test("assembled report: timely delivery, pending, and blocked-overdue with next 
   });
   const byIssue = Object.fromEntries(report.issues.map((i) => [i.issue, i]));
   assert.equal(byIssue[1].outcome, "delivered-timely");
-  assert.equal(byIssue[1].actor, "owner");
+  // The chosen PR already merged: next action is close-out, not owner merge.
+  assert.equal(byIssue[1].actor, "none");
+  assert.match(byIssue[1].nextAction, /merged/);
   assert.equal(byIssue[2].outcome, "pending");
   assert.equal(byIssue[2].actor, "factory");
   assert.match(byIssue[2].nextAction, /janitor wake/);
@@ -140,14 +145,83 @@ test("assembler: evidence time is not merge time; truncation, carry-over, one-wa
   };
   const assembled = fetchAssembledIssue("o/r", 1, "Cabeda", ["ready-for-agent"], gh);
   const pr = assembled.prs[0];
-  // evidenceAt comes from review/check timestamps, never mergedAt.
+  // No signing key in this environment: evidence time stays unknown and is
+  // never substituted with merge time.
   assert.equal(pr.mergedAt, at(40));
-  assert.equal(pr.evidenceAt, at(2.5)); // latest evidence fact, still not merge time
+  assert.equal(pr.evidenceAt, null);
   // Truncated check evidence stays incomplete → validation unknown.
   assert.equal(pr.checksComplete, false);
   assert.equal(handoffFromPr(1, pr).validationPassed, null);
   // One-way computed from the changed files.
   assert.equal(pr.oneWay, true);
+});
+
+test("assembler with key: signed verdict comment sets evidence time (max of evidence facts)", () => {
+  const previous = process.env.FACTORY_REVIEW_KEY;
+  process.env.FACTORY_REVIEW_KEY = "test-key-for-live-evidence";
+  try {
+    const head = "a".repeat(40);
+    const sig = createHmac("sha256", "test-key-for-live-evidence").update(signedMessage(head, "approve")).digest("hex");
+    const reviewer = String(roleLogin("reviewer")).replace(/\[bot\]$/, "");
+    const gh = (args: string[]) => {
+      const joined = args.join(" ");
+      if (joined.includes("/issues/1/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "Cabeda" }, created_at: at(0) }]];
+      if (joined.includes("/issues/1/comments")) return [[]];
+      if (args[0] === "pr" && args[1] === "list") return [{ number: 101, headRefName: "factory/1-x", headRefOid: head, createdAt: at(1) }];
+      if (args[0] === "pr" && args[1] === "view") return {
+        number: 101, headRefOid: head, headRefName: "factory/1-x", isDraft: false, createdAt: at(1),
+        body: "Closes #1", mergedAt: at(40),
+        reviews: [],
+        comments: [{ body: `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${head}:${sig} -->`, createdAt: at(2), author: { login: reviewer } }],
+        files: [{ path: "src/x.ts" }],
+      };
+      if (joined.includes("/check-runs")) return { total_count: 1, check_runs: [{ name: "CI", conclusion: "success", completed_at: at(2.5) }] };
+      if (joined.endsWith("/rulesets")) return [{ id: 1, enforcement: "active" }];
+      if (joined.includes("/rulesets/1")) return { rules: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "CI" }] } }] };
+      if (args[0] === "run" && args[1] === "list") return [];
+      return [];
+    };
+    const assembled = fetchAssembledIssue("o/r", 1, "Cabeda", ["ready-for-agent"], gh);
+    const pr = assembled.prs[0];
+    assert.equal(pr.reviewKnown, true);
+    assert.equal(pr.evidenceAt, at(2.5)); // checks finished last; merge at +40h is separate
+    assert.equal(pr.mergedAt, at(40));
+    const handoff = handoffFromPr(1, pr);
+    assert.equal(handoff.validationPassed, true);
+    assert.equal(handoff.reviewPassed, true);
+    assert.equal(handoff.evidenceAt, at(2.5));
+  } finally {
+    if (previous === undefined) delete process.env.FACTORY_REVIEW_KEY;
+    else process.env.FACTORY_REVIEW_KEY = previous;
+  }
+});
+
+test("multi-PR issue: merge timing comes from the chosen PR only", () => {
+  const report = buildLiveReport({
+    repository: "o/r", owner: "Cabeda", pin: "x", asOf: at(40),
+    issues: [assembled(1, {
+      prs: [
+        {
+          number: 100, headRefOid: "b".repeat(40), currentHeadRefOid: "b".repeat(40), isDraft: false,
+          body: "Closes #1", successfulChecks: ["CI"], checksComplete: true, requiredChecks: ["CI"],
+          review: { verdict: "approve", signatureValid: true, coversHead: true }, reviewKnown: true,
+          evidenceAt: at(30), evidenceKnown: true, oneWay: false, mergedAt: at(30), humanRescue: false,
+        },
+        {
+          number: 101, headRefOid: "a".repeat(40), currentHeadRefOid: "a".repeat(40), isDraft: false,
+          body: "Closes #1", successfulChecks: ["CI"], checksComplete: true, requiredChecks: ["CI"],
+          review: { verdict: "approve", signatureValid: true, coversHead: true }, reviewKnown: true,
+          evidenceAt: at(2), evidenceKnown: true, oneWay: false, mergedAt: at(3),
+          ownerDecisionAt: at(2.5), humanRescue: false,
+        },
+      ],
+    })],
+    audit: null,
+  });
+  const row = report.cohort.issues[0];
+  assert.equal(row.prNumber, 101);
+  assert.equal(row.mergeAfterHandoffHours, 1);
+  assert.equal(row.ownerWaitHours, 0.5);
 });
 
 test("assembler: failed PR/run reads are named unknown, rows cover issues beyond the cohort", () => {
@@ -168,10 +242,10 @@ test("assembler: failed PR/run reads are named unknown, rows cover issues beyond
   const many = Array.from({ length: 25 }, (_, i) => assembled2(i + 1, -40 * (i + 1)));
   const report = buildLiveReport({ repository: "o/r", owner: "Cabeda", asOf: at(0), issues: many, audit: null });
   assert.equal(report.issues.length, 25);
-  // Rows are oldest-first: the oldest row is beyond any 20-issue cohort and
-  // must still report its real age and state, never the default 0/unknown.
-  assert.ok(report.issues[0].ageDays > 39);
-  assert.notEqual(report.issues[0].outcome, "unknown");
+  // Rows are oldest-first and enrollment takes the earliest 20, so rows
+  // 20+ are beyond the cohort: they must still report true age/state.
+  assert.ok(Math.abs(report.issues[24].ageDays - 40 / 24) < 0.01);
+  assert.equal(report.issues[24].outcome, "overdue");
 });
 
 function assembled2(issue: number, startHours: number): AssembledIssue {

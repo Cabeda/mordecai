@@ -77,6 +77,8 @@ export interface LiveEvidenceInput {
   asOf: string;
   issues: AssembledIssue[];
   audit?: LandingReport | null;
+  /** Effective limits snapshot; absent in --input mode means derive from config, named unknown on failure. */
+  limits?: Record<string, unknown> | null;
 }
 
 export interface IssueEvidenceRow {
@@ -95,7 +97,7 @@ export interface LiveEvidenceReport {
   version: number;
   repository: string;
   generatedAt: string;
-  policy: { limits: Record<string, unknown>; runtimePin: string | null };
+  policy: { limits: Record<string, unknown> | null; runtimePin: string | null };
   cohort: ReturnType<typeof buildCohortReport>;
   issues: IssueEvidenceRow[];
   landingAudit: LandingReport["counts"] | null;
@@ -198,18 +200,24 @@ export function buildLiveReport(input: LiveEvidenceInput): LiveEvidenceReport {
     coverage.attemptsKnown += record.episodes.reduce((s, e) => s + e.workAttempts.length, 0);
     const handoffs = assembled.prs.map((pr) => {
       if (pr.successfulChecks == null || pr.checksComplete === false) coverage.checksUnknown += 1;
-      if (!pr.reviewKnown || pr.review?.coversHead === null) coverage.reviewUnknown += 1;
+      if (!pr.reviewKnown || pr.review === null || pr.review?.coversHead === null) coverage.reviewUnknown += 1;
       return handoffFromPr(assembled.input.issue, pr);
     });
-    const mergedPr = assembled.prs.find((p) => p.mergedAt) ?? null;
+    // Merge/owner timing comes from the cohort-chosen PR, never the first
+    // listed one: classify first without merge fields, then bind timing.
+    const probe = buildCohortReport([{
+      issue: assembled.input.issue, record, handoffs,
+      withdrawn: assembled.withdrawn, manuallyCompleted: assembled.manuallyCompleted,
+    }], { asOf: input.asOf, cohortSize: 1 });
+    const chosenPr = assembled.prs.find((p) => p.number === probe.issues[0]?.prNumber) ?? null;
     cohortInputs.push({
       issue: assembled.input.issue,
       record,
       handoffs,
       withdrawn: assembled.withdrawn,
       manuallyCompleted: assembled.manuallyCompleted,
-      ownerDecisionAt: mergedPr?.ownerDecisionAt ?? null,
-      mergedAt: mergedPr?.mergedAt ?? null,
+      ownerDecisionAt: chosenPr?.ownerDecisionAt ?? null,
+      mergedAt: chosenPr?.mergedAt ?? null,
     });
   }
 
@@ -224,7 +232,10 @@ export function buildLiveReport(input: LiveEvidenceInput): LiveEvidenceReport {
     // The chosen PR is the cohort's, never simply the first linked one.
     const pr = assembled.prs.find((p) => p.number === own?.prNumber) ?? assembled.prs[0] ?? null;
     const blocked = assembled.labels.includes("factory:blocked");
-    const { action, actor } = nextActionFor(result?.outcome ?? "unknown", pr?.oneWay ?? null, blocked);
+    const deliveredMerged = ["delivered-timely", "delivered-late", "delivered-with-rescue"].includes(result?.outcome ?? "") && pr?.mergedAt;
+    const { action, actor } = deliveredMerged
+      ? { action: "merged — close-out/follow-up only", actor: "none" as const }
+      : nextActionFor(result?.outcome ?? "unknown", pr?.oneWay ?? null, blocked);
     rows.push({
       issue: assembled.input.issue,
       authorizedAt: result?.authorizedAt ?? records.get(assembled.input.issue)?.firstAuthorizedAt ?? null,
@@ -240,13 +251,14 @@ export function buildLiveReport(input: LiveEvidenceInput): LiveEvidenceReport {
   rows.sort((a, b) =>
     (a.authorizedAt ?? "").localeCompare(b.authorizedAt ?? "") || a.issue - b.issue);
   notes.push("humanRescue is not observable from GitHub reads alone and stays unknown until a trusted source records it; affected handoffs therefore cannot pass as clean");
-  notes.push("admission reasons are not parsed from run logs in gh mode; skipped-work deferrals carry no reason (deferred-unknown) rather than an invented cause");
+  notes.push("admission reasons are not parsed from run logs in gh mode; declined dispatches post no attempt marker and are not attributable from gh reads alone (never an invented cause)");
+  if (input.audit && !input.audit.enumerationComplete) notes.push("landing audit enumeration incomplete: counts are a lower bound");
   const config = safeLimits();
   return {
     version: LIVE_EVIDENCE_VERSION,
     repository: input.repository,
     generatedAt: input.asOf,
-    policy: { limits: config, runtimePin: input.pin ?? process.env.FACTORY_RUNTIME_SHA ?? null },
+    policy: { limits: input.limits !== undefined ? input.limits : config, runtimePin: input.pin ?? process.env.FACTORY_RUNTIME_SHA ?? null },
     cohort,
     issues: rows,
     landingAudit: input.audit?.counts ?? null,
@@ -255,11 +267,11 @@ export function buildLiveReport(input: LiveEvidenceInput): LiveEvidenceReport {
   };
 }
 
-function safeLimits(): Record<string, unknown> {
+function safeLimits(): Record<string, unknown> | null {
   try {
-    return (loadConfig().limits ?? {}) as Record<string, unknown>;
+    return (loadConfig().limits ?? null) as Record<string, unknown> | null;
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -268,7 +280,7 @@ export function renderLiveReport(r: LiveEvidenceReport): string {
   return [
     `## Live delivery evidence — ${r.repository} (as of ${r.generatedAt})`,
     "",
-    `- Policy: limits ${JSON.stringify(r.policy.limits)}; runtime pin ${r.policy.runtimePin ?? "unknown"}`,
+    `- Policy: limits ${r.policy.limits ? JSON.stringify(r.policy.limits) : "unknown (config unreadable)"}; runtime pin ${r.policy.runtimePin ?? "unknown"}`,
     `- Cohort: enrolled ${c.enrolled}; timely clean ${c.timelyClean} (threshold ${c.threshold}: ${c.thresholdPasses === null ? "not yet decidable" : c.thresholdPasses ? "PASS" : "FAIL"}); outcomes ${Object.entries(c.counts).filter(([, n]) => n > 0).map(([k, n]) => `${k}=${n}`).join(", ") || "none"}`,
     `- Coverage: timelines complete ${r.coverage.timelinesComplete}, missing ${r.coverage.timelinesMissing}; attempts known ${r.coverage.attemptsKnown}; checks unknown ${r.coverage.checksUnknown}; review unknown ${r.coverage.reviewUnknown}`,
     r.landingAudit ? `- Landing audit: verified ${r.landingAudit["verified-compliant"]}, violations ${r.landingAudit["confirmed-violation"]}, unverifiable ${r.landingAudit.unverifiable}` : "- Landing audit: not run",
@@ -293,9 +305,11 @@ export function fetchAssembledIssue(
   try {
     const listed = gh(["run", "list", "--repo", repo, "--workflow", "factory-issue.yml", "--limit", "100",
       "--json", "databaseId,createdAt"]) as Array<{ databaseId: number; createdAt: string }>;
-    // Fetch every run that could belong here (attempt markers), and also the
-    // newest runs so declined dispatches are not silently invisible.
     const wanted = new Set((base.attempts ?? []).map((a) => a.runId));
+    const listedIds = new Set(listed.map((r) => String(r.databaseId)));
+    // A wanted attempt whose run fell out of the fetched window is a named
+    // gap, not silently complete evidence.
+    if ([...wanted].some((id) => !listedIds.has(id))) runsKnown = false;
     for (const run of listed) {
       if (!wanted.has(String(run.databaseId))) continue;
       try {
@@ -318,10 +332,11 @@ export function fetchAssembledIssue(
   for (const linked of base.linkedPrs ?? []) {
     try {
       const pr = gh(["pr", "view", String(linked.number), "--repo", repo,
-        "--json", "number,headRefOid,headRefName,isDraft,body,mergedAt,reviews,comments,files,commits,statusCheckRollup"]) as Record<string, any>;
+        "--json", "number,headRefOid,headRefName,isDraft,body,createdAt,mergedAt,reviews,comments,files"]) as Record<string, any>;
       const head = String(pr.headRefOid ?? linked.headRefOid ?? "");
       let successfulChecks: string[] | null = null;
       let checksComplete = false;
+      let checksAt = "";
       try {
         const runsDetail = gh(["api", `repos/${repo}/commits/${head}/check-runs?per_page=100`]) as {
           total_count?: number;
@@ -330,37 +345,47 @@ export function fetchAssembledIssue(
         const fetched = runsDetail.check_runs ?? [];
         if (fetched.length) {
           successfulChecks = successfulCheckNames(fetched);
-          // Truncated evidence is incomplete, matching the landing audit.
           checksComplete = requiredChecks.length > 0 && (runsDetail.total_count ?? fetched.length) <= fetched.length;
+          // Latest completion among required checks: evidence held only once
+          // the slowest required check had passed.
+          const times = fetched
+            .filter((c) => requiredChecks.includes(c.name) && c.conclusion === "success" && c.completed_at)
+            .map((c) => String(c.completed_at));
+          checksAt = times.sort().at(-1) ?? "";
         }
       } catch { successfulChecks = null; checksComplete = false; }
 
+      // Signed verdicts are comments, not formal reviews: take the time from
+      // the comment/review entry that produced the verified record.
+      const entries = reviewEntries(pr);
       let review: PrEvidenceRaw["review"] = null;
       let reviewKnown = false;
+      let reviewAt = "";
       if (keyPresent) {
         reviewKnown = true;
-        const record = latestSignedVerdict(reviewEntries(pr), { verify: defaultVerifier() });
-        review = record === null ? null : {
-          verdict: record.verdict,
-          signatureValid: true,
-          // Same-diff carry-over is undecidable here (no patch-id fetch): null.
-          coversHead: coversHead(record, head, null) ? true : record.patchId ? null : false,
-        };
+        const record = latestSignedVerdict(entries, { verify: defaultVerifier() });
+        if (record !== null) {
+          review = {
+            verdict: record.verdict,
+            signatureValid: true,
+            coversHead: coversHead(record, head, null) ? true : record.patchId ? null : false,
+          };
+          reviewAt = entries.find((e) => e.body === record.body)?.createdAt ?? "";
+        }
       }
-      // One-way classification from the changed files, like the landing audit.
       const files = ((pr.files ?? []) as Array<{ path: string }>).map((f) => f.path);
       const oneWay = files.length ? !isTwoWayDoor(files).eligible : null;
-      // Evidence-ready is the latest of the three evidence facts, never merge
-      // time. Without a signed review the evidence time is unknowable, so it
-      // stays null (the cohort then reads unknown rather than passing).
-      const reviewAt = pr.reviews?.length
-        ? String([...pr.reviews].map((r: any) => r.submittedAt ?? r.createdAt ?? "").filter(Boolean).sort().at(-1) ?? "")
-        : "";
-      const checksAt = pr.statusCheckRollup?.length
-        ? String([...pr.statusCheckRollup].map((c: any) => c.completedAt ?? c.startedAt ?? "").filter(Boolean).sort().at(-1) ?? "")
-        : "";
-      const evidenceAt = reviewKnown && review !== null && reviewAt ? reviewAt
-        : checksAt && !reviewKnown ? checksAt
+      const acceptanceAt = pr.createdAt ? String(pr.createdAt) : "";
+      // Evidence-ready = latest of (signed review, required checks,
+      // acceptance-at-creation); merge time is a separate event, never this.
+      const evidenceKnown = reviewKnown && review !== null && review.verdict === "approve" && review.coversHead === true && checksComplete;
+      const evidenceAt = evidenceKnown && reviewAt
+        ? [reviewAt, checksAt, acceptanceAt].filter(Boolean).sort().at(-1) ?? null
+        : null;
+      const ownerReviews = ((pr.reviews ?? []) as Array<{ author?: { login?: string }; state?: string; submittedAt?: string; createdAt?: string }>)
+        .filter((r) => r.state === "APPROVED" && r.author?.login?.toLowerCase() === owner.toLowerCase());
+      const ownerDecisionAt = ownerReviews.length
+        ? String([...ownerReviews].map((r) => r.submittedAt ?? r.createdAt ?? "").filter(Boolean).sort().at(-1) ?? "") || null
         : null;
       prs.push({
         number: linked.number,
@@ -377,6 +402,7 @@ export function fetchAssembledIssue(
         evidenceKnown: evidenceAt !== null,
         oneWay,
         mergedAt: pr.mergedAt ? String(pr.mergedAt) : null,
+        ownerDecisionAt,
       });
     } catch {
       // A failed PR read is named unknown, never silently dropped.
