@@ -4,6 +4,7 @@ import { appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { loadConfig, resolveRole } from "./config.mjs";
 import { blockNotice, latestBlockedBy, reportedBlockKind } from "./block-report.ts";
+import { loginKey } from "./verdict-ledger.ts";
 
 interface Comment { body?: string; author?: { login?: string } }
 // The decide job posts the unblock ack as its role identity (janitor → the
@@ -28,9 +29,10 @@ function unblockPublishers(): Set<string> {
  * spent before parking must not count against the resumed work.
  */
 export function activeAttempts<T extends Comment>(comments: T[], owner: string): T[] {
+  const publishers = new Set([...unblockPublishers()].map(loginKey));
   const resumed = comments.findLastIndex((comment: T) =>
     (comment.author?.login === owner && comment.body?.trim() === "/factory resume") ||
-    (unblockPublishers().has(comment.author?.login ?? "") && (comment.body ?? "").includes("<!-- factory:unblocked:")));
+    (publishers.has(loginKey(comment.author?.login ?? "")) && (comment.body ?? "").includes("<!-- factory:unblocked:")));
   return comments.slice(resumed + 1);
 }
 
@@ -55,7 +57,7 @@ export function ledgerWriters(owner: string): Set<string> {
  * posts `factory:attempt-refund` when it retries such a round; the refund is
  * capped in the workflow (three per window), so this cannot loop forever.
  */
-const normLogin = (login: string) => login.replace(/\[bot\]$/, "");
+const normLogin = loginKey;
 
 export function netAttempts<T extends Comment>(
   comments: T[],

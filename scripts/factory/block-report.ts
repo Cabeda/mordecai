@@ -1,3 +1,5 @@
+import { loginKey } from "./verdict-ledger.ts";
+
 /** Reporting only: a category never grants a retry, clears a hold or changes merge authority. */
 export type BlockKind = "technical" | "decision" | "unknown";
 
@@ -44,7 +46,7 @@ export interface BlockedByReport { body?: string | null; author?: string }
  * marker is public text, and a stranger could otherwise point a held Change at
  * a closed Issue and have the sweep resume it without the owner.
  */
-const normLogin = (login: string) => login.replace(/\[bot\]$/, "");
+const normLogin = loginKey;
 
 export function latestBlockedBy(
   reports: Array<BlockedByReport | string | null | undefined>,

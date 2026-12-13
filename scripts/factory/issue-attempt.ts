@@ -3,6 +3,7 @@ import { appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { loadConfig } from "./config.mjs";
 import { issueBranch } from "./trusted-handoff.ts";
+import { loginKey } from "./verdict-ledger.ts";
 
 const marker = /^<!-- factory:issue-attempt:([1-9]\d*):([1-9]\d*):([1-9]\d*) -->$/;
 export const ATTEMPT_LEDGER_ACTOR = "github-actions[bot]";
@@ -20,8 +21,8 @@ export interface Reservation {
  */
 const isLedgerActor = (login?: string) =>
   // gh --json reports the bot bare ("github-actions"); REST reports
-  // "github-actions[bot]". Both forms are the same writer.
-  login?.replace(/\[bot\]$/, "") === ATTEMPT_LEDGER_ACTOR.replace(/\[bot\]$/, "");
+  // "github-actions[bot]". loginKey maps both to the [bot] form.
+  login !== undefined && loginKey(login) === ATTEMPT_LEDGER_ACTOR;
 
 export function parseAttempt(body: string | undefined, author?: { login?: string }): Reservation | null {
   if (!isLedgerActor(author?.login)) return null;
