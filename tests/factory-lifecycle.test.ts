@@ -314,6 +314,35 @@ exit 0
   }
 });
 
+test("admission --pick works from a non-git cwd via GH_REPO propagation", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "factory-ghrepo-"));
+  try {
+    const bin = path.join(root, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env bash
+# Mimic real gh: without GH_REPO it needs a git checkout to find the repo.
+if [ -z "$GH_REPO" ]; then
+  git rev-parse --git-dir >/dev/null 2>&1 || { echo "failed to run git: fatal: not a git repository" >&2; exit 1; }
+fi
+case "$1 $2" in
+  "issue list") printf '[]' ;;
+  "pr list") printf '[]' ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    chmodSync(path.join(bin, "gh"), 0o755);
+    const admission = new URL("../scripts/factory/admission.ts", import.meta.url).pathname;
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: "example/sports" };
+    delete env.GH_REPO;
+    // cwd is the temp dir (not a git repo), like the factory job's re-check
+    // step whose checkouts live in subdirectories of the workspace root.
+    const run = spawnSync(process.execPath, [admission, "--pick"], { encoding: "utf8", cwd: root, env });
+    assert.equal(run.status, 0, run.stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("prior-verdict guard: signed marker exits 0, forged/none exits 1, listing failure exits 2", () => {
   const root = mkdtempSync(path.join(tmpdir(), "factory-prior-"));
   try {

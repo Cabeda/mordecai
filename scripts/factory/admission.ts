@@ -344,7 +344,12 @@ export function decideAdmission(input: AdmissionInput): Admission {
 }
 
 function gh<T>(args: string[]): T {
-  return JSON.parse(execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })) as T;
+  // The picker/recheck jobs run from a workspace root that is not itself a
+  // git checkout (runtime + candidate are subdirectories), so gh must get
+  // the repository from the environment, not git remote detection.
+  const repo = process.env.GITHUB_REPOSITORY;
+  const env = repo && !process.env.GH_REPO ? { ...process.env, GH_REPO: repo } : process.env;
+  return JSON.parse(execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env })) as T;
 }
 
 function flag(args: string[], name: string): string | undefined {
