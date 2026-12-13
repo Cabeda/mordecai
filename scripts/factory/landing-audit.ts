@@ -195,7 +195,7 @@ export function renderLandingReport(r: LandingReport): string {
 }
 
 // ── CLI (read-only gh reads) ─────────────────────────────────────────────────
-type GhRunner = (args: string[]) => unknown;
+export type GhRunner = (args: string[]) => unknown;
 const defaultGh: GhRunner = (args) =>
   JSON.parse(execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
 
@@ -275,7 +275,7 @@ const defaultPrDiff = (repo: string, prNumber: number): string | null => {
 };
 
 /** Required status-check contexts from active branch rulesets; null = unknown. */
-function fetchRequiredChecks(repo: string, gh: GhRunner): string[] | null {
+export function fetchRequiredChecks(repo: string, gh: GhRunner): string[] | null {
   try {
     const rulesets = gh(["api", `repos/${repo}/rulesets`]) as Array<Record<string, any>>;
     const contexts = new Set<string>();
