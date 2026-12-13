@@ -54,10 +54,10 @@ autonomy:
   mergeTwoWayDoors: false
   resolveConflicts: false
 limits:
-  concurrentChanges: 2
-  concurrentReviews: 3
-  attemptsPerTask: 2
-  issuesPerDay: 3
+  concurrentChanges: 10
+  concurrentReviews: 10
+  attemptsPerTask: 10
+  issuesPerDay: 100
 experts:
   orchestratorPrompt: .opencode/prompts/daily-orchestrator.md
   lenses:
