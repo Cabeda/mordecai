@@ -171,7 +171,7 @@ test("assembler with key: signed verdict comment sets evidence time (max of evid
       if (args[0] === "pr" && args[1] === "view") return {
         number: 101, headRefOid: head, headRefName: "factory/1-x", isDraft: false, createdAt: at(1),
         body: "Closes #1", mergedAt: at(40),
-        reviews: [],
+        reviews: [{ author: { login: "Cabeda" }, state: "APPROVED", submittedAt: at(2.2) }],
         comments: [{ body: `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${head}:${sig} -->`, createdAt: at(2), author: { login: reviewer } }],
         files: [{ path: "src/x.ts" }],
       };
@@ -190,6 +190,7 @@ test("assembler with key: signed verdict comment sets evidence time (max of evid
     assert.equal(handoff.validationPassed, true);
     assert.equal(handoff.reviewPassed, true);
     assert.equal(handoff.evidenceAt, at(2.5));
+    assert.equal(pr.ownerDecisionAt, at(2.2));
   } finally {
     if (previous === undefined) delete process.env.FACTORY_REVIEW_KEY;
     else process.env.FACTORY_REVIEW_KEY = previous;
@@ -255,6 +256,60 @@ function assembled2(issue: number, startHours: number): AssembledIssue {
     runs: [], prs: [], labels: ["ready-for-agent"],
   };
 }
+
+test("assembler carry-over, failed pr view, and missing wanted run are named unknown", () => {
+  const previous = process.env.FACTORY_REVIEW_KEY;
+  process.env.FACTORY_REVIEW_KEY = "test-key-for-live-evidence";
+  try {
+    const headA = "a".repeat(40);
+    const headB = "b".repeat(40);
+    const patch = "c".repeat(40);
+    const sig = createHmac("sha256", "test-key-for-live-evidence").update(signedMessage(headA, "approve", patch)).digest("hex");
+    const reviewer = String(roleLogin("reviewer")).replace(/\[bot\]$/, "");
+    const ghCarry = (args: string[]) => {
+      const joined = args.join(" ");
+      if (joined.includes("/issues/1/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "Cabeda" }, created_at: at(0) }]];
+      if (joined.includes("/issues/1/comments")) return [[]];
+      if (args[0] === "pr" && args[1] === "list") return [{ number: 101, headRefName: "factory/1-x", headRefOid: headB, createdAt: at(1) }];
+      if (args[0] === "pr" && args[1] === "view") return {
+        number: 101, headRefOid: headB, headRefName: "factory/1-x", isDraft: false, createdAt: at(1),
+        body: "Closes #1", mergedAt: null, reviews: [],
+        comments: [{ body: `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${headA}:${patch}:${sig} -->`, createdAt: at(2), author: { login: reviewer } }],
+        files: [{ path: "src/x.ts" }],
+      };
+      if (joined.includes("/check-runs")) return { total_count: 1, check_runs: [{ name: "CI", conclusion: "success", completed_at: at(2.5) }] };
+      if (joined.endsWith("/rulesets")) return [{ id: 1, enforcement: "active" }];
+      if (joined.includes("/rulesets/1")) return { rules: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "CI" }] } }] };
+      if (args[0] === "run" && args[1] === "list") return [];
+      return [];
+    };
+    const carried = fetchAssembledIssue("o/r", 1, "Cabeda", ["ready-for-agent"], ghCarry);
+    // Same-diff carry-over is undecidable at assembly time: null, never a pass.
+    assert.equal(carried.prs[0].review?.coversHead, null);
+    assert.equal(handoffFromPr(1, carried.prs[0]).reviewPassed, null);
+
+    const ghFail = (args: string[]) => {
+      const joined = args.join(" ");
+      if (joined.includes("/issues/1/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "Cabeda" }, created_at: at(0) }]];
+      if (joined.includes("/issues/1/comments")) return [[{ body: "<!-- factory:issue-attempt:1:999:1 -->", created_at: at(1), user: { login: "github-actions" } }]];
+      if (args[0] === "pr" && args[1] === "list") return [{ number: 101, headRefName: "factory/1-x", headRefOid: headA, createdAt: at(1) }];
+      if (args[0] === "pr" && args[1] === "view") throw new Error("gh down");
+      if (args[0] === "run" && args[1] === "list") return [{ databaseId: 111, createdAt: at(0.5) }]; // wanted 999 absent
+      if (joined.endsWith("/rulesets")) return [];
+      return [];
+    };
+    const failed = fetchAssembledIssue("o/r", 1, "Cabeda", ["ready-for-agent"], ghFail);
+    assert.equal(failed.runsKnown, false); // wanted attempt run outside fetched window
+    assert.equal(failed.input.evidenceComplete, false); // pr view failed
+    const report = buildLiveReport({
+      repository: "o/r", owner: "Cabeda", asOf: at(40), issues: [failed], audit: null,
+    });
+    assert.equal(report.issues[0].outcome, "unknown");
+  } finally {
+    if (previous === undefined) delete process.env.FACTORY_REVIEW_KEY;
+    else process.env.FACTORY_REVIEW_KEY = previous;
+  }
+});
 
 test("CLI --input renders the live report offline", () => {
   const root = mkdtempSync(path.join(tmpdir(), "live-evidence-"));
