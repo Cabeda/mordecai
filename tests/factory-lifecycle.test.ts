@@ -332,7 +332,7 @@ exit 0
 `, { mode: 0o755 });
     chmodSync(path.join(bin, "gh"), 0o755);
     const admission = new URL("../scripts/factory/admission.ts", import.meta.url).pathname;
-    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: "example/sports" };
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: "example/sports" };
     delete env.GH_REPO;
     // cwd is the temp dir (not a git repo), like the factory job's re-check
     // step whose checkouts live in subdirectories of the workspace root.
