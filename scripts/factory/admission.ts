@@ -22,6 +22,7 @@ import { loadConfig } from "./config.mjs";
 import { issueHasOwnerOffer } from "./issue-authority.ts";
 import { parseAttempt, type Reservation } from "./issue-attempt.ts";
 import { loginKey } from "./verdict-ledger.ts";
+import { deriveState, transition } from "./delivery-state.ts";
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 
@@ -449,8 +450,18 @@ function main(args: string[]): number {
     }
     const runId = process.env.GITHUB_RUN_ID || "manual";
     const existing = queue.issues.find((i) => i.number === target);
-    if (existing && liveLeaseAt(existing, now, leaseTtlHours) && existing.leaseRun !== runId) {
-      console.error(`already leased by run ${existing.leaseRun ?? "?"}`);
+    const claimed = transition(
+      deriveState({
+        liveLease: existing && liveLeaseAt(existing, now, leaseTtlHours)
+          ? { runId: existing.leaseRun ?? "", at: existing.leaseAt ?? now } : null,
+        reservation: existing?.reservations
+          ?.map((r) => { const [rRun, rAttempt] = r.split(":"); return { runId: rRun, attempt: rAttempt }; })
+          .find((r) => r.runId === runId) ?? null,
+      }),
+      { type: "ClaimRequested", runId, at: now },
+    );
+    if (claimed.rejection) {
+      console.error(claimed.rejection);
       return 65;
     }
     // Own live lease (re-run attempt): fall through and refresh the timestamp.
@@ -473,12 +484,19 @@ function main(args: string[]): number {
     const runId = process.env.GITHUB_RUN_ID || "manual";
     const existing = queue.issues.find((i) => i.number === target);
     const live = existing && liveLeaseAt(existing, now, leaseTtlHours);
-    if (!live) {
-      console.log(`no live lease on #${target}; nothing to release`);
-      return 0;
-    }
-    if (existing.leaseRun !== runId) {
-      console.log(`lease on #${target} belongs to run ${existing.leaseRun ?? "?"}; not releasing`);
+    const state = deriveState({
+      liveLease: live ? { runId: existing.leaseRun ?? "", at: existing.leaseAt ?? now } : null,
+      reservation: existing?.reservations
+        ?.map((r) => { const [rRun, rAttempt] = r.split(":"); return { runId: rRun, attempt: rAttempt }; })
+        .find((r) => r.runId === runId) ?? null,
+    });
+    const released = transition(state, { type: "ReleaseRequested", runId });
+    if (!released.effects.some((e) => e.type === "ReleaseLease")) {
+      if (state.kind === "leased" || state.kind === "working") {
+        console.log(`lease on #${target} belongs to run ${state.runId}; not releasing`);
+      } else {
+        console.log(`no live lease on #${target}; nothing to release`);
+      }
       return 0;
     }
     const releaseArgs = ["issue", "comment", String(target), "--body",
@@ -504,13 +522,21 @@ function main(args: string[]): number {
     const attempt = process.env.GITHUB_RUN_ATTEMPT || "1";
     const existing = queue.issues.find((i) => i.number === target);
     const live = existing && liveLeaseAt(existing, now, leaseTtlHours);
-    const holdsClaim = Boolean(live) && existing?.leaseRun === runId;
     const reserved = existing?.reservations?.includes(`${runId}:${attempt}`) ?? false;
-    const ours = holdsClaim && reserved;
-    const reason = !live ? "no live claim"
-      : !holdsClaim ? `claim belongs to run ${existing?.leaseRun ?? "?"}`
-      : !reserved ? `no reservation for run ${runId} attempt ${attempt}`
-      : "this run holds the claim and its reservation";
+    const verified = transition(
+      deriveState({
+        liveLease: live ? { runId: existing.leaseRun ?? "", at: existing.leaseAt ?? now } : null,
+        reservation: existing?.reservations
+          ?.map((r) => { const [rRun, rAttempt] = r.split(":"); return { runId: rRun, attempt: rAttempt }; })
+          .find((r) => r.runId === runId && r.attempt === attempt)
+          ?? existing?.reservations
+            ?.map((r) => { const [rRun, rAttempt] = r.split(":"); return { runId: rRun, attempt: rAttempt }; })
+            .find((r) => r.runId === (existing.leaseRun ?? "")) ?? null,
+      }),
+      { type: "ClaimVerified", runId, attempt, reserved },
+    );
+    const ours = verified.state.kind === "working";
+    const reason = ours ? "this run holds the claim and its reservation" : (verified.rejection ?? "no live claim");
     console.log(ours ? "run" : `skip: ${reason}`);
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run=${ours}\n`);
     return 0;
