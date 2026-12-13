@@ -64,16 +64,16 @@ test("empty run is valid and quiet; publication enabled is an error", () => {
   assert.match(pub.errors.join(";"), /publication must stay disabled/);
 });
 
-test("pilot bar: 10 retained, >=80% acceptance, zero retained duplicates, all reviewed", () => {
-  const findings = Array.from({ length: 11 }, (_, i) => finding({
+test("pilot bar: >=10 retained, >=80% acceptance, zero duplicates, all reviewed", () => {
+  const findings = Array.from({ length: 10 }, (_, i) => finding({
     fingerprint: `qa:src/${i}.ts:f${i}`,
     evidenceRefs: ["ev-qa-1"],
     title: `Finding ${i}`,
   }));
   const decisions = findings.map((f, i) => ({
     fingerprint: f.fingerprint,
-    decision: i === 10 ? "duplicate" as const : i >= 8 ? "edit" as const : "accept" as const,
-    editKind: i >= 8 && i < 10 ? "minor" as const : null,
+    decision: i >= 8 ? "edit" as const : "accept" as const,
+    editKind: i >= 8 ? "minor" as const : null,
   }));
   const r = verifyPilot({ ...base, findings, decisions });
   assert.equal(r.retained.length, 10);
@@ -90,6 +90,58 @@ test("pilot bar: 10 retained, >=80% acceptance, zero retained duplicates, all re
   });
   assert.equal(majorEdit.tally.acceptanceRate, 0.7);
   assert.equal(majorEdit.pilotBar.met, false);
+});
+
+test("owner rejections and duplicates count against the bar, not survivors", () => {
+  const findings = Array.from({ length: 20 }, (_, i) => finding({
+    fingerprint: `qa:src/${i}.ts:f${i}`, evidenceRefs: ["ev-qa-1"], title: `Finding ${i}`,
+  }));
+  const decisions = findings.map((f, i) => ({ fingerprint: f.fingerprint, decision: i < 10 ? "accept" as const : "reject" as const }));
+  const r = verifyPilot({ ...base, findings, decisions });
+  assert.equal(r.retained.length, 20);
+  assert.equal(r.tally.acceptanceRate, 0.5);
+  assert.equal(r.pilotBar.met, false);
+  assert.equal(r.filingAuthorityEligible, false);
+  assert.ok(r.rejected.some((x) => x.reasons.includes("owner rejected")));
+
+  const dup = verifyPilot({
+    ...base, findings,
+    decisions: findings.map((f, i) => ({ fingerprint: f.fingerprint, decision: i === 0 ? "duplicate" as const : "accept" as const })),
+  });
+  assert.equal(dup.pilotBar.zeroDuplicates, false);
+  assert.equal(dup.pilotBar.met, false);
+  assert.ok(dup.suppressedDuplicates.some((d) => d.reason === "owner marked duplicate"));
+});
+
+test("malformed CLI shape reports errors instead of throwing or inflating the bar", () => {
+  const findings = Array.from({ length: 10 }, (_, i) => finding({
+    fingerprint: `qa:src/${i}.ts:f${i}`, evidenceRefs: ["ev-qa-1"], title: `Finding ${i}`,
+  }));
+  const incoherent = verifyPilot({
+    ...base, findings,
+    decisions: findings.map((f) => ({ fingerprint: f.fingerprint, decision: "accept" as const, editKind: "major" as const })),
+  });
+  assert.equal(incoherent.valid, false);
+  assert.match(incoherent.errors.join(";"), /must not carry editKind/);
+  assert.equal(incoherent.pilotBar.met, false);
+
+  const badEdit = verifyPilot({
+    ...base, findings,
+    decisions: findings.map((f) => ({ fingerprint: f.fingerprint, decision: "edit" as const, editKind: null })),
+  });
+  assert.match(badEdit.errors.join(";"), /needs editKind/);
+
+  // Non-array evidenceRefs must not throw.
+  const noRefs = verifyPilot({
+    ...base,
+    lenses: [{ lens: "qa", status: "completed" } as never, base.lenses[1], base.lenses[2]],
+    findings: [finding({})],
+  });
+  assert.equal(noRefs.valid, false);
+  assert.match(noRefs.errors.join(";"), /evidenceRefs must be an array/);
+  const stringRefs = verifyPilot({ ...base, findings: [{ ...finding({}), evidenceRefs: "ev-qa-1" as never }] });
+  assert.equal(stringRefs.retained.length, 0);
+  assert.match(stringRefs.rejected[0].reasons.join(";"), /must be a non-empty array/);
 });
 
 test("CLI --input renders the pilot report offline", () => {

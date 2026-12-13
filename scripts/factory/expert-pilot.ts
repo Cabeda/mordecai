@@ -111,7 +111,8 @@ export function verifyPilot(input: PilotInput): PilotReport {
   const lensByName = new Map<string, LensOutcome>();
   for (const lens of input.lenses ?? []) {
     if (lensByName.has(lens.lens)) errors.push(`lens ${lens.lens} accounted twice`);
-    lensByName.set(lens.lens, lens);
+    if (!Array.isArray(lens.evidenceRefs)) errors.push(`lens ${lens.lens} evidenceRefs must be an array`);
+    lensByName.set(lens.lens, { ...lens, evidenceRefs: Array.isArray(lens.evidenceRefs) ? lens.evidenceRefs : [] });
     if (lens.status !== "completed" && !lens.reason?.trim()) {
       errors.push(`lens ${lens.lens} is ${lens.status} without a reason`);
     }
@@ -133,8 +134,8 @@ export function verifyPilot(input: PilotInput): PilotReport {
     if (!finding.affectedOutcome?.trim()) reasons.push("missing affectedOutcome");
     if (!finding.acceptanceCheck?.trim()) reasons.push("missing acceptanceCheck");
     if (!["two-way", "one-way", "unknown"].includes(finding.reversibility)) reasons.push("invalid reversibility");
-    if (!finding.evidenceRefs?.length) reasons.push("no evidenceRefs");
-    else if (lens) {
+    if (!Array.isArray(finding.evidenceRefs) || !finding.evidenceRefs.length) reasons.push("no evidenceRefs (must be a non-empty array)");
+    else if (lens && Array.isArray(finding.evidenceRefs)) {
       const unverified = finding.evidenceRefs.filter((r) => !lens.evidenceRefs.includes(r));
       if (unverified.length) reasons.push(`evidence not in lens manifest: ${unverified.join(", ")}`);
     }
@@ -153,17 +154,32 @@ export function verifyPilot(input: PilotInput): PilotReport {
   const decisionByFingerprint = new Map<string, OwnerDecision>();
   for (const d of input.decisions ?? []) {
     if (decisionByFingerprint.has(d.fingerprint)) errors.push(`duplicate rubric decision for ${d.fingerprint}`);
+    if (!["accept", "edit", "duplicate", "reject"].includes(String(d.decision))) {
+      errors.push(`invalid rubric decision for ${d.fingerprint}: ${String(d.decision)}`);
+    }
+    // Coherence: only an edit carries an editKind, and it must be minor|major.
+    if (d.decision === "edit" && d.editKind !== "minor" && d.editKind !== "major") {
+      errors.push(`edit decision for ${d.fingerprint} needs editKind minor|major`);
+    }
+    if (d.decision !== "edit" && d.editKind != null) {
+      errors.push(`non-edit decision for ${d.fingerprint} must not carry editKind`);
+    }
     decisionByFingerprint.set(d.fingerprint, d);
   }
   for (const fp of decisionByFingerprint.keys()) {
     if (!seen.has(fp)) errors.push(`rubric decision for unknown finding ${fp}`);
   }
 
-  const retained: RetainedProposal[] = [];
-  for (const f of retainedRaw) {
+  // Every verifier-retained proposal stays in the artifact, including the
+  // owner's rejections and duplicate calls: the acceptance bar is measured
+  // over what the owner reviewed, never over survivors of that filter.
+  const retained: RetainedProposal[] = retainedRaw.map((f) => {
     const d = decisionByFingerprint.get(f.fingerprint);
-    if (d?.decision === "duplicate" || d?.decision === "reject") continue;
-    retained.push({ ...f, decision: d?.decision ?? null, editKind: d?.editKind ?? null });
+    return { ...f, decision: d?.decision ?? null, editKind: d?.editKind ?? null };
+  });
+  for (const f of retained) {
+    if (f.decision === "reject") rejected.push({ fingerprint: f.fingerprint, reasons: ["owner rejected"] });
+    if (f.decision === "edit" && f.editKind === "major") rejected.push({ fingerprint: f.fingerprint, reasons: ["owner accepted only with major edit"] });
   }
   const reviewed = retained.filter((f) => f.decision !== null);
   const accepted = reviewed.filter(
@@ -175,7 +191,12 @@ export function verifyPilot(input: PilotInput): PilotReport {
     acceptanceRate: reviewed.length ? accepted.length / reviewed.length : null,
     unreviewed: retained.length - reviewed.length,
   };
-  const zeroDuplicates = retained.length === new Set(retained.map((f) => f.fingerprint)).size;
+  const ownerDuplicates = retained.filter((f) => f.decision === "duplicate");
+  for (const f of ownerDuplicates) {
+    suppressedDuplicates.push({ fingerprint: f.fingerprint, reason: "owner marked duplicate" });
+  }
+  const zeroDuplicates = retained.length === new Set(retained.map((f) => f.fingerprint)).size
+    && ownerDuplicates.length === 0;
   const allLensesAccounted = errors.every((e) => !e.startsWith("lens ") && e !== "no lenses attempted");
   const pilotBar: PilotReport["pilotBar"] = {
     minRetained: PILOT_MIN_RETAINED,
@@ -228,6 +249,9 @@ export function renderPilotReport(r: PilotReport): string {
     "### Lenses",
     "",
     ...r.lenses.map((l) => `- ${l.lens}: ${l.status}${l.reason ? ` (${l.reason})` : ""}`),
+    "",
+    "### Suppressed and rejected",
+    "",
     ...r.suppressedDuplicates.map((d) => `- Suppressed duplicate ${d.fingerprint}: ${d.reason}`),
     ...r.rejected.map((x) => `- Rejected ${x.fingerprint}: ${x.reasons.join("; ")}`),
     "",
