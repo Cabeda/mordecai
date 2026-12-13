@@ -335,13 +335,13 @@ export function renderRecords(records: LedgerRecord[]): string {
 }
 
 // ── CLI (read-only gh reads; decisions evidence comes from a caller file) ────
-type GhRunner = (args: string[]) => unknown;
+export type GhRunner = (args: string[]) => unknown;
 const defaultGh: GhRunner = (args) =>
   JSON.parse(execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
 
 interface DecisionFileEntry extends AdmissionEvidence { issue?: number }
 
-function fetchIssueInput(repo: string, issue: number, owner: string, decisions: DecisionFileEntry[], gh: GhRunner): IssueLedgerInput {
+export function fetchIssueInput(repo: string, issue: number, owner: string, decisions: DecisionFileEntry[], gh: GhRunner): IssueLedgerInput {
   let timeline: TimelineEventInput[] = [];
   let timelineComplete = true;
   try {
