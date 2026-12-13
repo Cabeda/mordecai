@@ -30,6 +30,8 @@ import {
   type LandingReport,
 } from "./landing-audit.ts";
 import { coversHead, defaultVerifier, latestSignedVerdict, reviewEntries } from "./verdict-ledger.ts";
+import { CLOSING_KEYWORD } from "../check-pr-closing-keyword.mjs";
+import { isTwoWayDoor } from "./automerge-eligibility.ts";
 
 export const LIVE_EVIDENCE_VERSION = 1;
 
@@ -43,10 +45,14 @@ export interface PrEvidenceRaw {
   isDraft?: boolean | null;
   body: string;
   successfulChecks: string[] | null;
+  checksComplete?: boolean;
   requiredChecks: string[];
   review: { verdict: string | null; signatureValid: boolean | null; coversHead: boolean | null } | null;
   reviewKnown: boolean;
+  /** Latest time at which checks+review+acceptance held for headRefOid (never merge time). */
   evidenceAt?: string | null;
+  /** Undecidable evidence time (e.g. carried verdict) must be null, not merge time. */
+  evidenceKnown?: boolean;
   oneWay?: boolean | null;
   mergedAt?: string | null;
   ownerDecisionAt?: string | null;
@@ -59,6 +65,7 @@ export interface AssembledIssue {
   runs: RawRun[];
   prs: PrEvidenceRaw[];
   labels: string[];
+  runsKnown?: boolean;
   withdrawn?: boolean;
   manuallyCompleted?: boolean;
 }
@@ -123,14 +130,24 @@ export function decisionsFromRuns(runs: RawRun[], attempts: IssueLedgerInput["at
 }
 
 export function handoffFromPr(issue: number, pr: PrEvidenceRaw): HandoffEvidence {
-  const validationPassed = pr.successfulChecks == null || !pr.requiredChecks.length
+  const validationPassed = pr.successfulChecks == null || pr.checksComplete === false || !pr.requiredChecks.length
     ? null
     : pr.requiredChecks.every((c) => pr.successfulChecks?.includes(c));
+  // Undecidable (patch-id carry-over) stays null, never a definite failure.
   const reviewPassed = !pr.reviewKnown ? null
-    : pr.review && pr.review.verdict === "approve" && pr.review.signatureValid === true && pr.review.coversHead === true;
-  const acceptanceEvidence = new RegExp(`\\b(?:closes|fixes|resolves)\\s*:?\\s*#${issue}\\b`, "i").test(pr.body)
+    : pr.review === null ? false
+    : pr.review.verdict !== "approve" || pr.review.signatureValid !== true ? false
+    : pr.review.coversHead === null ? null
+    : pr.review.coversHead === true;
+  // Canonical closing-keyword rule from the gate that actually links the PR:
+  // a closing keyword naming this issue is evidence; a keyword naming a
+  // different issue is no evidence; no keyword at all is unknown.
+  const closingRefs = [...pr.body.matchAll(new RegExp(CLOSING_KEYWORD.source, "gi"))]
+    .flatMap((m) => m[0].match(/#\d+\b/g) ?? [])
+    .map((r) => Number(r.slice(1)));
+  const acceptanceEvidence = closingRefs.includes(issue)
     ? true
-    : null;
+    : closingRefs.length ? false : null;
   return {
     prNumber: pr.number,
     headRefOid: pr.headRefOid,
@@ -169,7 +186,9 @@ export function buildLiveReport(input: LiveEvidenceInput): LiveEvidenceReport {
   const records = new Map<number, LedgerRecord>();
   for (const assembled of input.issues) {
     const decisions = decisionsFromRuns(assembled.runs, assembled.input.attempts);
-    const record = buildReadinessLedger({ ...assembled.input, decisions });
+    // A failed run/PR fetch is named incomplete rather than silently dropped.
+    const evidenceComplete = assembled.input.evidenceComplete !== false && assembled.runsKnown !== false;
+    const record = buildReadinessLedger({ ...assembled.input, decisions, evidenceComplete });
     records.set(record.issue, record);
   }
 
@@ -178,8 +197,8 @@ export function buildLiveReport(input: LiveEvidenceInput): LiveEvidenceReport {
     if (record.episodes.length) coverage.timelinesComplete += 1; else coverage.timelinesMissing += 1;
     coverage.attemptsKnown += record.episodes.reduce((s, e) => s + e.workAttempts.length, 0);
     const handoffs = assembled.prs.map((pr) => {
-      if (pr.successfulChecks == null) coverage.checksUnknown += 1;
-      if (!pr.reviewKnown) coverage.reviewUnknown += 1;
+      if (pr.successfulChecks == null || pr.checksComplete === false) coverage.checksUnknown += 1;
+      if (!pr.reviewKnown || pr.review?.coversHead === null) coverage.reviewUnknown += 1;
       return handoffFromPr(assembled.input.issue, pr);
     });
     const mergedPr = assembled.prs.find((p) => p.mergedAt) ?? null;
@@ -195,9 +214,15 @@ export function buildLiveReport(input: LiveEvidenceInput): LiveEvidenceReport {
   }
 
   const cohort = buildCohortReport(cohortInputs, { asOf: input.asOf });
+  // Rows cover every assembled issue, not just the enrolled cohort: score
+  // each issue against the same cohort rules with a single-issue cohort so
+  // the 21st+ issue still reports its true state and age.
   for (const assembled of input.issues) {
-    const result = cohort.issues.find((i) => i.issue === assembled.input.issue);
-    const pr = assembled.prs[0] ?? null;
+    const ownInput = cohortInputs.find((c) => c.issue === assembled.input.issue) as CohortIssueInput;
+    const own = buildCohortReport([ownInput], { asOf: input.asOf, cohortSize: 1 }).issues[0];
+    const result = cohort.issues.find((i) => i.issue === assembled.input.issue) ?? own;
+    // The chosen PR is the cohort's, never simply the first linked one.
+    const pr = assembled.prs.find((p) => p.number === own?.prNumber) ?? assembled.prs[0] ?? null;
     const blocked = assembled.labels.includes("factory:blocked");
     const { action, actor } = nextActionFor(result?.outcome ?? "unknown", pr?.oneWay ?? null, blocked);
     rows.push({
@@ -264,48 +289,79 @@ export function fetchAssembledIssue(
 ): AssembledIssue {
   const base = fetchIssueInput(repo, issue, owner, [], gh);
   let runs: RawRun[] = [];
+  let runsKnown = true;
   try {
-    const listed = gh(["run", "list", "--repo", repo, "--workflow", "factory-issue.yml", "--limit", "50",
+    const listed = gh(["run", "list", "--repo", repo, "--workflow", "factory-issue.yml", "--limit", "100",
       "--json", "databaseId,createdAt"]) as Array<{ databaseId: number; createdAt: string }>;
+    // Fetch every run that could belong here (attempt markers), and also the
+    // newest runs so declined dispatches are not silently invisible.
     const wanted = new Set((base.attempts ?? []).map((a) => a.runId));
-    for (const run of listed.filter((r) => wanted.has(String(r.databaseId)))) {
-      const detail = gh(["api", `repos/${repo}/actions/runs/${run.databaseId}/jobs`]) as {
-        jobs?: Array<{ name: string; conclusion: string | null; started_at?: string | null }>;
-      };
-      runs.push({
-        id: String(run.databaseId),
-        createdAt: run.createdAt,
-        jobs: (detail.jobs ?? []).map((j) => ({ name: j.name, conclusion: j.conclusion, startedAt: j.started_at ?? null })),
-      });
+    for (const run of listed) {
+      if (!wanted.has(String(run.databaseId))) continue;
+      try {
+        const detail = gh(["api", `repos/${repo}/actions/runs/${run.databaseId}/jobs`]) as {
+          jobs?: Array<{ name: string; conclusion: string | null; started_at?: string | null }>;
+        };
+        runs.push({
+          id: String(run.databaseId),
+          createdAt: run.createdAt,
+          jobs: (detail.jobs ?? []).map((j) => ({ name: j.name, conclusion: j.conclusion, startedAt: j.started_at ?? null })),
+        });
+      } catch { runsKnown = false; }
     }
-  } catch { runs = []; }
+  } catch { runsKnown = false; }
 
   const requiredChecks = fetchRequiredChecks(repo, gh) ?? [];
   const keyPresent = Boolean(process.env.FACTORY_REVIEW_KEY || process.env.FACTORY_APP_KEY);
   const prs: PrEvidenceRaw[] = [];
+  let prsKnown = true;
   for (const linked of base.linkedPrs ?? []) {
     try {
       const pr = gh(["pr", "view", String(linked.number), "--repo", repo,
-        "--json", "number,headRefOid,headRefName,isDraft,body,mergedAt,reviews,comments,files"]) as Record<string, any>;
+        "--json", "number,headRefOid,headRefName,isDraft,body,mergedAt,reviews,comments,files,commits,statusCheckRollup"]) as Record<string, any>;
       const head = String(pr.headRefOid ?? linked.headRefOid ?? "");
       let successfulChecks: string[] | null = null;
+      let checksComplete = false;
       try {
         const runsDetail = gh(["api", `repos/${repo}/commits/${head}/check-runs?per_page=100`]) as {
+          total_count?: number;
           check_runs?: Array<{ name: string; conclusion: string | null; completed_at?: string | null }>;
         };
-        if ((runsDetail.check_runs ?? []).length) {
-          successfulChecks = successfulCheckNames(runsDetail.check_runs ?? []);
+        const fetched = runsDetail.check_runs ?? [];
+        if (fetched.length) {
+          successfulChecks = successfulCheckNames(fetched);
+          // Truncated evidence is incomplete, matching the landing audit.
+          checksComplete = requiredChecks.length > 0 && (runsDetail.total_count ?? fetched.length) <= fetched.length;
         }
-      } catch { successfulChecks = null; }
+      } catch { successfulChecks = null; checksComplete = false; }
+
       let review: PrEvidenceRaw["review"] = null;
+      let reviewKnown = false;
       if (keyPresent) {
+        reviewKnown = true;
         const record = latestSignedVerdict(reviewEntries(pr), { verify: defaultVerifier() });
         review = record === null ? null : {
           verdict: record.verdict,
           signatureValid: true,
-          coversHead: coversHead(record, head, null),
+          // Same-diff carry-over is undecidable here (no patch-id fetch): null.
+          coversHead: coversHead(record, head, null) ? true : record.patchId ? null : false,
         };
       }
+      // One-way classification from the changed files, like the landing audit.
+      const files = ((pr.files ?? []) as Array<{ path: string }>).map((f) => f.path);
+      const oneWay = files.length ? !isTwoWayDoor(files).eligible : null;
+      // Evidence-ready is the latest of the three evidence facts, never merge
+      // time. Without a signed review the evidence time is unknowable, so it
+      // stays null (the cohort then reads unknown rather than passing).
+      const reviewAt = pr.reviews?.length
+        ? String([...pr.reviews].map((r: any) => r.submittedAt ?? r.createdAt ?? "").filter(Boolean).sort().at(-1) ?? "")
+        : "";
+      const checksAt = pr.statusCheckRollup?.length
+        ? String([...pr.statusCheckRollup].map((c: any) => c.completedAt ?? c.startedAt ?? "").filter(Boolean).sort().at(-1) ?? "")
+        : "";
+      const evidenceAt = reviewKnown && review !== null && reviewAt ? reviewAt
+        : checksAt && !reviewKnown ? checksAt
+        : null;
       prs.push({
         number: linked.number,
         headRefOid: head,
@@ -313,16 +369,24 @@ export function fetchAssembledIssue(
         isDraft: pr.isDraft ?? null,
         body: String(pr.body ?? ""),
         successfulChecks,
+        checksComplete,
         requiredChecks,
         review,
-        reviewKnown: keyPresent,
-        evidenceAt: pr.mergedAt ? String(pr.mergedAt) : null,
-        oneWay: null,
+        reviewKnown,
+        evidenceAt,
+        evidenceKnown: evidenceAt !== null,
+        oneWay,
         mergedAt: pr.mergedAt ? String(pr.mergedAt) : null,
       });
-    } catch { /* missing PR evidence stays unknown */ }
+    } catch {
+      // A failed PR read is named unknown, never silently dropped.
+      prsKnown = false;
+    }
   }
-  return { input: base, runs, prs, labels };
+  return {
+    input: { ...base, evidenceComplete: base.evidenceComplete !== false && prsKnown },
+    runs, runsKnown, prs, labels,
+  };
 }
 
 function main(args: string[]): number {
