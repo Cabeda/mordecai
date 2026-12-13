@@ -535,7 +535,10 @@ function main(args: string[]): number {
       }),
       { type: "ClaimVerified", runId, attempt, reserved },
     );
-    const ours = verified.state.kind === "working";
+    // Backstop beyond the machine: no rejection, and the working state is
+    // this run holding its own attempt — never a holder-derived leftover.
+    const ours = !verified.rejection && verified.state.kind === "working"
+      && verified.state.runId === runId && verified.state.attempt === attempt;
     const reason = ours ? "this run holds the claim and its reservation" : (verified.rejection ?? "no live claim");
     console.log(ours ? "run" : `skip: ${reason}`);
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run=${ours}\n`);
