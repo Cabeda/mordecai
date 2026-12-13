@@ -22,7 +22,7 @@ import {
 import { coversHead, latestSignedVerdict, signedMessage, signedVerifier } from "../scripts/factory/verdict-ledger.ts";
 import { deliveryPlan, parseStatus } from "../scripts/factory/deliver.ts";
 import { isUnavailableError } from "../scripts/factory/model-chain.mjs";
-import { issueBudget } from "../scripts/factory/issue-attempt.ts";
+import { issueBudget, parseAttempt } from "../scripts/factory/issue-attempt.ts";
 import { needsReview, pickReviews } from "../scripts/factory/next-review.ts";
 import { repairReason } from "../scripts/factory/next-fix.ts";
 import { patchIdFromDiff } from "../scripts/factory/patch-id.ts";
@@ -341,6 +341,42 @@ exit 0
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("ledger writer matching across gh/REST bot login forms, impostors rejected", () => {
+  // gh spellings: bare "github-actions", "app/<slug>"; REST: "<slug>[bot]".
+  // All three forms of a bot identity must match its writer entry, while a
+  // bare slug (a registrable human login) must not.
+  for (const login of ["github-actions", "github-actions[bot]"]) {
+    const lease = { body: "<!-- factory:lease:777:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z", author: { login } };
+    assert.deepEqual(newestLease([lease], new Set(["github-actions[bot]"])), { runId: "777", at: "2026-01-03T11:00:00Z" }, login);
+    assert.equal(parseAttempt("<!-- factory:issue-attempt:21:777:1 -->", { login })?.runId, "777", login);
+    assert.equal(netAttempts([{ body: "factory: attempt", author: { login } }], "Cabeda", "factory: attempt"), 1, login);
+  }
+  for (const login of ["app/convocarados-factory", "convocarados-factory[bot]"]) {
+    const lease = { body: "<!-- factory:lease:888:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z", author: { login } };
+    assert.deepEqual(newestLease([lease], new Set(["convocarados-factory[bot]"])), { runId: "888", at: "2026-01-03T11:00:00Z" }, login);
+    assert.equal(netAttempts([{ body: "factory: attempt", author: { login } }], "Cabeda", "factory: attempt"), 1, login);
+  }
+  // Impostors: bare App slug (registrable human login) never matches.
+  const impostorLease = { body: "<!-- factory:lease:999:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z", author: { login: "convocarados-factory" } };
+  assert.equal(newestLease([impostorLease], new Set(["convocarados-factory[bot]"])), null);
+  assert.equal(netAttempts([{ body: "factory: attempt", author: { login: "convocarados-factory" } }], "Cabeda", "factory: attempt"), 0);
+  assert.equal(latestBlockedBy(
+    [{ body: "<!-- factory:blocked-by:#7 -->", author: "convocarados-factory" }],
+    new Set(["convocarados-factory[bot]"]),
+  ), null);
+  assert.equal(latestBlockedBy(
+    [{ body: "<!-- factory:blocked-by:#7 -->", author: "app/convocarados-factory" }],
+    new Set(["convocarados-factory[bot]"]),
+  ), 7);
+  assert.equal(parseAttempt("<!-- factory:issue-attempt:21:777:1 -->", { login: "visitor" }), null);
+  // Unblock ack in bare gh form slices the budget (activeAttempts).
+  const spend = (login: string) => ({ body: "factory: attempt", author: { login } });
+  const ack = (login: string) => ({ body: "<!-- factory:unblocked:7 -->", author: { login } });
+  assert.equal(netAttempts([spend("github-actions"), ack("github-actions"), spend("github-actions")], "Cabeda", "factory: attempt"), 1);
+  assert.equal(netAttempts([spend("github-actions"), ack("app/mordecai-factory"), spend("github-actions")], "Cabeda", "factory: attempt"), 1);
+  assert.equal(netAttempts([spend("github-actions"), ack("visitor"), spend("github-actions")], "Cabeda", "factory: attempt"), 2);
 });
 
 test("prior-verdict guard: signed marker exits 0, forged/none exits 1, listing failure exits 2", () => {

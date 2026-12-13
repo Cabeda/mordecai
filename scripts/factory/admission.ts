@@ -21,6 +21,7 @@
 import { loadConfig } from "./config.mjs";
 import { issueHasOwnerOffer } from "./issue-authority.ts";
 import { parseAttempt, type Reservation } from "./issue-attempt.ts";
+import { loginKey } from "./verdict-ledger.ts";
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 
@@ -369,8 +370,11 @@ export function newestLease(
   trustedLogins?: ReadonlySet<string>,
 ): { runId: string; at: string } | null {
   let best: { runId: string; at: string; commentedAt: number } | null = null;
+  // gh reports bot logins bare ("github-actions") in --json author fields
+  // while REST reports "github-actions[bot]": compare suffix-insensitively.
+  const trusted = trustedLogins ? new Set([...trustedLogins].map(loginKey)) : undefined;
   for (const comment of comments) {
-    if (trustedLogins && !(comment.author && trustedLogins.has(comment.author.login))) continue;
+    if (trusted && !(comment.author && trusted.has(loginKey(comment.author.login)))) continue;
     const lease = parseLease(comment.body);
     if (!lease || !Number.isFinite(Date.parse(lease.at))) continue;
     const commentedAt = Date.parse(comment.createdAt);

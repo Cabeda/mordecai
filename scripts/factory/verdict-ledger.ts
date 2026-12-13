@@ -92,6 +92,20 @@ export interface ReviewEntry {
   createdAt: string;
 }
 
+/**
+ * Canonical key for a writer login across gh/REST spellings: App bots appear
+ * as `app/<slug>` in gh JSON and `<slug>[bot]` in REST; the Actions bot as
+ * bare `github-actions` in gh JSON and `github-actions[bot]` in REST. Those
+ * forms map to the `[bot]` spelling. A bare slug stays bare, so a human who
+ * registers an App's slug never matches the App's writer entries; `app/` and
+ * `[bot]` spellings cannot be registered by humans at all.
+ */
+export function loginKey(login: string): string {
+  if (login === "github-actions") return "github-actions[bot]";
+  if (login.startsWith("app/")) return `${login.slice(4)}[bot]`;
+  return login;
+}
+
 /** The last of a marker that may be quoted earlier in the same body. */
 function lastMatch(re: RegExp, body: string): string | null {
   const all = [...body.matchAll(new RegExp(re.source, "g"))];
