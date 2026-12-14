@@ -145,7 +145,9 @@ jobs:
          contains(github.event.review.body, '<!-- factory:findings -->')) ||
         (github.event_name == 'issue_comment' &&
          github.event.issue.pull_request != null &&
-         contains(github.event.comment.body, '<!-- factory:findings -->')) ||
+         (contains(github.event.comment.body, '<!-- factory:findings -->') ||
+          (github.event.comment.user.type != 'Bot' && vars.FACTORY_APP_SLUG != '' &&
+           contains(github.event.comment.body, vars.FACTORY_APP_SLUG)))) ||
         (github.event_name == 'check_suite' &&
          github.event.check_suite.conclusion == 'failure' &&
          startsWith(github.event.check_suite.head_branch, 'factory/') &&
@@ -153,8 +155,18 @@ jobs:
       )
     permissions:
       actions: write
+      issues: write
     timeout-minutes: 5
     steps:
+      # Acknowledge a human mention on the comment itself (best-effort), so
+      # tagging the bot never leaves doubt about whether anything ran.
+      - name: Acknowledge the comment
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${{ github.event.comment.id }}/reactions" \
+            --method POST -f content=eyes --silent || true
       - name: Start the round for this Change
         env:
           GH_TOKEN: ${{ github.token }}

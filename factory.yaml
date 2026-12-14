@@ -50,6 +50,10 @@ roles:
       pull_requests: write
       issues: write
 autonomy:
+  # Backlog triage level: off (default) | advise (assess, owner agrees on the
+  # Issue) | handle (assess and offer automatically). promoteIssues remains
+  # the legacy intake-on-open switch and maps to handle when triageMode is unset.
+  triageMode: off
   promoteIssues: false
   mergeTwoWayDoors: false
   resolveConflicts: false

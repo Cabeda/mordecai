@@ -103,6 +103,19 @@ fallback stays selected for that session; the next run starts at the head
 again. A model missing from the catalog fails before any request and cannot
 be rescued by the chain — entries must be models `/models` actually lists.
 
+**Autonomy levels for backlog triage** (`autonomy.triageMode`, default `off`):
+`off` never offers an untriaged Issue — a human applies the ready label.
+`advise` lets the sweeper assess the backlog on the record
+(`<!-- factory:triage:ready -->` / `<!-- factory:triage:decision -->` markers);
+the deterministic publisher (`scripts/factory/triage.ts`) applies the ready
+label only after the owner comments `/factory agree` on that Issue.
+`handle` offers assessed-ready Issues automatically; decision-shaped Issues
+still escalate as an owner question, never as an offer. Legacy
+`promoteIssues: true` maps to `handle` for intake-on-open. Tagging the app
+(`@<FACTORY_APP_SLUG>`) in a comment wakes the decisions sweep for that Issue
+(resume/agree evaluation) and, on a Change, a repair round; the wake is
+acknowledged with an eyes reaction on the comment itself.
+
 Configuration precedence, highest first (see `scripts/factory/config.mjs`):
 
 1. **`FACTORY_*` env vars** — includes GitHub repository variables, which
