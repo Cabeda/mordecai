@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { CLOSING_KEYWORD } from "../check-pr-closing-keyword.mjs";
 import { blockKind, blockNotice, technicalBlockNotice, type BlockKind } from "./block-report.ts";
 import { changesetMarker } from "./changeset.ts";
 import { loadConfig } from "./config.mjs";
@@ -53,13 +54,30 @@ export interface DeliveryPlan {
   openChange: boolean;
 }
 
+/** A slice body must not close its parent: drop closing-keyword lines, say so. */
+export function sliceBody(body: string, issue: number): string {
+  // One definition of "closing keyword" (the check module's), applied per
+  // line: any line carrying a canonical form (Closes/Fixed/Resolved: ...)
+  // goes, so no variant can close the parent when the slice merges.
+  const stripped = body.split("\n").filter((line) => !CLOSING_KEYWORD.test(line)).join("\n").trimEnd();
+  return `${stripped}\n\nSlice of #${issue} (\`no-issue\`): this Change does not close the Issue; remaining scope stays there.\n`;
+}
+
 export function deliveryPlan(
   status: Status,
   branch: string | null,
   hasBundle: boolean,
+  sliceShip = false,
+  explicitBlocked = false,
 ): DeliveryPlan {
   if (!isDeliverableBranch(branch) || !hasBundle) return { push: false, openChange: false };
-  return { push: true, openChange: status === "review" };
+  // Slice policy (owner decision): on an Issue labelled `no-issue`, an
+  // explicitly-blocked green first slice still opens its Change — the
+  // parent Issue stays open for the remaining slices. The explicit flag
+  // matters: parseStatus collapses missing/crashed handoffs to "blocked",
+  // and those must never open a Change. Without the label, only an
+  // explicit review opens a Change, as before.
+  return { push: true, openChange: status === "review" || (sliceShip && explicitBlocked && status === "blocked") };
 }
 
 /**
@@ -212,7 +230,16 @@ function main(): number {
     return 0;
   }
 
-  const plan = deliveryPlan(handoff.status, handoff.branch, existsSync(bundle));
+  // Slice policy opt-in lives on the Issue's labels, read best-effort: a
+  // failed read must not change delivery behaviour.
+  let sliceShip = false;
+  try {
+    const labels = JSON.parse(gh(["api", `repos/${repo}/issues/${issue}`, "--jq", "[.labels[].name]"]));
+    sliceShip = Array.isArray(labels) && labels.includes("no-issue");
+  } catch { /* default: no slice shipping */ }
+
+  const explicitBlocked = read(dir, "status")?.trim() === "blocked";
+  const plan = deliveryPlan(handoff.status, handoff.branch, existsSync(bundle), sliceShip, explicitBlocked);
   if (!plan.push || !isDeliverableBranch(handoff.branch)) {
     return blocked(
       ["**Blocked.** The run ended without a deliverable Change.", agentNote].filter(Boolean).join(" "),
@@ -269,6 +296,13 @@ function main(): number {
 
     const existing = openChange(branch);
 
+    // Slice shipping: a blocked slice must not close its parent Issue.
+    // Strip any closing-keyword line from the handoff body and say so in
+    // the body, so the Change merges as a slice, not as completion.
+    if (!existing && sliceShip && handoff.status === "blocked" && existsSync(bodyFile)) {
+      writeFileSync(bodyFile, sliceBody(readFileSync(bodyFile, "utf8"), issue));
+    }
+
     // Changeset stamp (P1.1 lite) on creation only: stable issue+base lineage,
     // revision = head at push. Best-effort: a missing sha never blocks delivery.
     if (!existing) {
@@ -292,7 +326,8 @@ function main(): number {
           "--title", titleFor(handoff.title, issue), "--body-file", bodyFile,
         ]).trim();
 
-    gh(["pr", "edit", prUrl, "--repo", repo, "--add-label", "factory:review"]);
+    gh(["pr", "edit", prUrl, "--repo", repo, "--add-label",
+      sliceShip && handoff.status === "blocked" ? "factory:review,no-issue" : "factory:review"]);
     comment([summary, deliveryNote, `Change: ${prUrl}`, runUrl ? `Run: ${runUrl}` : ""].filter(Boolean).join("\n\n"));
     return 0;
   } catch (error) {

@@ -67,6 +67,71 @@ test("the real delivery command resumes after a partial publication without dupl
   });
 });
 
+function sliceFixture(context: { after: (fn: () => void) => void }, labels: string[]) {
+  const temp = mkdtempSync(join(tmpdir(), "mordecai-slice-"));
+  context.after(() => rmSync(temp, { recursive: true, force: true }));
+  const bare = join(temp, "origin.git");
+  const candidate = join(temp, "candidate");
+  const trusted = join(temp, "trusted");
+  const bin = join(temp, "bin");
+  const handoff = join(temp, "handoff");
+  const state = join(temp, "state.json");
+  mkdirSync(bin);
+  mkdirSync(handoff);
+  const github = join(bin, "gh");
+  copyFileSync(new URL("./fixtures/factory-gh.mjs", import.meta.url), github);
+  chmodSync(github, 0o755);
+  writeFileSync(state, JSON.stringify({ labels, record: true }));
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git(temp, "init", "--bare", "--initial-branch=main", bare);
+  git(temp, "clone", bare, candidate);
+  git(candidate, "config", "user.name", "Factory fixture");
+  git(candidate, "config", "user.email", "fixture@example.invalid");
+  git(candidate, "config", "commit.gpgsign", "false");
+  writeFileSync(join(candidate, "README.md"), "# Fixture\n");
+  git(candidate, "add", "README.md");
+  git(candidate, "commit", "-m", "Init");
+  const base = git(candidate, "rev-parse", "HEAD");
+  git(candidate, "push", "origin", "main");
+  git(temp, "clone", bare, trusted);
+  const branch = issueBranch("21");
+  git(candidate, "switch", "-c", branch);
+  writeFileSync(join(candidate, "README.md"), "# Slice\n");
+  git(candidate, "commit", "-am", "Slice");
+  git(candidate, "bundle", "create", join(handoff, "change.bundle"), `${base}..${branch}`);
+  for (const [file, value] of Object.entries({
+    status: "blocked", branch, title: "Slice change",
+    "pr-body.md": "## Summary\n\nFixed #21\n\nSlice body.\n", "comment.md": "Slice",
+    "agent-outcome": "success",
+  })) writeFileSync(join(handoff, file), value);
+  const runtime = fileURLToPath(new URL("../scripts/factory/deliver.ts", import.meta.url));
+  const deploy = () => spawnSync(process.execPath, [runtime], {
+    cwd: trusted, encoding: "utf8", env: {
+      ...process.env, PATH: `${bin}:${process.env.PATH}`, FACTORY_FIXTURE_STATE: state,
+      GITHUB_REPOSITORY: "fixture/factory", ISSUE: "21", HANDOFF_DIR: handoff,
+      GH_TOKEN: "", GITHUB_TOKEN: "",
+    },
+  });
+  return { deploy, state: () => JSON.parse(readFileSync(state, "utf8")) };
+}
+
+test("a no-issue labelled blocked slice opens a Change with a stripped body; unlabelled stays preserved", (context) => {
+  const labelled = sliceFixture(context, ["ready-for-agent", "no-issue"]);
+  const opened = labelled.deploy();
+  assert.equal(opened.status, 0, opened.stderr);
+  const openedState = labelled.state();
+  assert.equal(openedState.pull?.number, 33);
+  assert.doesNotMatch(openedState.createdBody, /Fixed #21/);
+  assert.match(openedState.createdBody, /Slice of #21/);
+  assert.deepEqual(openedState.prLabels, ["factory:review,no-issue"]);
+
+  const unlabelled = sliceFixture(context, ["ready-for-agent"]);
+  const preserved = unlabelled.deploy();
+  assert.equal(preserved.status, 0, preserved.stderr);
+  assert.equal(unlabelled.state().pull, undefined);
+});
+
 test("delivery with no handoff evidence releases this run's lease instead of blocking", (context) => {
   // Convocados 2026-12-11: the factory job was skipped, no artifact was
   // uploaded, and delivery still labelled eight ready issues factory:blocked.
