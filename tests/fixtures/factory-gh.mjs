@@ -6,7 +6,11 @@ if (!stateFile) throw new Error("Missing GitHub fixture state");
 const state = JSON.parse(readFileSync(stateFile, "utf8"));
 const [resource, action] = process.argv.slice(2);
 const save = () => writeFileSync(stateFile, JSON.stringify(state));
-switch (`${resource} ${action}`) {
+// `gh api repos/<owner>/<repo>/issues/<n> --jq ...` (label read): the action
+// slot carries the whole path, so match the resource before the switch.
+if (resource === "api") {
+  console.log(JSON.stringify(state.labels ?? []));
+} else switch (`${resource} ${action}`) {
   case "auth setup-git":
     break;
   case "pr list":
@@ -18,10 +22,17 @@ switch (`${resource} ${action}`) {
   case "pr create":
     if (state.pull) throw new Error("Duplicate pull request");
     state.pull = { number: 33, url: "https://github.invalid/fixture/factory/pull/33" };
+    if (state.record) {
+      const bodyAt = process.argv.indexOf("--body-file");
+      state.createdBody = bodyAt >= 0 ? readFileSync(process.argv[bodyAt + 1], "utf8") : null;
+    }
     save();
     console.log(state.pull.url);
     break;
   case "pr edit":
+    if (state.record) {
+      state.prLabels = process.argv.filter((arg, i) => process.argv[i - 1] === "--add-label");
+    }
     if (state.failLabelOnce) {
       state.failLabelOnce = false;
       save();

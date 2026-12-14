@@ -20,7 +20,7 @@ import {
   type FactoryFacts,
 } from "../scripts/factory/automerge-eligibility.ts";
 import { coversHead, latestSignedVerdict, signedMessage, signedVerifier } from "../scripts/factory/verdict-ledger.ts";
-import { deliveryPlan, parseStatus } from "../scripts/factory/deliver.ts";
+import { deliveryPlan, parseStatus, sliceBody } from "../scripts/factory/deliver.ts";
 import { isUnavailableError } from "../scripts/factory/model-chain.mjs";
 import { issueBudget, parseAttempt } from "../scripts/factory/issue-attempt.ts";
 import { needsReview, pickReviews } from "../scripts/factory/next-review.ts";
@@ -556,6 +556,21 @@ test("a missing or crashed handoff cannot open a pull request", () => {
   assert.deepEqual(deliveryPlan(parseStatus(null), change.headRefName, false), { push: false, openChange: false });
   assert.deepEqual(deliveryPlan(parseStatus("failed"), change.headRefName, true), { push: true, openChange: false });
   assert.deepEqual(deliveryPlan(parseStatus("review"), change.headRefName, true), { push: true, openChange: true });
+  // Slice policy: an explicitly-blocked green slice on a no-issue Issue
+  // opens a Change (parent stays open); without the label, or when the
+  // "blocked" is only the collapsed enum for a missing/crashed handoff,
+  // nothing opens.
+  assert.deepEqual(deliveryPlan(parseStatus("blocked"), change.headRefName, true, true, true), { push: true, openChange: true });
+  assert.deepEqual(deliveryPlan(parseStatus("blocked"), change.headRefName, true, true, false), { push: true, openChange: false });
+  assert.deepEqual(deliveryPlan(parseStatus(null), change.headRefName, true, true, false), { push: true, openChange: false });
+  assert.deepEqual(deliveryPlan(parseStatus("blocked"), change.headRefName, true), { push: true, openChange: false });
+  assert.deepEqual(deliveryPlan(parseStatus("blocked"), change.headRefName, false, true, true), { push: false, openChange: false });
+  for (const closing of ["Closes #2173", "Fixed #2173", "Closed: #2173", "Resolve #2173"]) {
+    const sliced = sliceBody(`## Summary\n\n${closing}\n\nBody.\n`, 2173);
+    assert.doesNotMatch(sliced, new RegExp(closing.replace("#", "#")));
+    assert.match(sliced, /Slice of #2173/);
+    assert.match(sliced, /does not close the Issue/);
+  }
 });
 
 test("a crash spends an attempt, duplicate reservations stop, and only the owner can resume", () => {
