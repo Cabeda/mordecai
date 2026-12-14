@@ -74,6 +74,8 @@ test("the parking branch escalates only when its blocker is not pickable", () =>
   const branch = workflow.slice(workflow.lastIndexOf("HANDOFF_DIR/blocker.md", start), workflow.indexOf("exit 0", start));
   assert.match(branch, /FACTORY_READY_LABEL:-ready-for-agent/, "the picker's own label name, not a hard-coded one");
   assert.match(branch, /blocker_labels=/, "the blocker's labels are read before escalating");
+  assert.match(branch, /grep -Fxq -- "\$ready_label"/, "labels match by exact name, not substring");
+  assert.match(branch, /\|\| blocker_labels=""/, "an unreadable label list still parks (and escalates)");
   assert.match(branch, /@\$owner/, "an unpickable blocker names the configured owner");
   assert.match(branch, /--add-label needs-human/, "and enters the owner's needs-human lane");
   assert.doesNotMatch(branch, /no owner action needed/, "the parked state may not claim it needs no owner");

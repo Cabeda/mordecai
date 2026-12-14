@@ -625,14 +625,18 @@ jobs:
               fi
               owner="$(node --input-type=module -e 'import {loadConfig} from "./scripts/factory/config.mjs"; process.stdout.write(loadConfig().owner)')"
               ready_label="${FACTORY_READY_LABEL:-ready-for-agent}"
-              # A blocker the picker can already see drains on its own; one the
-              # factory filed unlabelled needs the owner to put it in the queue
-              # (#2406: the park used to promise the owner need not act).
-              blocker_labels="$(gh issue view "$blocker" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")')"
-              case ",$blocker_labels," in
-                *",$ready_label,"*) pickup="**Queued for the factory.** #$blocker already carries \`$ready_label\`, so the factory resumes this Change on its own when it closes."; escalate="" ;;
-                *) pickup="@$owner #$blocker was filed by the factory and is not in the ready queue: only you can label it \`$ready_label\`. Fix it, or label it so the factory can; until then this Change cannot move."; escalate=1 ;;
-              esac
+              # A blocker the picker can already see drains on its own; one that
+              # is not in the ready queue needs the owner to put it there
+              # (#2406: the park used to promise the owner need not act). An
+              # unreadable label list escalates rather than parking silently.
+              blocker_labels="$(gh issue view "$blocker" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')" || blocker_labels=""
+              if printf '%s\n' "$blocker_labels" | grep -Fxq -- "$ready_label"; then
+                pickup="**Queued for the factory.** #$blocker already carries \`$ready_label\`, so the factory resumes this Change on its own when it closes."
+                escalate=""
+              else
+                pickup="@$owner #$blocker is not in the ready queue: only you can label it \`$ready_label\`. Fix it, or label it so the factory can; until then this Change cannot move."
+                escalate=1
+              fi
               {
                 echo "<!-- factory:blocked-by:#$blocker -->"
                 echo "**Parked on an unrelated blocker.** This round cannot proceed until #$blocker is resolved; the work is retained, not lost. The factory resumes this Change on its own when #$blocker closes."
