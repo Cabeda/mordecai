@@ -622,15 +622,18 @@ jobs:
                 url="$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$HANDOFF_DIR/blocker-issue.md")"
                 blocker="$(printf '%s' "$url" | grep -o '[0-9]*$')"
               fi
+              owner="$(node --input-type=module -e 'import {loadConfig} from "./scripts/factory/config.mjs"; process.stdout.write(loadConfig().owner)')"
               {
                 echo "<!-- factory:blocked-by:#$blocker -->"
-                echo "**Parked on an unrelated blocker.** This round cannot proceed until #$blocker is resolved; the work is retained, not lost. The factory resumes this Change on its own when #$blocker closes — no owner action needed."
+                echo "**Parked on an unrelated blocker.** This round cannot proceed until #$blocker is resolved; the work is retained, not lost. The factory resumes this Change on its own when #$blocker closes."
+                echo
+                echo "@$owner #$blocker was filed by the factory and is not in the ready queue: only you can label it \`ready-for-agent\`. Fix it, or label it so the factory can; until then this Change cannot move."
                 echo
                 echo "Blocked by #$blocker. Run and retained artifacts: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
               } > "$HANDOFF_DIR/decision.md"
               if [ -f "$HANDOFF_DIR/reply.md" ]; then cat "$HANDOFF_DIR/reply.md" >> "$HANDOFF_DIR/decision.md"; fi
               gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$HANDOFF_DIR/decision.md"
-              gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label factory:blocked
+              gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label factory:blocked --add-label needs-human
               exit 0
             fi
             # What failed decides who answers it. A round that died mechanically
