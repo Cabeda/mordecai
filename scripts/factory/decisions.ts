@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { loadConfig, resolveRole } from "./config.mjs";
-import { blockNotice, latestBlockedBy, reportedBlockKind } from "./block-report.ts";
+import { blockNotice, failureFingerprint, latestBlockedBy, latestBlockReport, reportedBlockKind, runtimePin } from "./block-report.ts";
+import { attemptWindowStart, buildBudgetPin, issueAttemptsUsed } from "./issue-attempt.ts";
 import { loginKey } from "./verdict-ledger.ts";
 
 interface Comment { body?: string; author?: { login?: string } }
@@ -90,6 +91,8 @@ function main(): void {
   const publishers = [owner, "github-actions[bot]", "convocarados-factory[bot]",
     ...Object.keys(config.roles).map(role => resolveRole(config, role).login)];
   const writerSet = new Set(publishers);
+  const recoveryWriter = resolveRole(config, "janitor").login;
+  const revision = runtimePin();
   const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
   const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" }).trim();
   const get = (endpoint: string) => JSON.parse(gh("api", `repos/${repo}/${endpoint}`, "--paginate", "--slurp")).flat();
@@ -144,12 +147,14 @@ function main(): void {
       publishers.includes(comment.user.login) && comment.body.includes("<!-- factory:unblocked:") && comment.created_at > since);
     const lastRemoval = events.filter((event: { event: string; label?: { name: string } }) =>
       event.event === "unlabeled" && heldLabels.includes(event.label?.name ?? "")).at(-1)?.created_at ?? "";
+    let parked = false;
     if (held && !pending) {
       const blocker = latestBlockedBy(comments
         .filter((comment: { created_at: string }) => !lastRemoval || comment.created_at > lastRemoval)
         .map((comment: { body: string; user: { login: string } }) => ({ body: comment.body, author: comment.user.login })),
         writerSet);
       if (blocker) {
+        parked = true;
         const [blockerIssue] = get(`issues/${blocker}`);
         if (blockerIssue?.state === "closed") {
           if (pick) { targets.push(issue.number); continue; }
@@ -183,12 +188,44 @@ function main(): void {
         ({ author: comment.user.login, body: comment.body, createdAt: comment.created_at })), owner,
         { repo, number: issue.number, key: process.env.FACTORY_APP_KEY ?? "" });
     }
+    const recoveryComments = comments.filter((comment: { user: { login: string } }) =>
+      loginKey(comment.user.login) === loginKey(recoveryWriter));
+    const holdId = lastBlock?.id;
+    const recoveryPrefix = `<!-- factory:technical-retry:${holdId}:`;
+    const alreadyScheduled = Boolean(holdId && recoveryComments.some((comment: { body: string; created_at: string }) =>
+      comment.created_at >= since && comment.body.startsWith(recoveryPrefix)));
     if (pendingOnly) {
-      resumed ||= (pending && !held && !!decision) || (!held && unblocked);
+      resumed ||= (pending && !held && (!!decision || alreadyScheduled)) || (!held && unblocked);
       continue;
     }
+    const reports = comments.map((comment: { body: string; created_at: string; user: { login: string } }) =>
+      ({ body: comment.body, author: comment.user.login, createdAt: comment.created_at }));
+    const retryReport = holdId && held && !parked && !issue.pull_request &&
+      !issue.labels.some(label => ["needs-human", "ready-for-human", "wayfinder:grilling"].includes(label.name)) &&
+      issue.labels.some(label => label.name === (process.env.FACTORY_READY_LABEL || "ready-for-agent"))
+      ? latestBlockReport(reports, since, publishers) : undefined;
+    const technical = retryReport?.body.startsWith("<!-- factory:block:technical -->");
+    const diagnosis = technical
+      ? /^<!-- factory:block:technical -->\r?\n<!-- factory:diagnosis:(unknown|[a-f0-9]{40}):([a-f0-9]{16}) -->/.exec(retryReport!.body)
+      : null;
+    // Legacy reports predate runner diagnoses. Compare the trusted report up
+    // to the handoff prose or per-run URL to avoid retrying identical failures.
+    const fingerprint = diagnosis?.[2] ?? failureFingerprint(retryReport?.body.split("**Blocked.**").at(-1)?.split("\nRun:")[0] ?? "");
+    const windowStart = technical ? attemptWindowStart(comments, owner, recoveryWriter) : 0;
+    const priorRetries = recoveryComments.filter((comment: { id: number; body: string }) =>
+      comment.id > windowStart && /^<!-- factory:technical-retry:\d+:/.test(comment.body));
+    const used = Math.max(issueAttemptsUsed(String(issue.number), comments, windowStart), priorRetries.length);
+    const repeated = priorRetries.some((comment: { body: string }) =>
+      comment.body.split("\n")[0]?.endsWith(`:${revision}:${fingerprint} -->`));
+    const buildChanged = !!diagnosis && diagnosis[1] !== "unknown" && revision !== "unknown" && diagnosis[1] !== revision;
+    const renew = buildChanged && used >= config.limits.attemptsPerTask &&
+      !recoveryComments.some((comment: { body: string }) => buildBudgetPin(comment.body) === revision);
+    const retry = technical && (alreadyScheduled || renew || (used < config.limits.attemptsPerTask && !repeated));
+    const escalation = `<!-- factory:technical-escalation:${holdId}:${revision} -->`;
+    const escalate = technical && !pending && !retry &&
+      !recoveryComments.some((comment: { body: string }) => comment.body.startsWith(escalation));
     if (pick) {
-      if (decision || pending || (held && !notified)) targets.push(issue.number);
+      if (decision || pending || (held && !notified) || retry || escalate) targets.push(issue.number);
       continue;
     }
     if (decision) {
@@ -211,7 +248,30 @@ function main(): void {
       resumed = true;
       continue;
     }
+    if (retry && held) {
+      if (!pending) {
+        gh("label", "create", pendingLabel, "--repo", repo, "--color", "d4c5f9", "--force");
+        gh("issue", "edit", String(issue.number), "--repo", repo, "--add-label", pendingLabel);
+      }
+      if (!alreadyScheduled) {
+        const marker = `${recoveryPrefix}${revision}:${fingerprint} -->`;
+        const renewal = renew ? `\n<!-- factory:budget-build:${revision} -->` : "";
+        gh("issue", "comment", String(issue.number), "--repo", repo, "--body",
+          `${marker}${renewal}\nRetrying technical failure ${fingerprint} on runtime ${revision}. ${used}/${config.limits.attemptsPerTask} attempts used.`);
+      }
+      removeLabel("factory:blocked");
+      resumed = true;
+      continue;
+    }
+    // A prior dispatch can fail after the hold has been cleared. Keep its
+    // marker and pending label so the scheduled wake can recover it.
+    if (pending && !held && alreadyScheduled) continue;
     if (pending) removeLabel(pendingLabel); // A newer block invalidated the old handoff.
+    if (escalate) {
+      const why = repeated ? "the same failure recurred on this runtime" : "the attempt budget is exhausted";
+      gh("issue", "comment", String(issue.number), "--repo", repo, "--body",
+        `${escalation}\nTechnical recovery is waiting: ${why}. Failure ${fingerprint}, ${used}/${config.limits.attemptsPerTask} attempts used. Reassess after the cause changes or an owner resume.`);
+    }
     if (held && !notified) {
       const kind = reportedBlockKind(comments.map((comment: { body: string; created_at: string; user: { login: string } }) =>
         ({ body: comment.body, author: comment.user.login, createdAt: comment.created_at })), since, publishers);

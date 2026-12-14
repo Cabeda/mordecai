@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { loginKey } from "./verdict-ledger.ts";
 
 /** Reporting only: a category never grants a retry, clears a hold or changes merge authority. */
@@ -66,12 +67,23 @@ export function latestBlockedBy(
 
 interface Report { body: string; author: string; createdAt: string }
 /** A report is posted immediately before applying its hold. Ignore unrelated generations. */
-export function reportedBlockKind(reports: Report[], blockedAt: string, publishers: string[]): BlockKind {
+export function latestBlockReport(reports: Report[], blockedAt: string, publishers: string[]): Report | undefined {
   const since = Date.parse(blockedAt);
-  if (!Number.isFinite(since)) return "unknown";
-  const recent = reports.filter(report => publishers.some((pub) => normLogin(pub) === normLogin(report.author)) &&
+  if (!Number.isFinite(since)) return undefined;
+  return reports.filter(report => publishers.some((pub) => normLogin(pub) === normLogin(report.author)) &&
     Date.parse(report.createdAt) >= since - 60_000 &&
-    /^<!-- factory:block:(technical|decision|unknown) -->\r?\n/.test(report.body));
-  recent.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  return (recent.at(-1)?.body.match(/^<!-- factory:block:(technical|decision|unknown) -->/)?.[1] as BlockKind | undefined) ?? "unknown";
+    /^<!-- factory:block:(technical|decision|unknown) -->\r?\n/.test(report.body))
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)).at(-1);
+}
+
+export function reportedBlockKind(reports: Report[], blockedAt: string, publishers: string[]): BlockKind {
+  return (latestBlockReport(reports, blockedAt, publishers)?.body.match(/^<!-- factory:block:(technical|decision|unknown) -->/)?.[1] as BlockKind | undefined) ?? "unknown";
+}
+
+export function runtimePin(value = process.env.FACTORY_RUNTIME_SHA || process.env.RUNTIME_SHA || ""): string {
+  return /^[a-f0-9]{40}$/.test(value) ? value : "unknown";
+}
+
+export function failureFingerprint(message: string): string {
+  return createHash("sha256").update(message.replace(/https?:\/\/\S+/g, "<url>").trim()).digest("hex").slice(0, 16);
 }
