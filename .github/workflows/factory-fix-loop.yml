@@ -600,6 +600,7 @@ jobs:
           HANDOFF_DIR: .factory-handoff
           ROUND_RESULT: ${{ needs.round.result }}
           REPAIR_STATE: ${{ needs.ledger.outputs.state }}
+          FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
         run: |
           set -euo pipefail
           set +e
@@ -622,15 +623,35 @@ jobs:
                 url="$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$HANDOFF_DIR/blocker-issue.md")"
                 blocker="$(printf '%s' "$url" | grep -o '[0-9]*$')"
               fi
+              owner="$(node --input-type=module -e 'import {loadConfig} from "./scripts/factory/config.mjs"; process.stdout.write(loadConfig().owner)')"
+              ready_label="${FACTORY_READY_LABEL:-ready-for-agent}"
+              # A blocker the picker can already see drains on its own; one that
+              # is not in the ready queue needs the owner to put it there
+              # (#2406: the park used to promise the owner need not act). An
+              # unreadable label list escalates rather than parking silently.
+              blocker_labels="$(gh issue view "$blocker" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')" || blocker_labels=""
+              if printf '%s\n' "$blocker_labels" | grep -Fxq -- "$ready_label"; then
+                pickup="**Queued for the factory.** #$blocker already carries \`$ready_label\`, so the factory resumes this Change on its own when it closes."
+                escalate=""
+              else
+                pickup="@$owner #$blocker is not in the ready queue: only you can label it \`$ready_label\`. Fix it, or label it so the factory can; until then this Change cannot move."
+                escalate=1
+              fi
               {
                 echo "<!-- factory:blocked-by:#$blocker -->"
-                echo "**Parked on an unrelated blocker.** This round cannot proceed until #$blocker is resolved; the work is retained, not lost. The factory resumes this Change on its own when #$blocker closes — no owner action needed."
+                echo "**Parked on an unrelated blocker.** This round cannot proceed until #$blocker is resolved; the work is retained, not lost. The factory resumes this Change on its own when #$blocker closes."
+                echo
+                echo "$pickup"
                 echo
                 echo "Blocked by #$blocker. Run and retained artifacts: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
               } > "$HANDOFF_DIR/decision.md"
               if [ -f "$HANDOFF_DIR/reply.md" ]; then cat "$HANDOFF_DIR/reply.md" >> "$HANDOFF_DIR/decision.md"; fi
               gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$HANDOFF_DIR/decision.md"
-              gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label factory:blocked
+              if [ -n "$escalate" ]; then
+                gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label factory:blocked --add-label needs-human
+              else
+                gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label factory:blocked
+              fi
               exit 0
             fi
             # What failed decides who answers it. A round that died mechanically
