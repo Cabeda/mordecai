@@ -67,7 +67,7 @@ test("the real delivery command resumes after a partial publication without dupl
   });
 });
 
-function sliceFixture(context: { after: (fn: () => void) => void }, labels: string[]) {
+function sliceFixture(context: { after: (fn: () => void) => void }, labels: string[], validationFailed = false) {
   const temp = mkdtempSync(join(tmpdir(), "mordecai-slice-"));
   context.after(() => rmSync(temp, { recursive: true, force: true }));
   const bare = join(temp, "origin.git");
@@ -105,6 +105,7 @@ function sliceFixture(context: { after: (fn: () => void) => void }, labels: stri
     "pr-body.md": "## Summary\n\nFixed #21\n\nSlice body.\n", "comment.md": "Slice",
     "agent-outcome": "success",
   })) writeFileSync(join(handoff, file), value);
+  if (validationFailed) writeFileSync(join(handoff, "validation-failed"), "Gate 1 did not validate the candidate.\n");
   const runtime = fileURLToPath(new URL("../scripts/factory/deliver.ts", import.meta.url));
   const deploy = () => spawnSync(process.execPath, [runtime], {
     cwd: trusted, encoding: "utf8", env: {
@@ -130,6 +131,13 @@ test("a no-issue labelled blocked slice opens a Change with a stripped body; unl
   const preserved = unlabelled.deploy();
   assert.equal(preserved.status, 0, preserved.stderr);
   assert.equal(unlabelled.state().pull, undefined);
+
+  // A Bind-downgraded handoff (validation-failed marker) is not a green
+  // slice, even on a no-issue Issue: preserved, no Change.
+  const downgraded = sliceFixture(context, ["ready-for-agent", "no-issue"], true);
+  const downgradedRun = downgraded.deploy();
+  assert.equal(downgradedRun.status, 0, downgradedRun.stderr);
+  assert.equal(downgraded.state().pull, undefined);
 });
 
 test("delivery with no handoff evidence releases this run's lease instead of blocking", (context) => {

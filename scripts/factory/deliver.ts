@@ -239,6 +239,11 @@ function main(): number {
   } catch { /* default: no slice shipping */ }
 
   const explicitBlocked = read(dir, "status")?.trim() === "blocked";
+  // Provenance: a Bind-downgraded handoff (Gate 1 did not validate) also
+  // reads explicit-blocked, but it is NOT a green slice. The consumer's
+  // Bind step drops a `validation-failed` marker beside the handoff on
+  // downgrade; its presence withdraws slice shipping for this run.
+  if (existsSync(path.join(dir, "validation-failed"))) sliceShip = false;
   const plan = deliveryPlan(handoff.status, handoff.branch, existsSync(bundle), sliceShip, explicitBlocked);
   if (!plan.push || !isDeliverableBranch(handoff.branch)) {
     return blocked(
