@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { blockKind, blockNotice, type BlockKind } from "./block-report.ts";
+import { blockKind, blockNotice, technicalBlockNotice, type BlockKind } from "./block-report.ts";
 import { changesetMarker } from "./changeset.ts";
 import { loadConfig } from "./config.mjs";
 import { reportDefect, upstreamFeedbackEnabled, type ReportKind } from "./upstream-report.ts";
@@ -178,7 +178,8 @@ function main(): number {
   const blocked = (why: string, kind: BlockKind = "technical", defectKind?: ReportKind): number => {
     const report = defectKind ? upstream(defectKind) : null;
     comment([
-      blockNotice(kind, owner, read(dir, "owner-question.json")),
+      kind === "technical" ? technicalBlockNotice(owner, defectKind ?? why) :
+        blockNotice(kind, owner, read(dir, "owner-question.json")),
       summary,
       why,
       report ? `Factory feedback: ${report}` : "",

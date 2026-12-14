@@ -19,6 +19,10 @@ on:
 
 permissions: {}
 
+env:
+  FACTORY_RUNTIME_SHA: ${{ vars.FACTORY_RUNTIME_SHA }}
+  FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
+
 jobs:
   pick:
     environment: factory-publish

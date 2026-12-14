@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { loginKey } from "./verdict-ledger.ts";
 
-/** Reporting only: a category never grants a retry, clears a hold or changes merge authority. */
+/** Recovery evaluates the category alongside the hold and attempt history. */
 export type BlockKind = "technical" | "decision" | "unknown";
 
 export function ownerQuestion(raw: string | null | undefined): { question: string; recommendation: string } | null {
@@ -24,7 +25,7 @@ export function blockNotice(kind: BlockKind, owner: string, rawQuestion?: string
     const question = ownerQuestion(rawQuestion);
     return `${marker}\n@${owner} the handoff requests owner input. Review its concrete choice and recommendation, record your answer, then comment /factory resume.${question ? `\n\n**Question:** ${question.question}\n\n**Recommendation:** ${question.recommendation}` : ""}${context}`;
   }
-  if (kind === "technical") return `${marker}\n**Technical recovery required.** Inspect the linked run and retained work, fix the execution or validation failure, and revalidate within the existing budget. A technical failure does not establish a missing owner decision. An exhausted budget still requires an authenticated owner resume; this report grants no additional attempts.${context}`;
+  if (kind === "technical") return `${marker}\n**Technical recovery required.** Inspect the linked run and retained work, fix the execution or validation failure, and revalidate within the existing budget. A technical failure does not establish a missing owner decision. Recovery can reassess after a runtime change or authenticated owner resume.${context}`;
   return `${marker}\n@${owner} this hold has not been classified. Inspect its evidence: technical failures need diagnosis and recovery; an owner decision must state a concrete choice and recommendation. The label alone does not establish a missing decision. Existing hold, budget and owner-resume rules still apply.${context}`;
 }
 
@@ -66,12 +67,31 @@ export function latestBlockedBy(
 
 interface Report { body: string; author: string; createdAt: string }
 /** A report is posted immediately before applying its hold. Ignore unrelated generations. */
-export function reportedBlockKind(reports: Report[], blockedAt: string, publishers: string[]): BlockKind {
+export function latestBlockReport(reports: Report[], blockedAt: string, publishers: string[]): Report | undefined {
   const since = Date.parse(blockedAt);
-  if (!Number.isFinite(since)) return "unknown";
-  const recent = reports.filter(report => publishers.some((pub) => normLogin(pub) === normLogin(report.author)) &&
+  if (!Number.isFinite(since)) return undefined;
+  return reports.filter(report => publishers.some((pub) => normLogin(pub) === normLogin(report.author)) &&
     Date.parse(report.createdAt) >= since - 60_000 &&
-    /^<!-- factory:block:(technical|decision|unknown) -->\r?\n/.test(report.body));
-  recent.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  return (recent.at(-1)?.body.match(/^<!-- factory:block:(technical|decision|unknown) -->/)?.[1] as BlockKind | undefined) ?? "unknown";
+    /^<!-- factory:block:(technical|decision|unknown) -->\r?\n/.test(report.body))
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)).at(-1);
+}
+
+export function reportedBlockKind(reports: Report[], blockedAt: string, publishers: string[]): BlockKind {
+  return (latestBlockReport(reports, blockedAt, publishers)?.body.match(/^<!-- factory:block:(technical|decision|unknown) -->/)?.[1] as BlockKind | undefined) ?? "unknown";
+}
+
+export function runtimePin(value = process.env.FACTORY_RUNTIME_SHA || process.env.RUNTIME_SHA || ""): string {
+  return /^[a-f0-9]{40}$/.test(value) ? value : "unknown";
+}
+
+export function failureFingerprint(message: string): string {
+  // Per-run `-delivery-<runId>` branch suffixes must not make the same failure look new.
+  const stable = message.replace(/https?:\/\/\S+/g, "<url>").replace(/-delivery-\d+/g, "-delivery-<run>").trim();
+  return createHash("sha256").update(stable).digest("hex").slice(0, 16);
+}
+
+export function technicalBlockNotice(owner: string, reason: string, revision = runtimePin()): string {
+  const notice = blockNotice("technical", owner);
+  const marker = `<!-- factory:diagnosis:${revision}:${failureFingerprint(reason)} -->`;
+  return notice.replace("\n", `\n${marker}\n`);
 }

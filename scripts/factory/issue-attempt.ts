@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { loadConfig } from "./config.mjs";
+import { loadConfig, resolveRole } from "./config.mjs";
 import { issueBranch } from "./trusted-handoff.ts";
 import { loginKey } from "./verdict-ledger.ts";
 
@@ -37,6 +37,22 @@ export interface AttemptComment {
   user?: { login?: string };
 }
 
+export function buildBudgetPin(body?: string): string | undefined {
+  return /^<!-- factory:technical-retry:\d+:[a-f0-9]{40}:[a-f0-9]{16} -->\r?\n<!-- factory:budget-build:([a-f0-9]{40}) -->/.exec(body ?? "")?.[1];
+}
+
+export function attemptWindowStart(history: AttemptComment[], owner: string, recoveryWriter?: string): number {
+  return history.reduce((id, comment) =>
+    (comment.user?.login?.toLowerCase() === owner.toLowerCase() && comment.body?.trim() === "/factory resume") ||
+    (recoveryWriter && comment.user?.login && loginKey(comment.user.login) === loginKey(recoveryWriter) && buildBudgetPin(comment.body))
+      ? Math.max(id, comment.id) : id, 0);
+}
+
+export function issueAttemptsUsed(issue: string, history: AttemptComment[], after: number): number {
+  return history.filter(comment =>
+    comment.id > after && String(parseAttempt(comment.body, comment.user)?.issue) === issue).length;
+}
+
 export function issueBudget(
   issue: string,
   record: string,
@@ -44,14 +60,13 @@ export function issueBudget(
   limits: { attemptsPerTask: number; issuesPerDay: number },
   history: AttemptComment[],
   today: AttemptComment[],
+  recoveryWriter?: string,
 ): string | null {
   const match = (comment: AttemptComment) =>
     isLedgerActor(comment.user?.login) ? marker.exec(comment.body ?? "") : null;
-  const resume = history.reduce((id, comment) =>
-    comment.user?.login?.toLowerCase() === owner.toLowerCase() &&
-    comment.body?.trim() === "/factory resume" ? Math.max(id, comment.id) : id, 0);
+  const resume = attemptWindowStart(history, owner, recoveryWriter);
   if (history.some((comment) => match(comment)?.[0] === record)) return "Attempt already reserved";
-  if (history.filter((comment) => comment.id > resume && match(comment)?.[1] === issue).length >= limits.attemptsPerTask) {
+  if (issueAttemptsUsed(issue, history, resume) >= limits.attemptsPerTask) {
     return "Issue attempt budget exhausted";
   }
   if (today.filter(match).length >= limits.issuesPerDay) return "Daily issue budget exhausted";
@@ -68,10 +83,11 @@ function main(): void {
   const comments = (endpoint: string): AttemptComment[] => JSON.parse(gh("--paginate", "--slurp", endpoint)).flat();
   const day = new Date();
   day.setUTCHours(0, 0, 0, 0);
-  const { owner, limits } = loadConfig();
+  const config = loadConfig();
+  const { owner, limits } = config;
   const reason = issueBudget(ISSUE, record, owner, limits,
     comments(`${path}/${ISSUE}/comments?per_page=100`),
-    comments(`${path}/comments?per_page=100&since=${day.toISOString()}`));
+    comments(`${path}/comments?per_page=100&since=${day.toISOString()}`), resolveRole(config, "janitor").login);
   if (reason) {
     console.log(reason);
     appendFileSync(GITHUB_OUTPUT, "run=false\n");

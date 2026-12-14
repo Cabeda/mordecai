@@ -9,6 +9,8 @@
  * Output is a markdown table (plus JSON with --json) for the PR/issue that
  * records the pilot step. Repeat after each cap change to compare.
  */
+import { reportedBlockKind, type BlockKind } from "./block-report.ts";
+import { loadConfig, resolveRole } from "./config.mjs";
 import { execFileSync } from "node:child_process";
 
 export interface BaselinePR {
@@ -26,6 +28,7 @@ export interface BaselineIssue {
   number: number;
   createdAt: string;
   labels: Array<{ name: string }>;
+  hold?: { kind: BlockKind; since: string };
 }
 
 export interface BaselineRun {
@@ -56,6 +59,7 @@ export interface Baseline {
   readyQueueDepth: number;
   readyOldestAgeDays: number | null;
   blockedIssues: number;
+  holds?: Record<BlockKind, { count: number; oldestAgeDays: number | null }>;
   ciDurationMinutes: { p50: number | null; p95: number | null; runs: number };
   reviewDurationMinutes: { p50: number | null; p95: number | null; runs: number };
   mergeQueue: boolean;
@@ -91,6 +95,16 @@ export function computeBaseline(input: BaselineInput): Baseline {
     .map((run) => (Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 60_000);
 
   const readyAges = input.readyIssues.map((i) => days(i.createdAt, input.now));
+  const holds: NonNullable<Baseline["holds"]> = {
+    technical: { count: 0, oldestAgeDays: null },
+    decision: { count: 0, oldestAgeDays: null },
+    unknown: { count: 0, oldestAgeDays: null },
+  };
+  for (const issue of input.blockedIssues) {
+    const group = holds[issue.hold?.kind ?? "unknown"];
+    group.count += 1;
+    if (issue.hold) group.oldestAgeDays = Math.max(group.oldestAgeDays ?? 0, days(issue.hold.since, input.now));
+  }
 
   return {
     windowDays: input.windowDays,
@@ -103,6 +117,7 @@ export function computeBaseline(input: BaselineInput): Baseline {
     readyQueueDepth: input.readyIssues.length,
     readyOldestAgeDays: readyAges.length ? Math.max(...readyAges) : null,
     blockedIssues: input.blockedIssues.length,
+    holds,
     ciDurationMinutes: { p50: pct(ciMinutes, 0.5), p95: pct(ciMinutes, 0.95), runs: ciMinutes.length },
     reviewDurationMinutes: { p50: pct(reviewMinutes, 0.5), p95: pct(reviewMinutes, 0.95), runs: reviewMinutes.length },
     mergeQueue: input.mergeQueue,
@@ -169,6 +184,8 @@ export function renderBaseline(b: Baseline): string {
     `| Open PRs waiting on owner (\`needs-human\`) | ${b.ownerWaitingPrs} |`,
     `| Ready queue depth / oldest age (d) | ${b.readyQueueDepth} / ${fmt(b.readyOldestAgeDays, 2)} |`,
     `| Blocked issues (\`factory:blocked\`) | ${b.blockedIssues} |`,
+    ...Object.entries(b.holds ?? {}).map(([kind, hold]) =>
+      `| ${kind} holds / oldest age (d) | ${hold.count} / ${fmt(hold.oldestAgeDays, 2)} |`),
     `| CI duration (min) p50 / p95 (${b.ciDurationMinutes.runs} runs) | ${fmt(b.ciDurationMinutes.p50)} / ${fmt(b.ciDurationMinutes.p95)} |`,
     `| Review duration (min) p50 / p95 (${b.reviewDurationMinutes.runs} runs) | ${fmt(b.reviewDurationMinutes.p50)} / ${fmt(b.reviewDurationMinutes.p95)} |`,
     `| Merge queue ruleset present | ${b.mergeQueue ? "yes" : "no — serial merge fallback"} |`,
@@ -196,6 +213,21 @@ function main(args: string[]): number {
     "issue", "list", "--state", "open", "--label", "factory:blocked", "--limit", "200",
     "--json", "number,createdAt,labels",
   ]);
+  const config = loadConfig();
+  const publishers = [config.owner, "github-actions[bot]", "convocarados-factory[bot]",
+    ...Object.keys(config.roles).map(role => resolveRole(config, role).login)];
+  for (const issue of blockedIssues) {
+    const events = gh<Array<Array<{ event: string; created_at: string; label?: { name: string } }>>>([
+      "api", `repos/{owner}/{repo}/issues/${issue.number}/events?per_page=100`, "--paginate", "--slurp",
+    ]).flat();
+    const since = events.findLast(event => event.event === "labeled" && event.label?.name === "factory:blocked")?.created_at;
+    if (!since) continue;
+    const comments = gh<Array<Array<{ body: string; created_at: string; user: { login: string } }>>>([
+      "api", `repos/{owner}/{repo}/issues/${issue.number}/comments?per_page=100`, "--paginate", "--slurp",
+    ]).flat();
+    const reports = comments.map(comment => ({ body: comment.body, createdAt: comment.created_at, author: comment.user.login }));
+    issue.hold = { kind: reportedBlockKind(reports, since, publishers), since };
+  }
   const ciRuns = gh<BaselineRun[]>([
     "run", "list", "--workflow", "CI", "--limit", "100",
     "--json", "createdAt,updatedAt,status,conclusion",
