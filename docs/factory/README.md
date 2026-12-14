@@ -421,8 +421,16 @@ wrong head. Inside a review, a deterministic pre-pass (`review-plan.ts`, trusted
 runner) computes changed paths, checks, the prior review and the diff's stable
 patch-id before the agent starts; on a large diff the picked `daily/*` lenses run
 in parallel as subagents and the Reviewer — sole judge — verifies every claim
-against the diff. A merge-only head whose diff patch-id matches a signed verdict
-skips the agent entirely: the publisher recomputes the patch-id under its own
+against the diff. The plan also carries the prior review's findings ledger
+(`priorLedger`: stable `B1…` / `F1…` ids parsed from the prior body) and sets
+`verificationMode` on a new head: the Reviewer answers each id, admits new
+blockers only on delta lines (or with an `Exposed` citation to one), and
+classifies every blocker as `Introduced` or `Exposed` so pre-existing behaviour
+unchanged by the diff stays a follow-up. The first review maps each touched seam
+to a coverage matrix (entry points × identity forms × stored-data forms ×
+reverse operations × platforms) before writing findings, and emits stable
+`### B1.` / `- F1:` ids for the next round. A merge-only head whose diff
+patch-id matches a signed verdict skips the agent entirely: the publisher recomputes the patch-id under its own
 credential and re-issues the carried verdict's check on the new head, and the
 merge gate accepts the carried approval. Any tree change changes the patch-id
 and demands a fresh review. `baseline.ts` reports review duration next to CI;

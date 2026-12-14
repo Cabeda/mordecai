@@ -95,10 +95,15 @@ The prompt that started you says which mode you are in.
    once — never guard one call site while its siblings keep the old behaviour — and cover each
    path with a regression test or state why it cannot regress. A path discovered by the
    Reviewer in round three is a path this enumeration missed in round one (#2256: six rounds,
-   one money path per round). No unrelated cleanup, no refactor the Issue did not ask for, no
-   new option nobody needs. Keep the diff inside the cap (400 changed lines / 20 files) when
-   you can; over it, Gate 1 approves as-is with a warning — split only when splitting is
-   coherent, and never hand size back as an owner decision.
+   one money path per round). When a seam varies across more than one axis, a few example
+   tests are not coverage: write a table-driven test over the cross-product of the axes
+   (entry points × identity/input forms × stored-data forms × reverse operations × platforms)
+   asserting the shared invariant. A cell the Reviewer finds in round two was a cell this
+   matrix missed in round one (#2260: 22 rounds, one mirror shape per round). No unrelated
+   cleanup, no refactor the Issue did not ask for, no new option nobody needs. Keep the diff
+   inside the cap (400 changed lines / 20 files) when you can; over it, Gate 1 approves as-is
+   with a warning — split only when splitting is coherent, and never hand size back as an owner
+   decision.
 7. **Gate 1**: `timeout 3600 bash scripts/factory/gate.sh --skip-e2e`. Add `--skip-android` only
    when the diff cannot touch Kotlin. Playwright and the Android builds are CI's job: they cost
    ten minutes here and the Change's checks run them anyway. It is sequential and it is the single
@@ -130,10 +135,13 @@ The prompt that started you says which mode you are in.
    re-enumerate the finding's seam (every caller, reverse operation, platform, locale — the
    issue-mode list) and fix the shared answer once: a finding repaired at the one path the
    Reviewer named, while sibling paths through the same seam keep the defect, is the
-   whack-a-mole pattern that turned #2256 into six rounds and #2206 into eight. List the paths
-   you covered, and any you deliberately left, in `reply.md`. Do not merge main into the branch
-   unless it conflicts or a red check is caused by base drift — the merge commit changes the
-   head SHA and forces a full re-review of an unchanged diff.
+   whack-a-mole pattern that turned #2256 into six rounds and #2206 into eight. Extend that
+   seam's matrix test with the failing cell before changing the rule, then make every cell pass
+   together; a mirror finding means the matrix was missing an axis, not just a case. List the
+   paths you covered, and any you deliberately left, in `reply.md`, answering each prior
+   finding by its id (`B1`, `F1` …) as answered, disputed, or deliberately left. Do not merge
+   main into the branch unless it conflicts or a red check is caused by base drift — the merge
+   commit changes the head SHA and forces a full re-review of an unchanged diff.
 4. **Answer findings you disagree with** with a one-line argument, and leave the code alone. A
    silent non-fix reads as an oversight; a reasoned refusal is reviewable. You cannot comment:
    write the answer into `.factory-handoff/reply.md` and the workflow posts it.
