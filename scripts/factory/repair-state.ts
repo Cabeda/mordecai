@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { loadConfig, resolveRole } from "./config.mjs";
+import { isFactoryCommand } from "./verdict-ledger.ts";
 
 export interface RepairState {
   repository: string; pr: number; branch: string; head: string; resume: number; run: string;
@@ -33,7 +34,7 @@ function main(): number {
   }
   const comments = (get(`issues/${pr}/comments?per_page=100`, true) as Comment[][]).flat();
   const config = loadConfig();
-  const resume = comments.filter(c => c.user.login === config.owner && c.body.trim() === "/factory resume")
+  const resume = comments.filter(c => c.user.login === config.owner && isFactoryCommand(c.body, "/factory resume"))
     .reduce((latest, c) => Math.max(latest, c.id), 0);
   const observed: RepairState = { repository, pr, branch: pull.head.ref, head: pull.head.sha, resume, run };
   if (process.argv[2] === "capture") {

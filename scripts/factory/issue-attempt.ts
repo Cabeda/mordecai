@@ -3,7 +3,7 @@ import { appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { loadConfig, resolveRole } from "./config.mjs";
 import { issueBranch } from "./trusted-handoff.ts";
-import { loginKey } from "./verdict-ledger.ts";
+import { isFactoryCommand, loginKey } from "./verdict-ledger.ts";
 
 const marker = /^<!-- factory:issue-attempt:([1-9]\d*):([1-9]\d*):([1-9]\d*) -->$/;
 export const ATTEMPT_LEDGER_ACTOR = "github-actions[bot]";
@@ -43,7 +43,7 @@ export function buildBudgetPin(body?: string): string | undefined {
 
 export function attemptWindowStart(history: AttemptComment[], owner: string, recoveryWriter?: string): number {
   return history.reduce((id, comment) =>
-    (comment.user?.login?.toLowerCase() === owner.toLowerCase() && comment.body?.trim() === "/factory resume") ||
+    (comment.user?.login?.toLowerCase() === owner.toLowerCase() && isFactoryCommand(comment.body, "/factory resume")) ||
     (recoveryWriter && comment.user?.login && loginKey(comment.user.login) === loginKey(recoveryWriter) && buildBudgetPin(comment.body))
       ? Math.max(id, comment.id) : id, 0);
 }
