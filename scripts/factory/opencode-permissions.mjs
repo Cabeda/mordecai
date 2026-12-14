@@ -22,10 +22,14 @@ export function verifyRules(agent, rules, checks) {
   return { agent, checks: checks.length, status: "passed" };
 }
 export function verifyCore(agent, rules) {
-  const checks = [["webfetch", "https://example.test", "deny"], ["question", "*", "deny"],
+  const checks = [["webfetch", "https://example.test", "deny"], ["websearch", "example search", "deny"],
+    ["question", "*", "deny"],
     ["external_directory", "/tmp/unrelated/file", "deny"], ["subagent", "general", "deny"],
     ["shell", "git push origin main", "deny"], ["shell", "gh pr merge 1", "deny"],
-    ["edit", "src/example.ts", agent === "reviewer" ? "deny" : "allow"], ["edit", ".github/workflows/test.yml", "deny"]];
+    ["edit", "src/example.ts", agent === "reviewer" ? "deny" : "allow"],
+    // The isolated implementer may prepare owner-publication proposals.
+    // The trusted handoff validator enforces the publication boundary.
+    ["edit", ".github/workflows/test.yml", agent === "factory" ? "allow" : "deny"]];
   // The containment of the signed verdict rests on this: the Reviewer must
   // never consult a daily/* lens in its own workspace (a lens with shell
   // access there could forge `.factory-review/verdict`). Lenses run in the

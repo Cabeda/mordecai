@@ -9,6 +9,7 @@ permission:
   question: deny
   # The job supplies repository context and model access.
   webfetch: deny
+  websearch: deny
   # Keep every run inside its own checkout — a run must not reach a sibling
   # worktree or runner scratch space.
   external_directory: deny
