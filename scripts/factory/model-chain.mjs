@@ -55,6 +55,23 @@ export function pickForResolve(chain, downUntil, current, now) {
   return chain.find((entry) => entry.providerID === current.providerID && isHealthy(downUntil, entry, now));
 }
 
+/**
+ * First entry strictly after the requested model that the live catalog lists.
+ * Catalog presence only proves the model still exists — it is not a quota or
+ * authorization check, so it never promotes an entry the chain did not name.
+ * An unknown catalog (null/empty) or a requested model outside the chain
+ * preserves the request: the run fails exactly as it did before this check.
+ */
+export function pickForCatalog(chain, requested, catalogKeys) {
+  if (!catalogKeys?.length) return requested;
+  const catalog = new Set(catalogKeys);
+  if (catalog.has(requested)) return requested;
+  const index = chain.findIndex((entry) => keyOf(entry) === requested);
+  if (index < 0) return requested;
+  const next = chain.slice(index + 1).find((entry) => catalog.has(keyOf(entry)));
+  return next ? keyOf(next) : requested;
+}
+
 /** First healthy entry strictly after the current one, any provider (retry pick). */
 export function pickForRetry(chain, downUntil, current, now) {
   const index = chain.findIndex((entry) => keyOf(entry) === keyOf(current));
