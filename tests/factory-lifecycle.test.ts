@@ -565,7 +565,7 @@ test("a missing or crashed handoff cannot open a pull request", () => {
   assert.deepEqual(deliveryPlan(parseStatus(null), change.headRefName, true, true, false), { push: true, openChange: false });
   assert.deepEqual(deliveryPlan(parseStatus("blocked"), change.headRefName, true), { push: true, openChange: false });
   assert.deepEqual(deliveryPlan(parseStatus("blocked"), change.headRefName, false, true, true), { push: false, openChange: false });
-  for (const closing of ["Closes #2173", "Fixed #2173", "Closed: #2173", "Resolve #2173"]) {
+  for (const closing of ["Closes #2173", "Fixed #2173", "Closed: #2173", "Resolve #2173", "Fixes Cabeda/Convocados#2173"]) {
     const sliced = sliceBody(`## Summary\n\n${closing}\n\nBody.\n`, 2173);
     assert.doesNotMatch(sliced, new RegExp(closing.replace("#", "#")));
     assert.match(sliced, /Slice of #2173/);
