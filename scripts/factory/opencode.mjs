@@ -5,7 +5,7 @@ import { env } from "node:process";
 import process, { argv } from "node:process";
 import { pathToFileURL } from "node:url";
 import { loadConfig } from "./config.mjs";
-import { parseModelChain } from "./model-chain.mjs";
+import { parseModelChain, pickForCatalog } from "./model-chain.mjs";
 
 export function opencodeArgs(args, config = loadConfig()) {
   const version = config.runtime?.opencode;
@@ -68,11 +68,39 @@ function reportUsage(config) {
   }
 }
 
+/**
+ * A model that has left the provider catalog fails before any session exists,
+ * so the in-session fallback plugin can never run. When a `run` names such a
+ * model, substitute the first configured chain entry the catalog still lists
+ * — before starting work. Any catalog failure preserves the request.
+ */
+export function applyCatalogFallback(args, config, catalogKeys) {
+  const at = args.indexOf("--model");
+  const requested = at >= 0 ? args[at + 1] : undefined;
+  if (!requested || config.runtime?.modelChain === undefined) return args;
+  const pick = pickForCatalog(parseModelChain(config.runtime.modelChain), requested, catalogKeys);
+  if (pick === requested) return args;
+  const next = [...args];
+  next[at + 1] = pick;
+  console.log(`factory-model: ${requested} not in model catalog; using ${pick}`);
+  return next;
+}
+
+function modelCatalog(config) {
+  try {
+    const listed = spawnSync("npm", opencodeArgs(["models"], config), { encoding: "utf8", maxBuffer: 64 << 20 });
+    if (listed.status !== 0) return null;
+    const keys = listed.stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.includes("/"));
+    return keys.length ? keys : null;
+  } catch { return null; }
+}
+
 if (argv[1] && import.meta.url === pathToFileURL(realpathSync(argv[1])).href) {
   if (argv[2] === "package") { console.log(opencodeArgs([])[3]); process.exit(0); }
   if (argv[2] === "config") { console.log(JSON.stringify(opencodeConfig())); process.exit(0); }
   const config = loadConfig();
-  const child = spawnSync("npm", opencodeArgs(argv.slice(2), config), { stdio: "inherit",
+  const args = argv[2] === "run" ? applyCatalogFallback(argv.slice(2), config, modelCatalog(config)) : argv.slice(2);
+  const child = spawnSync("npm", opencodeArgs(args, config), { stdio: "inherit",
     env: { ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify(opencodeConfig(config, JSON.parse(env.OPENCODE_CONFIG_CONTENT || "{}"))) } });
   reportUsage(config);
   process.exitCode = child.status ?? 1;
