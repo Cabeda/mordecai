@@ -85,7 +85,9 @@ export function runtimePin(value = process.env.FACTORY_RUNTIME_SHA || process.en
 }
 
 export function failureFingerprint(message: string): string {
-  return createHash("sha256").update(message.replace(/https?:\/\/\S+/g, "<url>").trim()).digest("hex").slice(0, 16);
+  // Per-run `-delivery-<runId>` branch suffixes must not make the same failure look new.
+  const stable = message.replace(/https?:\/\/\S+/g, "<url>").replace(/-delivery-\d+/g, "-delivery-<run>").trim();
+  return createHash("sha256").update(stable).digest("hex").slice(0, 16);
 }
 
 export function technicalBlockNotice(owner: string, reason: string, revision = runtimePin()): string {

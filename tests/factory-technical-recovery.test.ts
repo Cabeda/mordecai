@@ -113,6 +113,16 @@ test("uses a consumer's configured ready label", t => {
   assert.equal(sweep(t, { labels: ["approved-work", "factory:blocked"], readyLabel: "approved-work" }).output, "resumed=true");
 });
 
+test("a preserved-work repeat with a new delivery suffix still escalates", t => {
+  const preserved = (runId: number) =>
+    `**Blocked.** No Change was opened, but the work is preserved on \`factory/59-x-delivery-${runId}\`.`;
+  const earlier = comment(`<!-- factory:technical-retry:76:${pin}:${failureFingerprint(preserved(111))} -->`);
+  const retry = sweep(t, { comments: [earlier, comment(technicalBlockNotice("Cabeda", preserved(222), pin))] });
+  assert.equal(retry.output, "resumed=false");
+  assert.doesNotMatch(retry.calls, /labels\/factory%3Ablocked/);
+  assert.match(retry.calls, /same failure recurred/);
+});
+
 test("a repeat after the new pin's renewal still escalates", t => {
   const renewed = "c".repeat(40);
   const recovery = `<!-- factory:technical-retry:76:${renewed}:${fingerprint} -->\n<!-- factory:budget-build:${renewed} -->`;
