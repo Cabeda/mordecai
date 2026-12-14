@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { loadConfig, resolveRole, triageMode } from "./config.mjs";
-import { loginKey } from "./verdict-ledger.ts";
+import { isFactoryCommand, loginKey } from "./verdict-ledger.ts";
 
 /**
  * The deterministic publisher half of backlog triage. Agents assess (see the
@@ -50,7 +50,7 @@ export function triageAction(
   if (assessment === "decision") return "decision";
   if (mode === "handle") return "offer";
   const agreed = comments.some((comment, index) =>
-    index > assessedAt && loginKey(comment.author ?? "") === loginKey(owner) && (comment.body ?? "").includes(AGREE));
+    index > assessedAt && loginKey(comment.author ?? "") === loginKey(owner) && isFactoryCommand(comment.body, AGREE));
   return agreed ? "offer" : "wait-agree";
 }
 

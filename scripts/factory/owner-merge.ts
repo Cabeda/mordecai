@@ -1,12 +1,13 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { BEHIND_BASE, decideFactoryMerge, isTwoWayDoor, type FactoryFacts } from "./automerge-eligibility.ts";
 import { roleLogin } from "./config.mjs";
+import { isFactoryCommand } from "./verdict-ledger.ts";
 
 interface NoticeEntry { author: string; body: string; createdAt?: string }
 interface NoticeContext { repo: string; number: number; key: string }
 /** Domain-bound receipts cannot be replayed as review approvals or on another target. */
 export function signOwnerMergeNotice(head: string, entries: NoticeEntry[], owner: string, context: NoticeContext): string | null {
-  const resumes = entries.filter(entry => entry.author === owner && entry.body.trim() === "/factory resume");
+  const resumes = entries.filter(entry => entry.author === owner && isFactoryCommand(entry.body, "/factory resume"));
   const last = resumes.at(-1);
   const resumedAt = last ? Date.parse(last.createdAt ?? "") : 0;
   if (!context.key || (last && !Number.isFinite(resumedAt))) return null;
@@ -20,7 +21,7 @@ export function signOwnerMergeNotice(head: string, entries: NoticeEntry[], owner
 export function hasOwnerMergeNotice(head: string, entries: NoticeEntry[], owner: string, context: NoticeContext): boolean {
   const expected = signOwnerMergeNotice(head, entries, owner, context);
   if (!expected) return false;
-  const resumed = entries.findLastIndex((entry: NoticeEntry) => entry.author === owner && entry.body.trim() === "/factory resume");
+  const resumed = entries.findLastIndex((entry: NoticeEntry) => entry.author === owner && isFactoryCommand(entry.body, "/factory resume"));
   const login = (value: string) => value.replace(/^app\//, "").replace(/\[bot\]$/, "");
   return entries.slice(resumed + 1).some(entry => {
     if (login(entry.author) !== login(roleLogin("merger"))) return false;

@@ -100,6 +100,16 @@ export interface ReviewEntry {
  * registers an App's slug never matches the App's writer entries; `app/` and
  * `[bot]` spellings cannot be registered by humans at all.
  */
+/**
+ * A factory command counts when it appears as its own line in the comment
+ * (line-trimmed equality). Prose around it is fine; prose mentioning it
+ * mid-sentence is not a command. One semantics for every parser, so a
+ * command the human can see posted is a command the factory acts on.
+ */
+export function isFactoryCommand(body: string | null | undefined, command: string): boolean {
+  return (body ?? "").split(/\r?\n/).some((line) => line.trim() === command);
+}
+
 export function loginKey(login: string): string {
   if (login === "github-actions") return "github-actions[bot]";
   if (login.startsWith("app/")) return `${login.slice(4)}[bot]`;

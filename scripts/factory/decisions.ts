@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { loadConfig, resolveRole } from "./config.mjs";
 import { blockNotice, failureFingerprint, latestBlockedBy, latestBlockReport, reportedBlockKind, runtimePin } from "./block-report.ts";
 import { attemptWindowStart, buildBudgetPin, issueAttemptsUsed } from "./issue-attempt.ts";
-import { loginKey } from "./verdict-ledger.ts";
+import { isFactoryCommand, loginKey } from "./verdict-ledger.ts";
 
 interface Comment { body?: string; author?: { login?: string } }
 // The decide job posts the unblock ack as its role identity (janitor → the
@@ -32,7 +32,7 @@ function unblockPublishers(): Set<string> {
 export function activeAttempts<T extends Comment>(comments: T[], owner: string): T[] {
   const publishers = new Set([...unblockPublishers()].map(loginKey));
   const resumed = comments.findLastIndex((comment: T) =>
-    (comment.author?.login === owner && comment.body?.trim() === "/factory resume") ||
+    (comment.author?.login === owner && isFactoryCommand(comment.body, "/factory resume")) ||
     (publishers.has(loginKey(comment.author?.login ?? "")) && (comment.body ?? "").includes("<!-- factory:unblocked:")));
   return comments.slice(resumed + 1);
 }
@@ -134,7 +134,7 @@ function main(): void {
       event.event === "labeled" && heldLabels.includes(event.label?.name ?? "")).at(-1);
     const since = lastBlock?.created_at ?? "";
     const decision = comments.findLast((comment: { body: string; created_at: string; user: { login: string } }) =>
-      comment.user.login === owner && comment.body.trim() === "/factory resume" && comment.created_at > since);
+      comment.user.login === owner && isFactoryCommand(comment.body, "/factory resume") && comment.created_at > since);
     // Parked on an unrelated blocker: the factory resumes it on its own once
     // the blocker Issue closes. No owner command, no decision block. A marker
     // belongs to the current hold iff no hold has ended after it: the park job

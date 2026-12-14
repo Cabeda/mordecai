@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { triageMode } from "../scripts/factory/config.mjs";
 import { TRIAGE_DECISION, TRIAGE_READY, triageAction } from "../scripts/factory/triage.ts";
+import { isFactoryCommand } from "../scripts/factory/verdict-ledger.ts";
 
 const owner = "Cabeda";
 const publishers = [owner, "convocados-factory[bot]"];
@@ -43,6 +44,13 @@ test("held labels and forged markers never offer", () => {
     assert.equal(decide("handle", [label], [assessed(TRIAGE_READY)]), "skip", label);
   }
   assert.equal(decide("handle", [], [{ author: "someone", body: TRIAGE_READY }]), "wait-assessment");
+});
+
+test("a factory command counts as its own line, not mid-sentence", () => {
+  assert.equal(isFactoryCommand("/factory resume", "/factory resume"), true);
+  assert.equal(isFactoryCommand("context\n/factory resume\n", "/factory resume"), true);
+  assert.equal(isFactoryCommand("please /factory resume this", "/factory resume"), false);
+  assert.equal(isFactoryCommand(null, "/factory resume"), false);
 });
 
 test("the latest assessment wins", () => {
