@@ -132,6 +132,13 @@ jobs:
           set -o pipefail
           node scripts/factory/queue-liveness.ts --pick | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Report all open issue routes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
+          FACTORY_BLOCKED_LABEL: ${{ vars.FACTORY_BLOCKED_LABEL }}
+        run: node scripts/factory/backlog-report.ts >> "$GITHUB_STEP_SUMMARY"
+
   janitor:
     environment: factory-publish
     # The factory is inert until its identity exists: no App id and no model
