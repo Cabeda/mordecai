@@ -145,7 +145,29 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
       .split(",").map((entry) => entry.trim()).filter(Boolean);
   }
 
+  const triage = config.autonomy?.triageMode;
+  if (triage !== undefined && !["off", "advise", "handle"].includes(triage)) {
+    throw new Error(`Invalid autonomy.triageMode: ${triage} (want off, advise, or handle)`);
+  }
+
   return config;
+}
+
+/**
+ * How far the factory may go in offering untriaged Issues to itself:
+ *   off     — never; a human applies the ready label (default).
+ *   advise  — assess and comment; the ready label is applied only after the
+ *             owner agrees on the Issue (`/factory agree`).
+ *   handle  — assess and offer automatically; only genuine owner choices
+ *             escalate, as a question, never as an offer.
+ * Legacy `promoteIssues: true` maps to handle for intake-on-open compat.
+ */
+export function triageMode(config = loadConfig()) {
+  const mode = config.autonomy?.triageMode;
+  if (mode !== undefined && !["off", "advise", "handle"].includes(mode)) {
+    throw new Error(`Invalid autonomy.triageMode: ${mode} (want off, advise, or handle)`);
+  }
+  return mode ?? (config.autonomy?.promoteIssues === true ? "handle" : "off");
 }
 
 export function loadConfig(file, sourceEnv = env) {

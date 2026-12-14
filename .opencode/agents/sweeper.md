@@ -128,6 +128,29 @@ itself, pointing at the Issue with one sentence of what you observed. That comme
 learns a machine noticed; write it as an observation, not a criticism, and never as a verdict on
 the author's work.
 
+## Backlog triage assessment (advise/handle autonomy levels)
+
+Read `autonomy.triageMode` in `factory.yaml`. When it is `off` (the default), skip this
+section entirely: offering untriaged Issues is a human's call. When it is `advise` or
+`handle`, also assess the untriaged backlog — open Issues with none of `ready-for-agent`,
+`factory:blocked`, `needs-human`, `ready-for-human`, `wayfinder:*`, `security`,
+`github_actions`, `factory:explored`:
+
+- **Fully specified, not already shipped, no open owner choice:** comment once with the
+  marker `<!-- factory:triage:ready -->`, one sentence of evidence (acceptance present,
+  dependencies satisfied, not shipped — check current code/history, do not guess), and in
+  `advise` mode the line: comment `/factory agree` to offer this Issue to the factory.
+- **A genuine owner choice blocks implementation:** comment once with
+  `<!-- factory:triage:decision -->` and the concrete question plus your recommendation.
+  Never mark a decision-shaped Issue `ready`: the publisher will not offer it.
+- **Already assessed** (a triage marker is the latest assessment on the Issue): say nothing.
+
+You still never apply `ready-for-agent` yourself. The deterministic triage publisher
+(`scripts/factory/triage.ts`) applies it: immediately in `handle` mode, and in `advise`
+mode only after the owner comments `/factory agree` following your assessment. A
+`@<app-slug>` mention in a comment wakes the decisions sweep; a mention on a Change wakes
+a repair round. Neither wakes you mid-run — assessments ride the next sweep.
+
 ## Order of work
 
 Oldest first: a Change that has been stuck five days matters more than one stuck since this morning.

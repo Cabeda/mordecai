@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig } from "./config.mjs";
+import { loadConfig, triageMode } from "./config.mjs";
+import { TRIAGE_READY } from "./triage.ts";
 
 type Issue = {
   state?: string;
@@ -51,7 +52,8 @@ function main() {
   if (event.action !== "opened" || typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0) return;
 
   const config = loadConfig();
-  if (config.autonomy?.promoteIssues !== true) return;
+  const mode = triageMode(config);
+  if (mode === "off") return;
   if (event.sender?.type !== "User" || event.sender?.login?.toLowerCase() !== config.owner?.toLowerCase()) return;
 
   const readyLabel = process.env.FACTORY_READY_LABEL || "ready-for-agent";
@@ -64,6 +66,13 @@ function main() {
   const decision = intakeDecision(issue, config.owner, readyLabel, blockedLabel);
   console.log(`Issue #${number}: ${decision}`);
   if (decision !== "queue") return;
+  if (mode === "advise") {
+    // Advise level: assess on the record and wait for the owner's agreement;
+    // the triage publisher applies the label only after `/factory agree`.
+    execFileSync("gh", ["api", `repos/${GITHUB_REPOSITORY}/issues/${number}/comments`,
+      "--method", "POST", "-f", `body=${TRIAGE_READY}\nSpec complete. Comment \`/factory agree\` to offer this Issue to the factory.`, "--silent"], { stdio: "inherit" });
+    return;
+  }
 
   execFileSync("gh", [
     "api", `repos/${GITHUB_REPOSITORY}/issues/${number}/labels`,
