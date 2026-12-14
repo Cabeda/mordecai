@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { loginKey } from "./verdict-ledger.ts";
 
-/** Reporting only: a category never grants a retry, clears a hold or changes merge authority. */
+/** Recovery evaluates the category alongside the hold and attempt history. */
 export type BlockKind = "technical" | "decision" | "unknown";
 
 export function ownerQuestion(raw: string | null | undefined): { question: string; recommendation: string } | null {
@@ -25,7 +25,7 @@ export function blockNotice(kind: BlockKind, owner: string, rawQuestion?: string
     const question = ownerQuestion(rawQuestion);
     return `${marker}\n@${owner} the handoff requests owner input. Review its concrete choice and recommendation, record your answer, then comment /factory resume.${question ? `\n\n**Question:** ${question.question}\n\n**Recommendation:** ${question.recommendation}` : ""}${context}`;
   }
-  if (kind === "technical") return `${marker}\n**Technical recovery required.** Inspect the linked run and retained work, fix the execution or validation failure, and revalidate within the existing budget. A technical failure does not establish a missing owner decision. An exhausted budget still requires an authenticated owner resume; this report grants no additional attempts.${context}`;
+  if (kind === "technical") return `${marker}\n**Technical recovery required.** Inspect the linked run and retained work, fix the execution or validation failure, and revalidate within the existing budget. A technical failure does not establish a missing owner decision. Recovery can reassess after a runtime change or authenticated owner resume.${context}`;
   return `${marker}\n@${owner} this hold has not been classified. Inspect its evidence: technical failures need diagnosis and recovery; an owner decision must state a concrete choice and recommendation. The label alone does not establish a missing decision. Existing hold, budget and owner-resume rules still apply.${context}`;
 }
 
@@ -86,4 +86,10 @@ export function runtimePin(value = process.env.FACTORY_RUNTIME_SHA || process.en
 
 export function failureFingerprint(message: string): string {
   return createHash("sha256").update(message.replace(/https?:\/\/\S+/g, "<url>").trim()).digest("hex").slice(0, 16);
+}
+
+export function technicalBlockNotice(owner: string, reason: string, revision = runtimePin()): string {
+  const notice = blockNotice("technical", owner);
+  const marker = `<!-- factory:diagnosis:${revision}:${failureFingerprint(reason)} -->`;
+  return notice.replace("\n", `\n${marker}\n`);
 }

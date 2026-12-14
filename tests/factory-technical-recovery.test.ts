@@ -5,14 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { failureFingerprint, technicalBlockNotice } from "../scripts/factory/block-report.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const blockedAt = "2026-01-03T10:00:00Z";
 const ready = ["ready-for-agent", "factory:blocked"];
 const publisher = "mordecai-factory[bot]";
 const pin = "a".repeat(40);
-const fingerprint = "b".repeat(16);
-const report = `<!-- factory:block:technical -->\n<!-- factory:diagnosis:${pin}:${fingerprint} -->\n\nDelivery failed.`;
+const problem = "Delivery failed.";
+const fingerprint = failureFingerprint(problem);
+const report = technicalBlockNotice("Cabeda", problem, pin);
 const comment = (body: string, login = publisher, created_at = blockedAt) => ({ body, created_at, user: { login } });
 
 function sweep(t: { after: (fn: () => void) => void }, options: {
@@ -21,6 +23,7 @@ function sweep(t: { after: (fn: () => void) => void }, options: {
   args?: string[];
   revision?: string;
   isPr?: boolean;
+  readyLabel?: string;
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "factory-recovery-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -47,7 +50,8 @@ if (args[0] === "api" && args[1] !== "--method") {
     cwd: root,
     encoding: "utf8",
     env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_GH_CALLS: log, GITHUB_OUTPUT: "",
-      GITHUB_REPOSITORY: "owner/repo", FACTORY_DECISION_TARGET: "59", FACTORY_RUNTIME_SHA: options.revision ?? pin },
+      GITHUB_REPOSITORY: "owner/repo", FACTORY_DECISION_TARGET: "59", FACTORY_RUNTIME_SHA: options.revision ?? pin,
+      FACTORY_READY_LABEL: options.readyLabel ?? "" },
   });
   assert.equal(result.status, 0, result.stderr);
   return { output: result.stdout.trim(), calls: readFileSync(log, "utf8") };
@@ -103,4 +107,22 @@ test("an exhausted issue gets one new attempt window for a known changed pin", t
   const updated = sweep(t, { comments, revision: "c".repeat(40) });
   assert.equal(updated.output, "resumed=true");
   assert.match(updated.calls, /factory:budget-build:/);
+});
+
+test("uses a consumer's configured ready label", t => {
+  assert.equal(sweep(t, { labels: ["approved-work", "factory:blocked"], readyLabel: "approved-work" }).output, "resumed=true");
+});
+
+test("a repeat after the new pin's renewal still escalates", t => {
+  const renewed = "c".repeat(40);
+  const recovery = `<!-- factory:technical-retry:76:${renewed}:${fingerprint} -->\n<!-- factory:budget-build:${renewed} -->`;
+  const comments = [
+    comment(recovery),
+    comment("<!-- factory:issue-attempt:59:2000:1 -->", "github-actions[bot]"),
+    comment(technicalBlockNotice("Cabeda", problem, renewed)),
+  ];
+  const retry = sweep(t, { comments, revision: renewed });
+  assert.equal(retry.output, "resumed=false");
+  assert.doesNotMatch(retry.calls, /labels\/factory%3Ablocked/);
+  assert.match(retry.calls, /same failure recurred/);
 });

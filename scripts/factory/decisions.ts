@@ -213,8 +213,9 @@ function main(): void {
     const fingerprint = diagnosis?.[2] ?? failureFingerprint(retryReport?.body.split("**Blocked.**").at(-1)?.split("\nRun:")[0] ?? "");
     const windowStart = technical ? attemptWindowStart(comments, owner, recoveryWriter) : 0;
     const priorRetries = recoveryComments.filter((comment: { id: number; body: string }) =>
-      comment.id > windowStart && /^<!-- factory:technical-retry:\d+:/.test(comment.body));
-    const used = Math.max(issueAttemptsUsed(String(issue.number), comments, windowStart), priorRetries.length);
+      comment.id >= windowStart && /^<!-- factory:technical-retry:\d+:/.test(comment.body));
+    const scheduled = priorRetries.filter((comment: { id: number }) => comment.id > windowStart).length;
+    const used = Math.max(issueAttemptsUsed(String(issue.number), comments, windowStart), scheduled);
     const repeated = priorRetries.some((comment: { body: string }) =>
       comment.body.split("\n")[0]?.endsWith(`:${revision}:${fingerprint} -->`));
     const buildChanged = !!diagnosis && diagnosis[1] !== "unknown" && revision !== "unknown" && diagnosis[1] !== revision;
