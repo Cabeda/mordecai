@@ -108,7 +108,11 @@ jobs:
         run: |
           mkdir -p context
           gh pr view "$PR" --repo "$GITHUB_REPOSITORY" \
-            --json number,headRefOid,baseRefOid,title,body,comments,reviews,statusCheckRollup,closingIssuesReferences > context/pr.json
+            --json number,headRefOid,baseRefOid,title,body,comments,reviews,statusCheckRollup,closingIssuesReferences > context/pr-full.json
+          # Bound deterministically before any size assertion: a long-lived
+          # Change accumulates comments until the raw capture can never fit
+          # and no review runs again (#2393). Most-recent comments survive.
+          node runtime/scripts/factory/bound-pr-json.mjs context/pr-full.json context/pr.json
           sha="$(jq -er .headRefOid context/pr.json)"
           base="$(jq -er .baseRefOid context/pr.json)"
           [[ "$sha" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[0-9a-f]{40}$ ]]
