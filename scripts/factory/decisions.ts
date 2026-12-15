@@ -170,7 +170,21 @@ function main(): void {
         .flatMap((comment: { body: string }) => [...comment.body.matchAll(/<!-- factory:unblocked:(\d+) -->/g)].map(match => Number(match[1])));
       blocker = acks.at(-1) ?? null;
     }
-    const blockerIssue = blocker ? get(`issues/${blocker}`)[0] : undefined;
+    // The blocker Issue can be deleted after the park marker was posted:
+    // gh then exits non-zero and execFileSync throws. Isolate the failure to
+    // the blocker-dependent branch instead of aborting the whole sweep: an
+    // unreachable blocker is never treated as closed (no auto-resume), but
+    // an explicit owner resume on this Change still falls through below.
+    let blockerIssue: { state?: string; labels?: Array<{ name: string }> } | undefined;
+    let blockerUnreachable = false;
+    if (blocker) {
+      try {
+        blockerIssue = get(`issues/${blocker}`)[0];
+      } catch {
+        blockerUnreachable = true;
+        console.error(`decisions: blocker #${blocker} for issue #${issue.number} unreachable; skipping blocker handling`);
+      }
+    }
     if (held && blocker && (!pending || unblocked || blockerIssue?.state === "closed")) {
         parked = true;
         if (blockerIssue?.state === "closed") {
@@ -194,6 +208,7 @@ function main(): void {
           }
           continue;
         }
+        if (blockerUnreachable && !decision) continue;
         // An open blocker is a parked wait, not an unclassified hold: the park
         // comment already said what is owed (auto-resume, or the owner when
         // escalated). Falling through would post a contradicting generic
