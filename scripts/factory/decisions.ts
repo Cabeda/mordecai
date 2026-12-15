@@ -170,7 +170,17 @@ function main(): void {
         .flatMap((comment: { body: string }) => [...comment.body.matchAll(/<!-- factory:unblocked:(\d+) -->/g)].map(match => Number(match[1])));
       blocker = acks.at(-1) ?? null;
     }
-    const blockerIssue = blocker ? get(`issues/${blocker}`)[0] : undefined;
+    // The blocker Issue can be deleted after the park marker was posted:
+    // gh then exits non-zero and execFileSync throws. Skip this Change for
+    // the sweep instead of aborting every later target with it.
+    let blockerIssue: { state?: string; labels?: Array<{ name: string }> } | undefined;
+    if (blocker) {
+      try {
+        blockerIssue = get(`issues/${blocker}`)[0];
+      } catch {
+        continue;
+      }
+    }
     if (held && blocker && (!pending || unblocked || blockerIssue?.state === "closed")) {
         parked = true;
         if (blockerIssue?.state === "closed") {
