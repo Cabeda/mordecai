@@ -200,20 +200,27 @@ function main(): void {
         // decision notice and let `--pick` target work that cannot move. An
         // explicit owner resume still falls through and clears the holds.
         if (blockerIssue?.state === "open" && !decision) {
-          // A blocker queued at park time may since have gained a waiting
-          // label admission skips. Re-check here and escalate once (deduped by
-          // the waiting-set fingerprint) instead of waiting forever beneath a
-          // stale "Queued for the factory" comment.
-          const waiting = waitingOnHumanLabels().filter(label =>
-            (blockerIssue.labels ?? []).some((current: { name: string }) => current.name === label));
-          if (waiting.length > 0 && !issue.labels.some(label => label.name === "needs-human")) {
+          // A blocker queued at park time may since have become unpickable —
+          // gained a waiting label admission skips, or lost the ready label.
+          // Re-check pickability here and escalate once (deduped by the reason
+          // fingerprint) instead of waiting forever beneath a stale
+          // "Queued for the factory" comment.
+          const blockerLabels = (blockerIssue.labels ?? []).map((current: { name: string }) => current.name);
+          const waiting = waitingOnHumanLabels().filter(label => blockerLabels.includes(label));
+          const readyLabel = process.env.FACTORY_READY_LABEL || "ready-for-agent";
+          const reasons = [...waiting];
+          if (!blockerLabels.includes(readyLabel)) reasons.push("missing-ready-label");
+          if (reasons.length > 0 && !issue.labels.some(label => label.name === "needs-human")) {
             if (pick) { targets.push(issue.number); continue; }
             if (!pendingOnly) {
-              const marker = `<!-- factory:blocker-waiting:${blocker}:${failureFingerprint(waiting.slice().sort().join(","))} -->`;
+              const marker = `<!-- factory:blocker-waiting:${blocker}:${failureFingerprint(reasons.slice().sort().join(","))} -->`;
               if (!comments.some((comment: { body: string; user: { login: string } }) =>
                 writerSet.has(comment.user.login) && comment.body.includes(marker))) {
+                const why = waiting.length > 0
+                  ? `now carries ${waiting.map(label => `\`${label}\``).join(", ")}, so the picker will not take it even though it is offered`
+                  : `no longer carries \`${readyLabel}\`, so the picker will not offer it`;
                 gh("issue", "comment", String(issue.number), "--repo", repo, "--body",
-                  `${marker}\n@${owner} blocker #${blocker} now carries ${waiting.map(label => `\`${label}\``).join(", ")}, so the picker will not take it even though it is offered. Clear the hold or fix it yourself; until then this Change cannot move.`);
+                  `${marker}\n@${owner} blocker #${blocker} ${why}. Clear the hold or fix it yourself; until then this Change cannot move.`);
               }
               gh("issue", "edit", String(issue.number), "--repo", repo, "--add-label", "needs-human");
             }

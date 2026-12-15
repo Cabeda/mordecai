@@ -488,6 +488,21 @@ test("a custom blocked label is the held label the sweep fetches and clears", (t
   assert.match(custom.calls, /labels\/needs-human/);
 });
 
+test("a queued blocker that loses its ready label is escalated by the sweep", (t) => {
+  const publisher = "github-actions[bot]";
+  const lost = sweep(false, {
+    labels: [{ name: "factory:blocked" }],
+    blockerLabels: [],
+    comments: [{ id: 1, body: "<!-- factory:blocked-by:#174 -->\n**Parked on an unrelated blocker.**\n**Queued for the factory.**", created_at: "2026-01-03T10:00:00Z", user: { login: publisher } }],
+  });
+  t.after(() => rmSync(lost.dir, { recursive: true, force: true }));
+  assert.equal(lost.output, "resumed=false");
+  assert.match(lost.calls, /factory:blocker-waiting:174:/);
+  assert.match(lost.calls, /no longer carries/);
+  assert.match(lost.calls, /"needs-human"/);
+  assert.doesNotMatch(lost.calls, /factory:decision:/);
+});
+
 test("a duplicate decide run does not strip the pending handoff after an unblocked ack", (t) => {
   const publisher = "github-actions[bot]";
   const held = sweep(true, {
