@@ -148,6 +148,11 @@ export type Admission = { run: boolean; reason: string };
 export const DEFAULT_WAITING_ON_HUMAN = ["needs-human", "factory:blocked"];
 export const DEFAULT_READY_LABEL = "ready-for-agent";
 
+/** The full waiting-on-human set for one deployment (custom blocked label included). */
+export function waitingOnHumanLabels(blockedLabel = process.env.FACTORY_BLOCKED_LABEL || "factory:blocked"): string[] {
+  return ["needs-human", "ready-for-human", "wayfinder:grilling", blockedLabel];
+}
+
 const AGENT_BRANCH = /^(factory|opencode)\//;
 
 export function isActionable(
@@ -422,7 +427,7 @@ function main(args: string[]): number {
   const activeHours = positive(flag(args, "--active-hours") ?? process.env.FACTORY_ACTIVE_HOURS, 2);
   const readyLabel = process.env.FACTORY_READY_LABEL || DEFAULT_READY_LABEL;
   const blockedLabel = process.env.FACTORY_BLOCKED_LABEL || "factory:blocked";
-  const waitingOnHuman = ["needs-human", "ready-for-human", "wayfinder:grilling", blockedLabel];
+  const waitingOnHuman = waitingOnHumanLabels(blockedLabel);
   // Lease claims are written by the admit job's GITHUB_TOKEN
   // (github-actions[bot]) or, in App-token templates, a configured identity.
   const trustedLeaseLogins = new Set<string>([

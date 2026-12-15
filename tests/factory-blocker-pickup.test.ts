@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { waitingOnHumanLabels } from "../scripts/factory/admission.ts";
 
 /**
  * #2406: the fix loop parked a Change on a blocker Issue it had filed itself,
@@ -151,8 +152,14 @@ if (args[0] === "issue" && args[1] === "list") {
 }
 `, { mode: 0o755 });
     writeFileSync(join(bin, "node"), `#!${process.execPath}
-if (process.env.PARK_OWNER_FAIL && process.argv.some(arg => arg.includes("loadConfig().owner"))) process.exit(1);
-process.stdout.write("Cabeda");
+const code = process.argv.join(" ");
+if (code.includes("waitingOnHumanLabels")) {
+  for (const label of ["needs-human", "ready-for-human", "wayfinder:grilling", process.env.FACTORY_BLOCKED_LABEL || "factory:blocked"]) console.log(label);
+} else if (process.env.PARK_OWNER_FAIL && code.includes("loadConfig().owner")) {
+  process.exit(1);
+} else {
+  process.stdout.write("Cabeda");
+}
 `, { mode: 0o755 });
     writeFileSync(join(bin, "sleep"), `#!${process.execPath}
 const fs = require("node:fs");
@@ -227,9 +234,12 @@ test("the park shell queues only a pickable blocker and escalates every other st
   assert.deepEqual(view, ["issue", "view", "77", "--repo", "owner/repo", "--json", "labels", "--jq", ".labels[].name"]);
   assert.ok(queued.timeouts.length > 0 && queued.timeouts.every(timeout => timeout[0] === "30s"), "every gh call is time-bounded");
 
-  const waiting = parkCase({ labels: ["ready-for-agent", "needs-human"] });
-  assert.match(waiting.comment, /@Cabeda #77 is waiting on a human \(needs-human\)/);
-  assert.deepEqual(waiting.labels, ["factory:blocked", "needs-human"]);
+  // Derived from the picker's own export: a new waiting label cannot drift.
+  for (const held of waitingOnHumanLabels()) {
+    const waiting = parkCase({ labels: ["ready-for-agent", held] });
+    assert.match(waiting.comment, new RegExp(`waiting on a human \\(${held.replace(":", "\\:")}\\)`));
+    assert.deepEqual(waiting.labels, ["factory:blocked", "needs-human"]);
+  }
 
   const unlabelled = parkCase({ labels: [] });
   assert.match(unlabelled.comment, /@Cabeda #77 is not in the ready queue/);
@@ -291,6 +301,8 @@ test("the park shell retries unreadable labels, then escalates as unknown instea
 /** Run the real decisions sweep against a fake `gh`, as the recovery tests do. */
 function sweep(blockerClosed: boolean, overrides: {
   labels?: Array<{ name: string }>;
+  blockerLabels?: Array<{ name: string }>;
+  mode?: "pick" | "write";
   events?: Array<{ id: number; event: string; label?: { name: string }; created_at: string }>;
   comments?: Array<{ id: number; body: string; created_at: string; user: { login: string } }>;
 } = {}) {
@@ -325,14 +337,14 @@ if (args[0] === "api" && args[1] !== "--method") {
   else {
     const blocker = endpoint.match(/issues\\/(\\d+)$/);
     if (blocker && blocker[1] !== "59") {
-      console.log(JSON.stringify([{ number: Number(blocker[1]), state: ${JSON.stringify(blockerClosed ? "closed" : "open")}, labels: [] }]));
+      console.log(JSON.stringify([{ number: Number(blocker[1]), state: ${JSON.stringify(blockerClosed ? "closed" : "open")}, labels: ${JSON.stringify(overrides.blockerLabels ?? [])} }]));
     } else {
       console.log(JSON.stringify([fixture.issue]));
     }
   }
 }
 `, { mode: 0o755 });
-  const result = spawnSync(process.execPath, ["scripts/factory/decisions.ts"], {
+  const result = spawnSync(process.execPath, ["scripts/factory/decisions.ts", ...(overrides.mode === "pick" ? ["--pick"] : [])], {
     cwd: root, encoding: "utf8",
     env: {
       ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_GH_CALLS: log, GITHUB_OUTPUT: "",
@@ -374,6 +386,40 @@ test("an owner resume still clears an escalated park whose blocker is open", (t)
   assert.match(resumed.calls, /labels\/needs-human/, "the escalation hold is cleared");
   assert.match(resumed.calls, /factory:resume-pending/, "the wake handoff is persisted");
   assert.doesNotMatch(resumed.calls, /factory:block:unknown/, "no generic reclassification replaces the resume");
+});
+
+test("a queued blocker that later gains a waiting label is escalated once by the sweep", (t) => {
+  const publisher = "github-actions[bot]";
+  const parkComment = { id: 1, body: "<!-- factory:blocked-by:#174 -->\n**Parked on an unrelated blocker.**\n**Queued for the factory.**", created_at: "2026-01-03T10:00:00Z", user: { login: publisher } };
+  const queuedOnly = [{ name: "factory:blocked" }];
+  const waitingBlocker = [{ name: "ready-for-agent" }, { name: "needs-human" }];
+
+  const picked = sweep(false, { mode: "pick", labels: queuedOnly, blockerLabels: waitingBlocker, comments: [parkComment] });
+  t.after(() => rmSync(picked.dir, { recursive: true, force: true }));
+  assert.equal(picked.output, "targets=[59]", "pick discovers the stale queued park read-only");
+  const pickCalls = picked.calls.trim().split("\n").map(line => JSON.parse(line) as string[]);
+  assert.equal(pickCalls.some(call => call[0] === "issue" && (call[1] === "comment" || call[1] === "edit")), false);
+
+  const escalated = sweep(false, { labels: queuedOnly, blockerLabels: waitingBlocker, comments: [parkComment] });
+  t.after(() => rmSync(escalated.dir, { recursive: true, force: true }));
+  assert.equal(escalated.output, "resumed=false");
+  assert.match(escalated.calls, /factory:blocker-waiting:174:/, "the escalation is announced with a dedupe marker");
+  assert.match(escalated.calls, /--add-label[^]]*needs-human|"needs-human"/, "the Change enters the owner lane");
+  assert.doesNotMatch(escalated.calls, /factory:decision:/, "no generic notice replaces the park narrative");
+  assert.doesNotMatch(escalated.calls, /factory:unblocked/, "the Change is not resumed");
+
+  const fingerprint = escalated.calls.match(/factory:blocker-waiting:174:([a-f0-9]+)/)?.[1];
+  assert.ok(fingerprint, "the escalation marker carries a fingerprint");
+  const waitingMarker = `<!-- factory:blocker-waiting:174:${fingerprint} -->`;
+  const again = sweep(false, {
+    labels: queuedOnly, blockerLabels: waitingBlocker,
+    comments: [parkComment, { id: 2, body: `${waitingMarker}\nAlready told.`, created_at: "2026-01-03T10:05:00Z", user: { login: publisher } }],
+  });
+  t.after(() => rmSync(again.dir, { recursive: true, force: true }));
+  const againCalls = again.calls.trim().split("\n").map(line => JSON.parse(line) as string[]);
+  assert.equal(againCalls.some(call => call[0] === "issue" && call[1] === "comment"), false, "the marker dedupes the notice");
+  assert.equal(againCalls.some(call => call[0] === "issue" && call[1] === "edit" && call.includes("needs-human")), true,
+    "the hold is re-applied even when the notice is deduped");
 });
 
 test("a duplicate decide run does not strip the pending handoff after an unblocked ack", (t) => {

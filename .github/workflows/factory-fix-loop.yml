@@ -667,7 +667,12 @@ jobs:
                 blocker_labels=""
                 [ "$attempt" = 3 ] || sleep "$((attempt * 2))"
               done
-              waiting_labels="$(printf '%s\n' needs-human ready-for-human wayfinder:grilling "$blocked_label")"
+              waiting_labels="$(node --input-type=module -e 'import {waitingOnHumanLabels} from "./scripts/factory/admission.ts"; for (const label of waitingOnHumanLabels()) console.log(label);' 2>"$HANDOFF_DIR/waiting.err")" || waiting_labels=""
+              if [ -z "$waiting_labels" ]; then
+                echo "::warning title=Waiting labels unavailable::using the built-in waiting list"
+                cat "$HANDOFF_DIR/waiting.err" >&2 || true
+                waiting_labels="$(printf '%s\n' needs-human ready-for-human wayfinder:grilling "$blocked_label")"
+              fi
               blocker_held=""
               while IFS= read -r label; do
                 [ -n "$label" ] || continue
