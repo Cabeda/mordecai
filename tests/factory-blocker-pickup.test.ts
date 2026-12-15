@@ -95,8 +95,8 @@ test("the parking branch escalates only when its blocker is not pickable", () =>
 
 /** Execute the real park shell (outer failure block through the park `fi`). */
 function parkCase(options: {
-  labels?: string[]; viewFailures?: number; hangView?: boolean; existingBlocker?: number;
-  readyLabel?: string; blockedLabel?: string; failOwner?: boolean;
+  labels?: string[]; viewFailures?: number; hangView?: boolean; failList?: boolean; failEditOnce?: boolean;
+  existingBlocker?: number; readyLabel?: string; blockedLabel?: string; failOwner?: boolean;
 }) {
   const start = workflow.indexOf('if [ "$ROUND_RESULT" != "success" ]; then');
   const end = workflow.indexOf("\n            # What failed decides who answers it", start);
@@ -118,6 +118,7 @@ const fixture = JSON.parse(process.env.PARK_FIXTURE);
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.PARK_CALLS, JSON.stringify(args) + "\\n");
 if (args[0] === "issue" && args[1] === "list") {
+  if (fixture.failList) { process.stderr.write("list lookup failed\\n"); process.exit(1); }
   console.log(fixture.existingBlocker ? String(fixture.existingBlocker) : "");
 } else if (args[0] === "issue" && args[1] === "create") {
   const body = fs.readFileSync(args[args.indexOf("--body-file") + 1], "utf8");
@@ -139,6 +140,12 @@ if (args[0] === "issue" && args[1] === "list") {
   const body = fs.readFileSync(args[args.indexOf("--body-file") + 1], "utf8");
   fs.appendFileSync(process.env.PARK_CALLS, JSON.stringify({ comment: body }) + "\\n");
 } else if (args[0] === "pr" && args[1] === "edit") {
+  if (fixture.failEditOnce) {
+    let tried = 0;
+    try { tried = Number(fs.readFileSync(process.env.PARK_EDITS, "utf8")); } catch {}
+    fs.writeFileSync(process.env.PARK_EDITS, String(tried + 1));
+    if (tried === 0) { process.stderr.write("edit failed\\n"); process.exit(1); }
+  }
 } else {
   throw new Error("Unexpected gh call: " + args.join(" "));
 }
@@ -169,28 +176,32 @@ child.on("exit", (code, signal) => { clearTimeout(timer); process.exit(code ?? (
         ...process.env, PATH: `${bin}:${process.env.PATH}`,
         GH_TOKEN: "fixture", GITHUB_REPOSITORY: "owner/repo", PR: "11", ROUND_RESULT: "failure",
         HANDOFF_DIR: ".factory-handoff", GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "1",
-        PARK_CALLS: calls, PARK_VIEWS: join(dir, "views.count"),
+        PARK_CALLS: calls, PARK_VIEWS: join(dir, "views.count"), PARK_EDITS: join(dir, "edits.count"),
         PARK_FIXTURE: JSON.stringify({
           labels: options.labels ?? [], viewFailures: options.viewFailures ?? 0,
-          hangView: options.hangView ?? false, existingBlocker: options.existingBlocker ?? null,
+          hangView: options.hangView ?? false, failList: options.failList ?? false,
+          failEditOnce: options.failEditOnce ?? false, existingBlocker: options.existingBlocker ?? null,
         }),
         FACTORY_READY_LABEL: options.readyLabel ?? "", FACTORY_BLOCKED_LABEL: options.blockedLabel ?? "",
         ...(options.failOwner ? { PARK_OWNER_FAIL: "1" } : {}),
         ...(options.hangView ? { PARK_TIMEOUT_FORCE_MS: "100" } : {}),
       },
     });
-    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     const entries = readFileSync(calls, "utf8").trim().split("\n")
       .map(line => JSON.parse(line) as string[] | { comment?: string; created?: string; sleep?: string[]; timeout?: string[] });
     const comments = entries.filter((entry): entry is { comment: string } => !Array.isArray(entry) && entry.comment !== undefined);
     const edits = entries.filter((entry): entry is string[] => Array.isArray(entry) && entry[0] === "pr" && entry[1] === "edit");
-    assert.equal(comments.length, 1, "exactly one park comment");
-    assert.equal(edits.length, 1, "exactly one label edit, then exit before generic handling");
     const combined = `${result.stdout}\n${result.stderr}`;
-    assert.doesNotMatch(combined, /FALLTHROUGH/, "the park branch exits");
+    if (!options.failList) {
+      assert.equal(result.status, 0, combined);
+      assert.equal(comments.length, 1, "exactly one park comment");
+      assert.equal(edits.length, options.failEditOnce ? 2 : 1, "label edit(s) only, then exit before generic handling");
+      assert.doesNotMatch(combined, /FALLTHROUGH/, "the park branch exits");
+    }
     return {
-      comment: comments[0].comment,
-      labels: edits[0].flatMap((arg, index) => edits[0][index - 1] === "--add-label" ? [arg] : []),
+      failed: result.status !== 0,
+      comment: comments[0]?.comment ?? "",
+      labels: (edits[0] ?? []).flatMap((arg, index) => edits[0][index - 1] === "--add-label" ? [arg] : []),
       created: entries.find((entry): entry is { created: string } => !Array.isArray(entry) && entry.created !== undefined)?.created,
       calls: entries.filter(Array.isArray) as string[][],
       sleeps: entries.flatMap(entry => !Array.isArray(entry) && entry.sleep !== undefined ? [entry.sleep] : []),
@@ -226,6 +237,29 @@ test("the park shell queues only a pickable blocker and escalates every other st
 
   const reused = parkCase({ labels: ["ready-for-agent"], existingBlocker: 77 });
   assert.equal(reused.created, undefined, "an open blocker is reused, not duplicated");
+
+  const customBlocked = parkCase({ labels: ["ready-for-agent", "custom:blocked"], blockedLabel: "custom:blocked" });
+  assert.match(customBlocked.comment, /waiting on a human \(custom:blocked\)/);
+  assert.deepEqual(customBlocked.labels, ["factory:blocked", "needs-human"]);
+
+  const retriedEdit = parkCase({ labels: [], failEditOnce: true });
+  assert.match(retriedEdit.comment, /not in the ready queue/);
+  assert.deepEqual(retriedEdit.labels, ["factory:blocked", "needs-human"]);
+  const editCalls = retriedEdit.calls.filter(call => call[0] === "pr" && call[1] === "edit");
+  assert.equal(editCalls.length, 2, "an idempotent label edit is retried once");
+  assert.deepEqual(editCalls[0], editCalls[1]);
+});
+
+test("the park shell refuses to file a duplicate when blocker lookup fails", () => {
+  const failed = parkCase({ labels: ["ready-for-agent"], failList: true });
+  assert.equal(failed.failed, true);
+  assert.equal(failed.comment, "");
+  assert.equal(failed.created, undefined);
+  assert.equal(failed.calls.some(call => call[0] === "issue" && call[1] === "create"), false);
+  assert.equal(failed.calls.filter(call => call[0] === "issue" && call[1] === "list").length, 2);
+  assert.deepEqual(failed.sleeps, [["2"]]);
+  assert.match(failed.combined, /::error title=Blocker lookup failed::/);
+  assert.match(failed.combined, /list lookup failed/);
 });
 
 test("the park shell retries unreadable labels, then escalates as unknown instead of unlabelled", () => {
@@ -323,6 +357,23 @@ test("a parked Change carrying both holds resumes and loses both when its blocke
   assert.notEqual(open.output, "resumed=true", "an open blocker never resumes the Change");
   assert.doesNotMatch(open.calls, /factory:decision:/, "an open park gets no generic decision notice");
   assert.doesNotMatch(open.calls, /factory:block:unknown/, "an open park is not reclassified as unclassified");
+});
+
+test("an owner resume still clears an escalated park whose blocker is open", (t) => {
+  const publisher = "github-actions[bot]";
+  const resumed = sweep(false, {
+    comments: [
+      { id: 1, body: "<!-- factory:blocked-by:#174 -->\nParked on an unrelated blocker.", created_at: "2026-01-03T10:00:00Z", user: { login: publisher } },
+      { id: 2, body: "/factory resume", created_at: "2026-01-03T10:02:00Z", user: { login: "Cabeda" } },
+    ],
+  });
+  t.after(() => rmSync(resumed.dir, { recursive: true, force: true }));
+  assert.equal(resumed.output, "resumed=true");
+  assert.match(resumed.calls, /factory:resuming:78/, "the resume is acknowledged");
+  assert.match(resumed.calls, /labels\/factory%3Ablocked/, "the park hold is cleared");
+  assert.match(resumed.calls, /labels\/needs-human/, "the escalation hold is cleared");
+  assert.match(resumed.calls, /factory:resume-pending/, "the wake handoff is persisted");
+  assert.doesNotMatch(resumed.calls, /factory:block:unknown/, "no generic reclassification replaces the resume");
 });
 
 test("a duplicate decide run does not strip the pending handoff after an unblocked ack", (t) => {

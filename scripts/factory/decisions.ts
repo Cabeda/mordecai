@@ -180,8 +180,9 @@ function main(): void {
         // An open blocker is a parked wait, not an unclassified hold: the park
         // comment already said what is owed (auto-resume, or the owner when
         // escalated). Falling through would post a contradicting generic
-        // decision notice and let `--pick` target work that cannot move.
-        if (blockerIssue?.state === "open") continue;
+        // decision notice and let `--pick` target work that cannot move. An
+        // explicit owner resume still falls through and clears the holds.
+        if (blockerIssue?.state === "open" && !decision) continue;
       }
     }
     const marker = `<!-- factory:decision:${lastBlock?.id ?? issue.number} -->`;
