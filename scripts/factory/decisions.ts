@@ -115,7 +115,9 @@ export function main(): void {
   const recoveryWriter = resolveRole(config, "janitor").login;
   const revision = runtimePin();
   const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
-  const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" }).trim();
+  const gh = (...args: string[]) => execFileSync("gh", args, {
+    encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+  }).trim();
   const get = (endpoint: string) => JSON.parse(gh("api", `repos/${repo}/${endpoint}`, "--paginate", "--slurp")).flat();
   const target = process.env.FACTORY_DECISION_TARGET ?? "";
   if (target && !/^[1-9]\d*$/.test(target)) throw new Error("FACTORY_DECISION_TARGET must be a positive issue number");
