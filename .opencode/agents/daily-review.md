@@ -40,7 +40,13 @@ permissions:
     resource: "daily/qa"
     effect: allow
   - action: subagent
+    resource: "daily/tester"
+    effect: allow
+  - action: subagent
     resource: "daily/security"
+    effect: allow
+  - action: subagent
+    resource: "daily/devops"
     effect: allow
   - action: subagent
     resource: "daily/sre"
@@ -290,7 +296,7 @@ Write a concise digest and pipe it to the digest script:
 node scripts/daily-review/digest.mjs <<'MD'
 ### 2026-10-26
 
-**Ran:** ux, architecture, qa, security, sre, product
+**Ran:** ux, architecture, qa, tester, security, devops, sre, product
 **Filed:** #123 [UX] …; #124 [Security] …
 **Deferred (cap):** [SRE] … — one line why
 **Duplicates:** #99 already covers …

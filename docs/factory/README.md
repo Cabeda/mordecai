@@ -295,7 +295,7 @@ Each step is independently shippable and ends with something you can watch work.
    orphan worktrees and stale states.
 6. **Reviewer** — the step that turns green into ready: Mission and Core Principles as
    criteria, Hard Block categories that only report, findings marked for the Fixer rather than fixed.
-   The diff's changed paths deterministically pick at most two `daily/*` expert lenses
+   The diff's changed paths deterministically pick at most three `daily/*` expert lenses
    (`scripts/factory/pick-lenses.mjs`: UI → ux, auth/server → security, API → qa, …); the Reviewer
    may consult exactly those, attributed by lens, and remains sole judge — the signed verdict
    path is unchanged. A UI-heavy Change no longer gets only a generalist read.

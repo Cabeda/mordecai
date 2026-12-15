@@ -33,10 +33,10 @@ export function verifyCore(agent, rules) {
   // The containment of the signed verdict rests on this: the Reviewer must
   // never consult a daily/* lens in its own workspace (a lens with shell
   // access there could forge `.factory-review/verdict`). Lenses run in the
-  // isolated `lenses` job instead — pin all six denials so re-admitting
+  // isolated `lenses` job instead — pin all eight denials so re-admitting
   // delegation fails the contract, not just the topology test.
   if (agent === "reviewer") {
-    checks.push(...["daily/ux", "daily/architecture", "daily/qa", "daily/security", "daily/sre", "daily/product"]
+    checks.push(...["daily/ux", "daily/architecture", "daily/qa", "daily/tester", "daily/security", "daily/devops", "daily/sre", "daily/product"]
       .map((lens) => ["subagent", lens, "deny"]));
   }
   return verifyRules(agent, rules, checks);

@@ -119,6 +119,8 @@ The **fingerprint** is the dedupe key: `role:file:symbol`, stable across runs. E
 Role-specific requirements enforced by the validator:
 
 - `ux`, `qa`, `security`: at least one `repro` step.
+- `tester`: the mutant or failure sequence plus the named test that should kill it.
+- `devops`: file:line binding/pin evidence plus the live variable state where it matters.
 - `sre`: at least one `measurement`.
 - `product`: at least two `research` entries and one `prototype` entry.
 
