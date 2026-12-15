@@ -1,8 +1,8 @@
 import { realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { DEFAULT_READY_LABEL, type IssueRef } from "./admission.ts";
-import { blockedLabel, loadConfig, resolveRole } from "./config.mjs";
+import { type IssueRef } from "./admission.ts";
+import { blockedLabel, loadConfig, readyLabel as deploymentReadyLabel, resolveRole } from "./config.mjs";
 import { activeAttempts } from "./decisions.ts";
 import { REVIEWED_MARKER, VERDICT_MARKER } from "./verdict-ledger.ts";
 import { formatFactoryStatus, type StatusPull, type StatusSnapshot } from "./status-view.ts";
@@ -111,7 +111,7 @@ function main(): void {
     reviewer: resolveRole(config, "reviewer").login.replace(/\[bot\]$/, ""),
     roundBudget: config.limits.attemptsPerTask,
     attemptWriters: [config.owner, "github-actions[bot]", resolveRole(config, "repairer").login, resolveRole(config, "integrator").login],
-    readyLabel: process.env.FACTORY_READY_LABEL || DEFAULT_READY_LABEL,
+    readyLabel: deploymentReadyLabel(),
     waitingLabels: ["needs-human", blockedLabel()],
   };
   console.log(formatFactoryStatus(fetchFactoryStatus(repo, policy), policy.waitingLabels));

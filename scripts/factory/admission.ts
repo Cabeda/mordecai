@@ -18,7 +18,7 @@
  * Prints `run` or `skip: <reason>`; with GITHUB_OUTPUT set, writes `run=` too.
  * Exit 0 either way: a skip is a decision, not a failure.
  */
-import { blockedLabel, loadConfig } from "./config.mjs";
+import { blockedLabel, loadConfig, readyLabel as deploymentReadyLabel } from "./config.mjs";
 import { issueHasOwnerOffer } from "./issue-authority.ts";
 import { parseAttempt, type Reservation } from "./issue-attempt.ts";
 import { loginKey } from "./verdict-ledger.ts";
@@ -425,7 +425,7 @@ function main(args: string[]): number {
     value && Number(value) > 0 ? Number(value) : fallback;
   const maxInFlight = positive(flag(args, "--max") ?? process.env.FACTORY_MAX_IN_FLIGHT, loadConfig().limits.concurrentChanges);
   const activeHours = positive(flag(args, "--active-hours") ?? process.env.FACTORY_ACTIVE_HOURS, 2);
-  const readyLabel = process.env.FACTORY_READY_LABEL || DEFAULT_READY_LABEL;
+  const readyLabel = deploymentReadyLabel();
   const deploymentBlockedLabel = blockedLabel();
   const waitingOnHuman = waitingOnHumanLabels(deploymentBlockedLabel);
   // Lease claims are written by the admit job's GITHUB_TOKEN
