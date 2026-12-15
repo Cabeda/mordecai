@@ -172,3 +172,25 @@ test("bootstrap accepts the owner-approved change cap but never auto-merges a on
   assert.ok(setupProblems(withLimits({ concurrentChanges: 2 }, { mergeTwoWayDoors: true }), rules, 123)
     .some((problem) => problem.includes("at least one active change")));
 });
+
+test("doctor delivery labels resolve through the configured ready/blocked labels", () => {
+  // DELIVERY_LABELS is evaluated at import time, so each env shape needs a
+  // fresh process.
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const labels = (env: Record<string, string>) => {
+    const result = spawnSync(process.execPath, [
+      "--input-type=module", "-e",
+      'import { DELIVERY_LABELS } from "./scripts/factory/doctor.mjs"; console.log(DELIVERY_LABELS.join(","));',
+    ], { cwd: root, encoding: "utf8", env: { ...process.env, ...env } });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  assert.equal(
+    labels({ FACTORY_READY_LABEL: " custom-ready ", FACTORY_BLOCKED_LABEL: " custom:blocked " }),
+    "custom-ready,factory:review,custom:blocked,needs-human",
+  );
+  assert.equal(
+    labels({ FACTORY_READY_LABEL: "   ", FACTORY_BLOCKED_LABEL: "   " }),
+    "ready-for-agent,factory:review,factory:blocked,needs-human",
+  );
+});
