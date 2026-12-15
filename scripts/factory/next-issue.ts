@@ -13,11 +13,11 @@ import { appendFileSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig } from "./config.mjs";
+import { blockedLabel, loadConfig } from "./config.mjs";
 import { ledgerWriters } from "./decisions.ts";
 
 export const QUEUED = "factory:explored";
-export const BLOCKED = "factory:blocked";
+export const BLOCKED = blockedLabel();
 export const HUMAN_QUEUE = "ready-for-agent";
 /** The Claim comment, exactly as `janitor.md` and the Factory write it. */
 export const CLAIM = "factory: claiming";

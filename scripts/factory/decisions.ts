@@ -2,7 +2,7 @@ import { hasOwnerMergeNotice } from "./owner-merge.ts";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { loadConfig, resolveRole } from "./config.mjs";
+import { blockedLabel, loadConfig, resolveRole } from "./config.mjs";
 import { blockNotice, failureFingerprint, latestBlockedBy, latestBlockReport, reportedBlockKind, runtimePin } from "./block-report.ts";
 import { waitingOnHumanLabels } from "./admission.ts";
 import { attemptWindowStart, buildBudgetPin, issueAttemptsUsed } from "./issue-attempt.ts";
@@ -103,7 +103,7 @@ function main(): void {
   const pendingOnly = process.argv.includes("--pending");
   const complete = process.argv.includes("--complete");
   if (complete && !target) throw new Error("Completing a resume requires FACTORY_DECISION_TARGET");
-  const heldLabels = ["factory:blocked", "needs-human"];
+  const heldLabels = [...new Set([blockedLabel(), "needs-human"])];
   const pendingLabel = "factory:resume-pending";
   const trackedLabels = [...heldLabels, pendingLabel];
   const blocked = new Map<number, { number: number; state: string; labels: Array<{ name: string }>; pull_request?: object }>();
@@ -292,7 +292,7 @@ function main(): void {
         gh("issue", "comment", String(issue.number), "--repo", repo, "--body",
           `${marker}${renewal}\nRetrying technical failure ${fingerprint} on runtime ${revision}. ${used}/${config.limits.attemptsPerTask} attempts used.`);
       }
-      removeLabel("factory:blocked");
+      removeLabel(blockedLabel());
       resumed = true;
       continue;
     }

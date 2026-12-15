@@ -15,12 +15,12 @@
  * on it with `&&`.
  */
 import { netAttempts } from "./decisions.ts";
-import { loadConfig } from "./config.mjs";
+import { blockedLabel, loadConfig } from "./config.mjs";
 import { execFileSync } from "node:child_process";
 
 const GATE_ATTEMPTS = loadConfig().limits.attemptsPerTask;
 const ISSUE_ATTEMPTS = 6;
-const BLOCKED_LABEL = "factory:blocked";
+const BLOCKED_LABEL = blockedLabel();
 const ATTEMPT_MARKER = "factory: attempt";
 /** Resolved on first use: importing this module must not shell out to `gh`. */
 let repositoryCache: string | null = null;

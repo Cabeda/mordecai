@@ -602,7 +602,6 @@ jobs:
           REPAIR_STATE: ${{ needs.ledger.outputs.state }}
           FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
           FACTORY_BLOCKED_LABEL: ${{ vars.FACTORY_BLOCKED_LABEL }}
-          FACTORY_OWNER: ${{ vars.FACTORY_OWNER }}
         run: |
           set -euo pipefail
           set +e
@@ -659,21 +658,19 @@ jobs:
               fi
               owner=""
               if ! owner="$(timeout 30s node --input-type=module -e 'import {loadConfig} from "./scripts/factory/config.mjs"; process.stdout.write(loadConfig().owner)' 2>"$HANDOFF_DIR/owner.err")"; then
-                owner=""
-                echo "::warning title=Owner lookup failed::config owner missing; escalating without a mention"
+                owner="${GITHUB_REPOSITORY_OWNER:-}"
+                echo "::warning title=Owner lookup failed::config owner missing; falling back to the repository owner"
                 cat "$HANDOFF_DIR/owner.err" >&2 || true
               fi
               mention="${owner:+@$owner }"
               ready_label="${FACTORY_READY_LABEL:-ready-for-agent}"
+              blocked_label="${FACTORY_BLOCKED_LABEL:-factory:blocked}"
               # A blocker the picker can already see drains on its own. Mirror
               # admission.ts: it also skips an Issue carrying a waiting label,
               # even when that Issue is offered (ready), so the park would stall.
               # A failed read is retried with linear backoff, then escalated as
               # unknown rather than described as unlabelled (#2406: the park
-              # used to promise the owner need not act). The hold labels on the
-              # PR stay factory:blocked/needs-human because decisions.ts and
-              # next-fix.ts hardcode them, even when the blocker picker uses a
-              # configured FACTORY_BLOCKED_LABEL.
+              # used to promise the owner need not act).
               blocker_labels=""
               labels_known=0
               for attempt in 1 2 3; do
@@ -724,11 +721,11 @@ jobs:
               if [ -f "$HANDOFF_DIR/reply.md" ]; then cat "$HANDOFF_DIR/reply.md" >> "$HANDOFF_DIR/decision.md"; fi
               timeout 30s gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$HANDOFF_DIR/decision.md"
               if [ -n "$escalate" ]; then
-                timeout 30s gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label factory:blocked --add-label needs-human \
-                  || timeout 30s gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label factory:blocked --add-label needs-human
+                timeout 30s gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$blocked_label" --add-label needs-human \
+                  || timeout 30s gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$blocked_label" --add-label needs-human
               else
-                timeout 30s gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label factory:blocked \
-                  || timeout 30s gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label factory:blocked
+                timeout 30s gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$blocked_label" \
+                  || timeout 30s gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$blocked_label"
               fi
               exit 0
             fi

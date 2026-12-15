@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { CLOSING_KEYWORD } from "../check-pr-closing-keyword.mjs";
 import { blockKind, blockNotice, technicalBlockNotice, type BlockKind } from "./block-report.ts";
 import { changesetMarker } from "./changeset.ts";
-import { loadConfig } from "./config.mjs";
+import { blockedLabel, loadConfig } from "./config.mjs";
 import { reportDefect, upstreamFeedbackEnabled, type ReportKind } from "./upstream-report.ts";
 
 export type Status = "review" | "blocked";
@@ -204,9 +204,9 @@ function main(): number {
       runUrl ? `Run: ${runUrl}` : "",
     ].filter(Boolean).join("\n\n"));
     try {
-      gh(["issue", "edit", String(issue), "--repo", repo, "--add-label", "factory:blocked"]);
+      gh(["issue", "edit", String(issue), "--repo", repo, "--add-label", blockedLabel()]);
     } catch {
-      console.error("Could not label the Issue factory:blocked.");
+      console.error("Could not label the Issue blocked.");
     }
     return 0;
   };

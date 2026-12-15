@@ -19,7 +19,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { loadConfig } from "./config.mjs";
+import { blockedLabel, loadConfig } from "./config.mjs";
 import {
   buildReadinessLedger, fetchIssueInput,
   type AdmissionEvidence, type GhRunner, type IssueLedgerInput, type LedgerRecord,
@@ -231,7 +231,7 @@ export function buildLiveReport(input: LiveEvidenceInput): LiveEvidenceReport {
     const result = cohort.issues.find((i) => i.issue === assembled.input.issue) ?? own;
     // The chosen PR is the cohort's, never simply the first linked one.
     const pr = assembled.prs.find((p) => p.number === own?.prNumber) ?? assembled.prs[0] ?? null;
-    const blocked = assembled.labels.includes("factory:blocked");
+    const blocked = assembled.labels.includes(blockedLabel());
     const deliveredMerged = ["delivered-timely", "delivered-late", "delivered-with-rescue"].includes(result?.outcome ?? "") && pr?.mergedAt;
     const { action, actor } = deliveredMerged
       ? { action: "merged — close-out/follow-up only", actor: "none" as const }

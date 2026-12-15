@@ -73,6 +73,11 @@ function parseCount(sourceEnv, name, minimum) {
   return Number.parseInt(raw, 10);
 }
 
+/** The deployment's blocked-hold label (custom via FACTORY_BLOCKED_LABEL). */
+export function blockedLabel(sourceEnv = env) {
+  return present(sourceEnv.FACTORY_BLOCKED_LABEL) ? String(sourceEnv.FACTORY_BLOCKED_LABEL).trim() : "factory:blocked";
+}
+
 /**
  * Layer 1: FACTORY_* env overrides on top of the loaded file config.
  * Empty values count as unset (unbound GitHub variables arrive as "").

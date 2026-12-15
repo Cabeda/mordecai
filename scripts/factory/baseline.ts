@@ -10,7 +10,7 @@
  * records the pilot step. Repeat after each cap change to compare.
  */
 import { reportedBlockKind, type BlockKind } from "./block-report.ts";
-import { loadConfig, resolveRole } from "./config.mjs";
+import { blockedLabel, loadConfig, resolveRole } from "./config.mjs";
 import { execFileSync } from "node:child_process";
 
 export interface BaselinePR {
@@ -210,7 +210,7 @@ function main(args: string[]): number {
     "--json", "number,createdAt,labels",
   ]);
   const blockedIssues = gh<BaselineIssue[]>([
-    "issue", "list", "--state", "open", "--label", "factory:blocked", "--limit", "200",
+    "issue", "list", "--state", "open", "--label", blockedLabel(), "--limit", "200",
     "--json", "number,createdAt,labels",
   ]);
   const config = loadConfig();
@@ -220,7 +220,7 @@ function main(args: string[]): number {
     const events = gh<Array<Array<{ event: string; created_at: string; label?: { name: string } }>>>([
       "api", `repos/{owner}/{repo}/issues/${issue.number}/events?per_page=100`, "--paginate", "--slurp",
     ]).flat();
-    const since = events.findLast(event => event.event === "labeled" && event.label?.name === "factory:blocked")?.created_at;
+    const since = events.findLast(event => event.event === "labeled" && event.label?.name === blockedLabel())?.created_at;
     if (!since) continue;
     const comments = gh<Array<Array<{ body: string; created_at: string; user: { login: string } }>>>([
       "api", `repos/{owner}/{repo}/issues/${issue.number}/comments?per_page=100`, "--paginate", "--slurp",

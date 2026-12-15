@@ -90,7 +90,7 @@ test("the parking branch escalates only when its blocker is not pickable", () =>
   assert.match(branch, /@\$owner/, "an unpickable blocker names the configured owner");
   assert.match(branch, /--add-label needs-human/, "and enters the owner's needs-human lane");
   assert.doesNotMatch(branch, /no owner action needed/, "the parked state may not claim it needs no owner");
-  assert.match(workflow, /FACTORY_OWNER: \$\{\{ vars\.FACTORY_OWNER \}\}/, "the owner override reaches loadConfig");
+  assert.doesNotMatch(workflow, /FACTORY_OWNER: \$\{\{ vars\.FACTORY_OWNER \}\}/, "the park resolves the owner from factory.yaml only, matching every other loadConfig consumer");
   assert.match(workflow, /FACTORY_BLOCKED_LABEL: \$\{\{ vars\.FACTORY_BLOCKED_LABEL \}\}/, "the picker's blocked label reaches the park");
 });
 
@@ -191,7 +191,7 @@ child.on("exit", (code, signal) => { clearTimeout(timer); process.exit(code ?? (
       cwd: dir, encoding: "utf8",
       env: {
         ...process.env, PATH: `${bin}:${process.env.PATH}`,
-        GH_TOKEN: "fixture", GITHUB_REPOSITORY: "owner/repo", PR: "11", ROUND_RESULT: "failure",
+        GH_TOKEN: "fixture", GITHUB_REPOSITORY: "owner/repo", GITHUB_REPOSITORY_OWNER: "Cabeda", PR: "11", ROUND_RESULT: "failure",
         HANDOFF_DIR: ".factory-handoff", GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "1",
         PARK_CALLS: calls, PARK_VIEWS: join(dir, "views.count"), PARK_EDITS: join(dir, "edits.count"), PARK_CREATED: join(dir, "created.landed"),
         PARK_ADMISSION: join(root, "scripts/factory/admission.ts"),
@@ -265,7 +265,7 @@ test("the park shell queues only a pickable blocker and escalates every other st
 
   const customBlocked = parkCase({ labels: ["ready-for-agent", "custom:blocked"], blockedLabel: "custom:blocked" });
   assert.match(customBlocked.comment, /waiting on a human \(custom:blocked\)/);
-  assert.deepEqual(customBlocked.labels, ["factory:blocked", "needs-human"]);
+  assert.deepEqual(customBlocked.labels, ["custom:blocked", "needs-human"]);
 
   const retriedEdit = parkCase({ labels: [], failEditOnce: true });
   assert.match(retriedEdit.comment, /not in the ready queue/);
@@ -322,8 +322,7 @@ test("the park shell retries unreadable labels, then escalates as unknown instea
   assert.deepEqual(waitingDown.labels, ["factory:blocked", "needs-human"]);
 
   const noOwner = parkCase({ labels: [], failOwner: true });
-  assert.match(noOwner.comment, /#77 is not in the ready queue/);
-  assert.doesNotMatch(noOwner.comment, /@Cabeda/);
+  assert.match(noOwner.comment, /@Cabeda #77 is not in the ready queue/, "the repository owner is the fallback mention");
   assert.match(noOwner.combined, /::warning title=Owner lookup failed::/);
   assert.deepEqual(noOwner.labels, ["factory:blocked", "needs-human"]);
 });
@@ -467,7 +466,7 @@ test("pick targets an owner-resumed open park and a custom-blocked waiting block
   assert.equal(resumeCalls.some(call => call[0] === "issue" && (call[1] === "comment" || call[1] === "edit")), false);
 
   const custom = sweep(false, {
-    labels: [{ name: "factory:blocked" }],
+    labels: [{ name: "custom:blocked" }],
     blockerLabels: [{ name: "ready-for-agent" }, { name: "custom:blocked" }],
     envBlockedLabel: "custom:blocked",
     comments: [comments[0]],
@@ -475,6 +474,17 @@ test("pick targets an owner-resumed open park and a custom-blocked waiting block
   t.after(() => rmSync(custom.dir, { recursive: true, force: true }));
   assert.match(custom.calls, /factory:blocker-waiting:174:/, "the configured blocked label counts as waiting");
   assert.match(custom.calls, /"needs-human"/, "the Change enters the owner lane");
+});
+
+test("a custom blocked label is the held label the sweep fetches and clears", (t) => {
+  const custom = sweep(true, {
+    labels: [{ name: "custom:blocked" }, { name: "needs-human" }],
+    envBlockedLabel: "custom:blocked",
+  });
+  t.after(() => rmSync(custom.dir, { recursive: true, force: true }));
+  assert.equal(custom.output, "resumed=true");
+  assert.match(custom.calls, /labels\/custom%3Ablocked/, "the custom hold is removed on blocker close");
+  assert.match(custom.calls, /labels\/needs-human/);
 });
 
 test("a duplicate decide run does not strip the pending handoff after an unblocked ack", (t) => {
