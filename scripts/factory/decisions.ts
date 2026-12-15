@@ -4,6 +4,7 @@ import { appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { loadConfig, resolveRole } from "./config.mjs";
 import { blockNotice, failureFingerprint, latestBlockedBy, latestBlockReport, reportedBlockKind, runtimePin } from "./block-report.ts";
+import { waitingOnHumanLabels } from "./admission.ts";
 import { attemptWindowStart, buildBudgetPin, issueAttemptsUsed } from "./issue-attempt.ts";
 import { isFactoryCommand, loginKey } from "./verdict-ledger.ts";
 
@@ -177,6 +178,32 @@ function main(): void {
           }
           continue;
         }
+        // An open blocker is a parked wait, not an unclassified hold: the park
+        // comment already said what is owed (auto-resume, or the owner when
+        // escalated). Falling through would post a contradicting generic
+        // decision notice and let `--pick` target work that cannot move. An
+        // explicit owner resume still falls through and clears the holds.
+        if (blockerIssue?.state === "open" && !decision) {
+          // A blocker queued at park time may since have gained a waiting
+          // label admission skips. Re-check here and escalate once (deduped by
+          // the waiting-set fingerprint) instead of waiting forever beneath a
+          // stale "Queued for the factory" comment.
+          const waiting = waitingOnHumanLabels().filter(label =>
+            (blockerIssue.labels ?? []).some((current: { name: string }) => current.name === label));
+          if (waiting.length > 0 && !issue.labels.some(label => label.name === "needs-human")) {
+            if (pick) { targets.push(issue.number); continue; }
+            if (!pendingOnly) {
+              const marker = `<!-- factory:blocker-waiting:${blocker}:${failureFingerprint(waiting.slice().sort().join(","))} -->`;
+              if (!comments.some((comment: { body: string; user: { login: string } }) =>
+                writerSet.has(comment.user.login) && comment.body.includes(marker))) {
+                gh("issue", "comment", String(issue.number), "--repo", repo, "--body",
+                  `${marker}\n@${owner} blocker #${blocker} now carries ${waiting.map(label => `\`${label}\``).join(", ")}, so the picker will not take it even though it is offered. Clear the hold or fix it yourself; until then this Change cannot move.`);
+              }
+              gh("issue", "edit", String(issue.number), "--repo", repo, "--add-label", "needs-human");
+            }
+          }
+          continue;
+        }
       }
     }
     const marker = `<!-- factory:decision:${lastBlock?.id ?? issue.number} -->`;
@@ -265,9 +292,12 @@ function main(): void {
       continue;
     }
     // A prior dispatch can fail after the hold has been cleared. Keep its
-    // marker and pending label so the scheduled wake can recover it.
-    if (pending && !held && alreadyScheduled) continue;
-    if (pending) removeLabel(pendingLabel); // A newer block invalidated the old handoff.
+    // marker and pending label so the scheduled wake can recover it. An
+    // `unblocked` ack is the same durable handoff: a duplicate decide run
+    // (the two holds label in two events) must not strip the pending label
+    // between the first decide and its wake.
+    if (pending && !held && (alreadyScheduled || unblocked)) continue;
+    if (pending && !unblocked) removeLabel(pendingLabel); // A newer block invalidated the old handoff.
     if (escalate) {
       const why = repeated ? "the same failure recurred on this runtime" : "the attempt budget is exhausted";
       gh("issue", "comment", String(issue.number), "--repo", repo, "--body",
