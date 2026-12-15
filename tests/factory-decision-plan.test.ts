@@ -483,6 +483,40 @@ process.stderr.write("unexpected: " + args.join(" ") + "\\n"); process.exit(1);
   assert.doesNotMatch(calls, /\/pulls\//);
 });
 
+test("orchestration: a pulls failure on a needs-human PR falls back to a facts-free notice and pick target", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-decisions-pullfail-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "calls");
+  writeFileSync(log, "");
+  writeFileSync(join(dir, "gh"), `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
+if (args[0] === "issue" || args[0] === "label") process.exit(0);
+const endpoint = args[1] ?? "";
+if (endpoint.includes("/pulls/")) { process.stderr.write("pulls failure\\n"); process.exit(1); }
+if (endpoint.includes("/comments?")) { console.log(JSON.stringify([[{ id: 1, body: "No decision yet", user: { login: "stranger" }, created_at: "2026-01-03T10:02:00Z" }]])); process.exit(0); }
+if (endpoint.includes("/events?")) { console.log(JSON.stringify([[{ id: 501, event: "labeled", label: { name: "needs-human" }, created_at: "2026-01-03T10:00:00Z" }]])); process.exit(0); }
+if (endpoint.endsWith("/issues/59")) { console.log(JSON.stringify([[{ number: 59, state: "open", pull_request: {}, labels: [{ name: "needs-human" }] }]])); process.exit(0); }
+process.stderr.write("unexpected: " + args.join(" ") + "\\n"); process.exit(1);
+`, { mode: 0o700 });
+  const run = (extra: string[]) => spawnSync(process.execPath, ["scripts/factory/decisions.ts", ...extra], {
+    cwd: root, encoding: "utf8",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, GITHUB_REPOSITORY: "owner/repo",
+      FACTORY_DECISION_TARGET: "59", GITHUB_OUTPUT: "", FACTORY_RUNTIME_SHA: "a".repeat(40),
+      FACTORY_READY_LABEL: "", FACTORY_BLOCKED_LABEL: "" },
+  });
+  const picked = run(["--pick"]);
+  assert.equal(picked.status, 0, picked.stderr);
+  assert.equal(picked.stdout.trim(), "targets=[59]");
+  const written = run([]);
+  assert.equal(written.status, 0, written.stderr);
+  assert.equal(written.stdout.trim(), "resumed=false");
+  const calls = readFileSync(log, "utf8");
+  assert.match(calls, /"issue","comment","59"/);
+  assert.doesNotMatch(calls, /State when this hold was posted/);
+});
+
 // ── Crash-injection property tests ─────────────────────────────────────────
 function clone(raw: RawObservation): RawObservation {
   return {

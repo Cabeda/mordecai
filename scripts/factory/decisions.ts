@@ -180,7 +180,12 @@ export function main(): void {
         (withoutPull.blockerIssue?.state === "open" && !withoutPull.decision)));
     let pull: DecisionPull | undefined;
     if (issue.pull_request && mode !== "pending" && withoutPull.ownerMergeEligible && !withoutPull.decision && !blockerShortCircuits) {
-      pull = get(`pulls/${issue.number}`)[0] as DecisionPull;
+      try {
+        pull = get(`pulls/${issue.number}`)[0] as DecisionPull;
+      } catch {
+        // Unavailable PR metadata must not abort the sweep: treat the notice
+        // as unrecognized and post the facts-free notice/pick target.
+      }
     }
     let observed = observeDecision({ issue, comments, events, blocker, pull }, context);
     let decision = planDecision(observed, context, mode);
