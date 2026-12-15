@@ -317,7 +317,8 @@ test("the park shell retries unreadable labels, then escalates as unknown instea
   assert.equal(hung.timeouts.filter(timeout => timeout[2] === "issue" && timeout[3] === "view").length, 3);
 
   const waitingDown = parkCase({ labels: ["ready-for-agent"], failWaiting: true });
-  assert.match(waitingDown.comment, /labels could not be read after 3 attempts/, "a failed wait-set derivation escalates as unknown, never queues");
+  assert.match(waitingDown.comment, /waiting labels could not be derived/, "a failed wait-set derivation escalates as unknown, never queues");
+  assert.doesNotMatch(waitingDown.comment, /labels could not be read after 3 attempts/);
   assert.match(waitingDown.combined, /Waiting labels unavailable/);
   assert.deepEqual(waitingDown.labels, ["factory:blocked", "needs-human"]);
 
@@ -515,6 +516,7 @@ test("a crash after the unblocked ack still completes on the next sweep", (t) =>
   const blockedAt = "2026-01-03T10:00:00Z";
   writeFileSync(statePath, JSON.stringify({
     failRemoveOnce: true,
+    clock: 2,
     issue: { number: 59, state: "open", pull_request: {}, labels: [{ name: "factory:blocked" }, { name: "needs-human" }] },
     comments: [{ id: 1, body: "<!-- factory:blocked-by:#174 -->\nParked on an unrelated blocker.", created_at: blockedAt, user: { login: publisher } }],
     events: [
@@ -531,13 +533,15 @@ fs.appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
 const endpoint = args.find(arg => arg.startsWith("repos/")) ?? "";
 if (args.includes("DELETE")) {
   const label = decodeURIComponent(endpoint.split("/").at(-1));
-  if (state.failRemoveOnce && label === "factory:blocked") {
+  if (state.failRemoveOnce && label === "needs-human") {
     state.failRemoveOnce = false;
     save();
     process.stderr.write("simulated label removal failure\\n");
     process.exit(1);
   }
   state.issue.labels = state.issue.labels.filter(item => item.name !== label);
+  state.events.push({ id: 200 + state.clock, event: "unlabeled", label: { name: label }, created_at: "2026-01-03T10:0" + state.clock + ":00Z" });
+  state.clock += 1;
   save();
 } else if (args[0] === "api") {
   if (endpoint.includes("/comments?")) console.log(JSON.stringify([state.comments]));
@@ -570,7 +574,7 @@ if (args.includes("DELETE")) {
   assert.notEqual(first.status, 0, "the injected removal failure surfaces");
   const midway = JSON.parse(readFileSync(statePath, "utf8"));
   assert.deepEqual(midway.issue.labels.map((label: { name: string }) => label.name).sort(),
-    ["factory:blocked", "factory:resume-pending", "needs-human"]);
+    ["factory:resume-pending", "needs-human"]);
   assert.equal(midway.comments.filter((comment: { body: string }) => comment.body.includes("factory:unblocked:174")).length, 1);
 
   const second = run();

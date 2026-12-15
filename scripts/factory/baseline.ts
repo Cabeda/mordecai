@@ -183,7 +183,7 @@ export function renderBaseline(b: Baseline): string {
     `| Open factory PRs | ${b.openFactoryPrs} |`,
     `| Open PRs waiting on owner (\`needs-human\`) | ${b.ownerWaitingPrs} |`,
     `| Ready queue depth / oldest age (d) | ${b.readyQueueDepth} / ${fmt(b.readyOldestAgeDays, 2)} |`,
-    `| Blocked issues (\`factory:blocked\`) | ${b.blockedIssues} |`,
+    `| Blocked issues (\`${blockedLabel()}\`) | ${b.blockedIssues} |`,
     ...Object.entries(b.holds ?? {}).map(([kind, hold]) =>
       `| ${kind} holds / oldest age (d) | ${hold.count} / ${fmt(hold.oldestAgeDays, 2)} |`),
     `| CI duration (min) p50 / p95 (${b.ciDurationMinutes.runs} runs) | ${fmt(b.ciDurationMinutes.p50)} / ${fmt(b.ciDurationMinutes.p95)} |`,
