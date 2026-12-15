@@ -10,9 +10,9 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 
 // A parked Change whose blocker Issue was deleted after the park marker was
 // posted: fetching the blocker 404s in production (gh exits non-zero), and
-// execFileSync throws. The sweep must skip that Change and still process the
-// remaining tracked issues instead of crash-looping every fifteen minutes.
-test("a deleted blocker does not abort the sweep", t => {
+// execFileSync throws. The sweep must isolate that failure to the parked
+// Change instead of crash-looping every fifteen minutes.
+function sweepParked(t: { after: (fn: () => void) => void }, parkedComments: object[]) {
   const dir = mkdtempSync(join(tmpdir(), "factory-park-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const log = join(dir, "calls");
@@ -20,7 +20,7 @@ test("a deleted blocker does not abort the sweep", t => {
   const parked = { number: 7, state: "open", labels: [{ name: "factory:blocked" }] };
   const decided = { number: 8, state: "open", labels: [{ name: "needs-human" }] };
   const comments: Record<number, object[]> = {
-    7: [{ body: "<!-- factory:blocked-by:#44 -->", created_at: "2026-01-03T09:59:58Z", user: { login: "convocarados-factory[bot]" } }],
+    7: parkedComments,
     8: [{ body: "/factory resume", created_at: "2026-01-03T10:02:00Z", user: { login: "Cabeda" } }],
   };
   const events: Record<number, object[]> = {
@@ -63,9 +63,31 @@ if (args[0] === "api") {
     },
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /resumed=true/);
-  const calls = readFileSync(log, "utf8");
+  return { stdout: result.stdout, calls: readFileSync(log, "utf8") };
+}
+
+const parkMarker = { body: "<!-- factory:blocked-by:#44 -->", created_at: "2026-01-03T09:59:58Z", user: { login: "convocarados-factory[bot]" } };
+
+test("a deleted blocker does not abort the sweep or auto-resume the parked Change", t => {
+  const { stdout, calls } = sweepParked(t, [parkMarker]);
   // Issue 8's owner resume was processed after the parked Change was skipped.
+  assert.match(stdout, /resumed=true/);
   assert.match(calls, /"issue","comment","8"/);
   assert.match(calls, /labels\/needs-human/);
+  // The no-decision parked Change was NOT auto-resumed: no ack, no removal.
+  assert.doesNotMatch(calls, /"issue","comment","7"/);
+  assert.doesNotMatch(calls, /issues\/7\/labels/);
+});
+
+test("an owner resume on the deleted-blocker Change itself still clears its holds", t => {
+  const { stdout, calls } = sweepParked(t, [
+    parkMarker,
+    { body: "/factory resume", created_at: "2026-01-03T10:02:00Z", user: { login: "Cabeda" } },
+  ]);
+  assert.match(stdout, /resumed=true/);
+  assert.match(calls, /"issue","comment","7"/);
+  assert.match(calls, /factory:resuming/);
+  assert.match(calls, /issues\/7\/labels\/factory%3Ablocked/);
+  // Later targets still processed after the fall-through.
+  assert.match(calls, /"issue","comment","8"/);
 });
