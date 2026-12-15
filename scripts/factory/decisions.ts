@@ -2,7 +2,7 @@ import { hasOwnerMergeNotice } from "./owner-merge.ts";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { blockedLabel, loadConfig, resolveRole } from "./config.mjs";
+import { blockedLabel, loadConfig, readyLabel as deploymentReadyLabel, resolveRole } from "./config.mjs";
 import { blockNotice, failureFingerprint, latestBlockedBy, latestBlockReport, reportedBlockKind, runtimePin } from "./block-report.ts";
 import { waitingOnHumanLabels } from "./admission.ts";
 import { attemptWindowStart, buildBudgetPin, issueAttemptsUsed } from "./issue-attempt.ts";
@@ -207,7 +207,7 @@ function main(): void {
           // "Queued for the factory" comment.
           const blockerLabels = (blockerIssue.labels ?? []).map((current: { name: string }) => current.name);
           const waiting = waitingOnHumanLabels().filter(label => blockerLabels.includes(label));
-          const readyLabel = process.env.FACTORY_READY_LABEL || "ready-for-agent";
+          const readyLabel = deploymentReadyLabel();
           const reasons = [...waiting];
           if (!blockerLabels.includes(readyLabel)) reasons.push("missing-ready-label");
           if (reasons.length > 0 && !issue.labels.some(label => label.name === "needs-human")) {
@@ -251,7 +251,7 @@ function main(): void {
       ({ body: comment.body, author: comment.user.login, createdAt: comment.created_at }));
     const retryReport = holdId && held && !parked && !issue.pull_request &&
       !issue.labels.some(label => ["needs-human", "ready-for-human", "wayfinder:grilling"].includes(label.name)) &&
-      issue.labels.some(label => label.name === (process.env.FACTORY_READY_LABEL || "ready-for-agent"))
+      issue.labels.some(label => label.name === deploymentReadyLabel())
       ? latestBlockReport(reports, since, publishers) : undefined;
     const technical = retryReport?.body.startsWith("<!-- factory:block:technical -->");
     const diagnosis = technical

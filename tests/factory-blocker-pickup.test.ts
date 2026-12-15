@@ -96,7 +96,7 @@ test("the parking branch escalates only when its blocker is not pickable", () =>
 
 /** Execute the real park shell (outer failure block through the park `fi`). */
 function parkCase(options: {
-  labels?: string[]; viewFailures?: number; hangView?: boolean; failList?: boolean; failEditOnce?: boolean; failCreateOnceLanded?: boolean; failWaiting?: boolean;
+  labels?: string[]; viewFailures?: number; hangView?: boolean; failList?: boolean; failEditOnce?: boolean; failCreateOnceLanded?: boolean; failWaiting?: boolean; listLagAfterCreate?: number; expectFailure?: boolean;
   existingBlocker?: number; readyLabel?: string; blockedLabel?: string; failOwner?: boolean;
 }) {
   const start = workflow.indexOf('if [ "$ROUND_RESULT" != "success" ]; then');
@@ -121,7 +121,15 @@ fs.appendFileSync(process.env.PARK_CALLS, JSON.stringify(args) + "\\n");
 if (args[0] === "issue" && args[1] === "list") {
   if (fixture.failList) { process.stderr.write("list lookup failed\\n"); process.exit(1); }
   const landed = fs.existsSync(process.env.PARK_CREATED);
-  console.log(landed || fixture.existingBlocker ? "77" : "");
+  if (landed) {
+    let lists = 0;
+    try { lists = Number(fs.readFileSync(process.env.PARK_LISTS_AFTER, "utf8")); } catch {}
+    lists += 1;
+    fs.writeFileSync(process.env.PARK_LISTS_AFTER, String(lists));
+    console.log(lists > fixture.listLagAfterCreate ? "77" : "");
+  } else {
+    console.log(fixture.existingBlocker ? "77" : "");
+  }
 } else if (args[0] === "issue" && args[1] === "create") {
   const body = fs.readFileSync(args[args.indexOf("--body-file") + 1], "utf8");
   fs.appendFileSync(process.env.PARK_CALLS, JSON.stringify({ created: body }) + "\\n");
@@ -193,13 +201,14 @@ child.on("exit", (code, signal) => { clearTimeout(timer); process.exit(code ?? (
         ...process.env, PATH: `${bin}:${process.env.PATH}`,
         GH_TOKEN: "fixture", GITHUB_REPOSITORY: "owner/repo", GITHUB_REPOSITORY_OWNER: "Cabeda", PR: "11", ROUND_RESULT: "failure",
         HANDOFF_DIR: ".factory-handoff", GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "1",
-        PARK_CALLS: calls, PARK_VIEWS: join(dir, "views.count"), PARK_EDITS: join(dir, "edits.count"), PARK_CREATED: join(dir, "created.landed"),
+        PARK_CALLS: calls, PARK_VIEWS: join(dir, "views.count"), PARK_EDITS: join(dir, "edits.count"), PARK_CREATED: join(dir, "created.landed"), PARK_LISTS_AFTER: join(dir, "lists-after.count"),
         PARK_ADMISSION: join(root, "scripts/factory/admission.ts"),
         ...(options.failWaiting ? { PARK_WAITING_FAIL: "1" } : {}),
         PARK_FIXTURE: JSON.stringify({
           labels: options.labels ?? [], viewFailures: options.viewFailures ?? 0,
           hangView: options.hangView ?? false, failList: options.failList ?? false,
           failEditOnce: options.failEditOnce ?? false, failCreateOnceLanded: options.failCreateOnceLanded ?? false,
+          listLagAfterCreate: options.listLagAfterCreate ?? 0,
           existingBlocker: options.existingBlocker ?? null,
         }),
         FACTORY_READY_LABEL: options.readyLabel ?? "", FACTORY_BLOCKED_LABEL: options.blockedLabel ?? "",
@@ -212,7 +221,7 @@ child.on("exit", (code, signal) => { clearTimeout(timer); process.exit(code ?? (
     const comments = entries.filter((entry): entry is { comment: string } => !Array.isArray(entry) && entry.comment !== undefined);
     const edits = entries.filter((entry): entry is string[] => Array.isArray(entry) && entry[0] === "pr" && entry[1] === "edit");
     const combined = `${result.stdout}\n${result.stderr}`;
-    if (!options.failList) {
+    if (!options.failList && !options.expectFailure) {
       assert.equal(result.status, 0, combined);
       assert.equal(comments.length, 1, "exactly one park comment");
       assert.equal(edits.length, options.failEditOnce ? 2 : 1, "label edit(s) only, then exit before generic handling");
@@ -295,6 +304,16 @@ test("the park shell re-lists by slug after an ambiguous create instead of dupli
     "the landed Issue is reused, not re-created");
   assert.ok(landed.calls.filter(call => call[0] === "issue" && call[1] === "list").length >= 2,
     "the slug is re-listed after the ambiguous failure");
+
+  const lagged = parkCase({ labels: ["ready-for-agent"], failCreateOnceLanded: true, listLagAfterCreate: 2 });
+  assert.equal(lagged.failed, false);
+  assert.equal(lagged.calls.filter(call => call[0] === "issue" && call[1] === "create").length, 1,
+    "search lag never triggers a second create");
+
+  const neverFound = parkCase({ labels: ["ready-for-agent"], failCreateOnceLanded: true, listLagAfterCreate: 99, expectFailure: true });
+  assert.equal(neverFound.failed, true);
+  assert.equal(neverFound.calls.filter(call => call[0] === "issue" && call[1] === "create").length, 1);
+  assert.equal(neverFound.comment, "");
 });
 
 test("the park shell retries unreadable labels, then escalates as unknown instead of unlabelled", () => {
@@ -333,6 +352,7 @@ function sweep(blockerClosed: boolean, overrides: {
   labels?: Array<{ name: string }>;
   blockerLabels?: Array<{ name: string }>;
   envBlockedLabel?: string;
+  envReadyLabel?: string;
   mode?: "pick" | "write";
   events?: Array<{ id: number; event: string; label?: { name: string }; created_at: string }>;
   comments?: Array<{ id: number; body: string; created_at: string; user: { login: string } }>;
@@ -380,7 +400,7 @@ if (args[0] === "api" && args[1] !== "--method") {
     env: {
       ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_GH_CALLS: log, GITHUB_OUTPUT: "",
       GITHUB_REPOSITORY: "owner/repo", FACTORY_DECISION_TARGET: "59",
-      FACTORY_RUNTIME_SHA: "a".repeat(40), FACTORY_READY_LABEL: "",
+      FACTORY_RUNTIME_SHA: "a".repeat(40), FACTORY_READY_LABEL: overrides.envReadyLabel ?? "",
       FACTORY_BLOCKED_LABEL: overrides.envBlockedLabel ?? "",
     },
   });
@@ -501,6 +521,26 @@ test("a queued blocker that loses its ready label is escalated by the sweep", (t
   assert.match(lost.calls, /no longer carries/);
   assert.match(lost.calls, /"needs-human"/);
   assert.doesNotMatch(lost.calls, /factory:decision:/);
+});
+
+test("a padded custom ready label is honoured by the sweep missing-ready check", (t) => {
+  const publisher = "github-actions[bot]";
+  const comments = [{ id: 1, body: "<!-- factory:blocked-by:#174 -->\nParked on an unrelated blocker.", created_at: "2026-01-03T10:00:00Z", user: { login: publisher } }];
+  const offered = sweep(false, {
+    labels: [{ name: "factory:blocked" }], blockerLabels: [{ name: "custom-ready" }],
+    envReadyLabel: " custom-ready ", comments,
+  });
+  t.after(() => rmSync(offered.dir, { recursive: true, force: true }));
+  assert.equal(offered.output, "resumed=false");
+  assert.doesNotMatch(offered.calls, /blocker-waiting/, "a padded ready label still counts as offered");
+
+  const stale = sweep(false, {
+    labels: [{ name: "factory:blocked" }], blockerLabels: [{ name: "ready-for-agent" }],
+    envReadyLabel: " custom-ready ", comments,
+  });
+  t.after(() => rmSync(stale.dir, { recursive: true, force: true }));
+  assert.match(stale.calls, /blocker-waiting:174:/, "the default label no longer counts under a custom ready label");
+  assert.match(stale.calls, /no longer carries `custom-ready`/);
 });
 
 test("a duplicate decide run does not strip the pending handoff after an unblocked ack", (t) => {

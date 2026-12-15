@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { blockedLabel as deploymentBlockedLabel, loadConfig, triageMode } from "./config.mjs";
+import { blockedLabel as deploymentBlockedLabel, loadConfig, readyLabel as deploymentReadyLabel, triageMode } from "./config.mjs";
 import { TRIAGE_READY } from "./triage.ts";
 
 type Issue = {
@@ -56,7 +56,7 @@ function main() {
   if (mode === "off") return;
   if (event.sender?.type !== "User" || event.sender?.login?.toLowerCase() !== config.owner?.toLowerCase()) return;
 
-  const readyLabel = process.env.FACTORY_READY_LABEL || "ready-for-agent";
+  const readyLabel = deploymentReadyLabel();
   const blockedLabel = deploymentBlockedLabel();
   // Re-read mutable labels, status and description instead of authorizing a
   // stale snapshot. A failed read or write never enables implementation.

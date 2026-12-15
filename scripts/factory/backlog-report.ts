@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { DEFAULT_READY_LABEL } from "./admission.ts";
-import { blockedLabel } from "./config.mjs";
+import { blockedLabel, readyLabel as deploymentReadyLabel } from "./config.mjs";
 
 interface Issue {
   number: number;
@@ -93,7 +92,7 @@ export function renderBacklog(repo: string, rows: BacklogRow[]): string {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const read: ReadGitHub = args => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
   const repo = process.env.GITHUB_REPOSITORY ?? read(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]).trim();
-  const ready = process.env.FACTORY_READY_LABEL || DEFAULT_READY_LABEL;
+  const ready = deploymentReadyLabel();
   const blocked = blockedLabel();
   console.log(renderBacklog(repo, collectBacklog(repo, ready, blocked, read)));
 }

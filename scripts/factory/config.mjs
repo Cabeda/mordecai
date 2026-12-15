@@ -78,6 +78,11 @@ export function blockedLabel(sourceEnv = env) {
   return present(sourceEnv.FACTORY_BLOCKED_LABEL) ? String(sourceEnv.FACTORY_BLOCKED_LABEL).trim() : "factory:blocked";
 }
 
+/** The deployment's ready-queue label (custom via FACTORY_READY_LABEL). */
+export function readyLabel(sourceEnv = env) {
+  return present(sourceEnv.FACTORY_READY_LABEL) ? String(sourceEnv.FACTORY_READY_LABEL).trim() : "ready-for-agent";
+}
+
 /**
  * Layer 1: FACTORY_* env overrides on top of the loaded file config.
  * Empty values count as unset (unbound GitHub variables arrive as "").
