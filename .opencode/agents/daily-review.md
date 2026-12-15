@@ -1,5 +1,5 @@
 ---
-description: Daily senior review orchestrator — runs the six lenses, applies the bar, files only high-value issues, and posts the digest. Never writes code, never merges.
+description: Daily senior review orchestrator — runs the eight lenses, applies the bar, files only high-value issues, and posts the digest. Never writes code, never merges.
 mode: primary
 steps: 160
 permissions:
@@ -40,7 +40,13 @@ permissions:
     resource: "daily/qa"
     effect: allow
   - action: subagent
+    resource: "daily/tester"
+    effect: allow
+  - action: subagent
     resource: "daily/security"
+    effect: allow
+  - action: subagent
+    resource: "daily/devops"
     effect: allow
   - action: subagent
     resource: "daily/sre"
@@ -234,7 +240,7 @@ nothing clears the bar.
    - `gh issue list --state open --limit 100 --json number,title,labels`
    - the diff of the recent merges (`git show --stat`, `git diff` on the touched files)
 
-## Dispatch the six lenses
+## Dispatch the eight lenses
 
 Launch these subagents, in parallel where the tool allows. Give each the shared context and the
 scope that matters today. Each returns only the JSON finding object.
@@ -242,7 +248,9 @@ scope that matters today. Each returns only the JSON finding object.
 - `daily/ux` — the app as a senior product designer.
 - `daily/architecture` — the smallest structural change that removes a class of bugs.
 - `daily/qa` — the input, race or missing test that breaks the happy path.
+- `daily/tester` — the mutant every test still lets through, and the failure window nobody injects.
 - `daily/security` — the reachable authz/token/injection/supply-chain issue.
+- `daily/devops` — the deploy seam: unbound variables, pin/tag drift, merge sequencing, unsafe sweeps.
 - `daily/sre` — reliability, resilience, and the cost of running it.
 - `daily/product` — existing feature value and, at most weekly, a researched proposal.
 
@@ -288,7 +296,7 @@ Write a concise digest and pipe it to the digest script:
 node scripts/daily-review/digest.mjs <<'MD'
 ### 2026-10-26
 
-**Ran:** ux, architecture, qa, security, sre, product
+**Ran:** ux, architecture, qa, tester, security, devops, sre, product
 **Filed:** #123 [UX] …; #124 [Security] …
 **Deferred (cap):** [SRE] … — one line why
 **Duplicates:** #99 already covers …

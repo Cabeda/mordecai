@@ -5,13 +5,13 @@ import { pathToFileURL } from "node:url";
 
 /**
  * Deterministic expert selection for the per-PR Reviewer: changed paths in,
- * at most two `daily/*` lenses out. No model opinion about which experts to
+ * at most three `daily/*` lenses out. No model opinion about which experts to
  * run — the diff's shape decides, so the same Change always picks the same
  * lenses. Priority order doubles as the cap order: when everything matches,
  * ux and security are never the ones dropped.
  */
-export const LENS_PRIORITY = ["ux", "security", "qa", "architecture", "sre", "product"];
-export const MAX_LENSES = 2;
+export const LENS_PRIORITY = ["ux", "security", "qa", "tester", "devops", "architecture", "sre", "product"];
+export const MAX_LENSES = 3;
 
 const RULES = {
   // What a player or organizer sees: web components/pages, Android UI + resources.
@@ -20,6 +20,11 @@ const RULES = {
   security: [/(^|\/)auth/, /\.server\.(ts|mjs)$/, /(^|\/)middleware\./],
   // Contracts and the tests that pin them: API routes, e2e specs, unit tests.
   qa: [/^src\/pages\/api\//, /^e2e\//, /^src\/test\//],
+  // Attacking the tests themselves: harnesses, mocks, workflow-shell execution,
+  // and the factory's own test suite.
+  tester: [/^src\/test\//, /^tests\//, /^e2e\//, /\.test\.(ts|tsx|js|mjs)$/, /^scripts\/factory\/.*\.test\./],
+  // Deploy seams: pins, variable bindings, bootstrap/hook scripts, sequencing.
+  devops: [/^\.github\/workflows\//, /^\.github\/actions\//, /^scripts\/(bootstrap|worktree-bootstrap|install-hooks|pre-push|pre-commit)/, /^scripts\/factory\/gate\.sh$/, /(^|\/)factory\.yaml$/, /^examples\/.*\.factory\.yaml$/],
   // Structure everything else stands on: shared libs, schema, factory + CI wiring.
   architecture: [/^src\/lib\//, /^prisma\//, /^scripts\/factory\//, /^\.github\/workflows\//, /(^|\/)package\.json$/],
   // How it runs in production: workflows, containers, deploy config, scheduler.

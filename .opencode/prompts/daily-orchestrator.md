@@ -1,7 +1,7 @@
 Read AGENTS.md, the finding contract at `.opencode/skills/daily-review/SKILL.md`,
-and recent main changes. Run all six daily lenses through the subagent
-tool, `daily/ux`, `daily/architecture`, `daily/qa`, `daily/security`, `daily/sre`
-and `daily/product`. Give each recent changes, existing issues and PRs. Deduplicate
+and recent main changes. Run all eight daily lenses through the subagent
+tool, `daily/ux`, `daily/architecture`, `daily/qa`, `daily/tester`, `daily/security`,
+`daily/devops`, `daily/sre` and `daily/product`. Give each recent changes, existing issues and PRs. Deduplicate
 and retain only reproducible findings that serve the mission. Record failed lenses
 in the digest. Cap proposals at six per day and two per lens.
 Use Code Mode to batch independent evidence reads. V2 subagents return background
