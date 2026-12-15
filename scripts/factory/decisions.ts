@@ -151,6 +151,14 @@ export function main(): void {
   const targets: number[] = [];
   let resumed = false;
   for (const issue of blocked.values()) {
+    // Completion only needs the already-fetched issue labels and one DELETE;
+    // it must not depend on comments/events/blocker/pulls reads.
+    if (mode === "complete") {
+      const held = issue.labels.some(label => heldLabels.includes(label.name));
+      const pending = issue.labels.some(label => label.name === pendingLabel);
+      if (pending && !held) gh("api", "--method", "DELETE", `repos/${repo}/issues/${issue.number}/labels/${encodeURIComponent(pendingLabel)}`);
+      continue;
+    }
     const comments = get(`issues/${issue.number}/comments?per_page=100`) as DecisionComment[];
     const events = get(`issues/${issue.number}/events?per_page=100`) as DecisionEvent[];
     const base = observeDecision({ issue, comments, events }, context);
@@ -163,16 +171,30 @@ export function main(): void {
         console.error(`decisions: blocker #${base.blocker} for issue #${issue.number} unreachable; skipping blocker handling`);
       }
     }
+    const withoutPull = observeDecision({ issue, comments, events, blocker }, context);
+    // The blocker resume/escalation branch returns before any pull check.
+    const blockerShortCircuits = Boolean(withoutPull.held && withoutPull.blocker !== null &&
+      (!withoutPull.pending || withoutPull.unblocked || withoutPull.blockerIssue?.state === "closed") &&
+      (withoutPull.blockerIssue?.state === "closed" ||
+        (withoutPull.blockerUnreachable && !withoutPull.decision) ||
+        (withoutPull.blockerIssue?.state === "open" && !withoutPull.decision)));
     let pull: DecisionPull | undefined;
-    if (issue.pull_request && (base.ownerMergeEligible || (base.held && !base.notified))) {
+    if (issue.pull_request && mode !== "pending" && withoutPull.ownerMergeEligible && !withoutPull.decision && !blockerShortCircuits) {
+      pull = get(`pulls/${issue.number}`)[0] as DecisionPull;
+    }
+    let observed = observeDecision({ issue, comments, events, blocker, pull }, context);
+    let decision = planDecision(observed, context, mode);
+    // Fetch PR facts lazily, only when the plan actually posts the held notice.
+    if (issue.pull_request &&
+        decision.effects.some(effect => effect.type === "comment" && effect.body.startsWith(`${observed.marker}\n`))) {
       try {
         pull = get(`pulls/${issue.number}`)[0] as DecisionPull;
-      } catch (error) {
-        if (base.ownerMergeEligible) throw error;
+        observed = observeDecision({ issue, comments, events, blocker, pull }, context);
+        decision = planDecision(observed, context, mode);
+      } catch {
+        // Facts are optional context; keep the plan without them.
       }
     }
-    const observed = observeDecision({ issue, comments, events, blocker, pull }, context);
-    const decision = planDecision(observed, context, mode);
     for (const effect of decision.effects) executeEffect(effect, gh, repo, issue.number);
     targets.push(...decision.targets);
     resumed ||= decision.resumed;

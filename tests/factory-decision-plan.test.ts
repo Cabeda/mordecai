@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
 import {
   observeDecision, planDecision,
   type DecisionComment, type DecisionEffect, type DecisionEvent, type DecisionIssue, type DecisionMode,
@@ -417,6 +424,65 @@ test("window boundary: renewal comment is included in repeated but not counted a
   assert.match(repeatedAtRenewal.effects.find(effect => effect.type === "comment")?.body ?? "", /same failure recurred/);
 });
 
+test("orchestration: --complete reads only the target issue and deletes the pending label", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-decisions-complete-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "calls");
+  writeFileSync(log, "");
+  writeFileSync(join(dir, "gh"), `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
+if (args.includes("DELETE")) process.exit(0);
+if (args[0] === "api" && args[1].endsWith("/issues/59")) {
+  console.log(JSON.stringify([[{ number: 59, state: "open", labels: [{ name: "factory:resume-pending" }] }]]));
+  process.exit(0);
+}
+process.stderr.write("unexpected read: " + args.join(" ") + "\\n");
+process.exit(1);
+`, { mode: 0o700 });
+  const result = spawnSync(process.execPath, ["scripts/factory/decisions.ts", "--complete"], {
+    cwd: root, encoding: "utf8",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, GITHUB_REPOSITORY: "owner/repo",
+      FACTORY_DECISION_TARGET: "59", GITHUB_OUTPUT: "", FACTORY_RUNTIME_SHA: "a".repeat(40),
+      FACTORY_READY_LABEL: "", FACTORY_BLOCKED_LABEL: "" },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const calls = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].includes("DELETE") && calls[1].some(arg => arg.includes("factory%3Aresume-pending")));
+});
+
+test("orchestration: a pulls failure does not block blocker resume of a PR", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-decisions-resume-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "calls");
+  writeFileSync(log, "");
+  writeFileSync(join(dir, "gh"), `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
+if (args[0] === "issue" || args[0] === "label" || args.includes("DELETE")) process.exit(0);
+const endpoint = args[1] ?? "";
+if (endpoint.includes("/pulls/")) { process.stderr.write("pulls failure\\n"); process.exit(1); }
+if (endpoint.includes("/comments?")) { console.log(JSON.stringify([[{ id: 1, body: "<!-- factory:blocked-by:#44 -->", user: { login: "convocarados-factory[bot]" }, created_at: "2026-01-03T09:59:58Z" }]])); process.exit(0); }
+if (endpoint.includes("/events?")) { console.log(JSON.stringify([[{ id: 501, event: "labeled", label: { name: "needs-human" }, created_at: "2026-01-03T10:00:00Z" }]])); process.exit(0); }
+if (endpoint.endsWith("/issues/59")) { console.log(JSON.stringify([[{ number: 59, state: "open", pull_request: {}, labels: [{ name: "factory:blocked" }, { name: "needs-human" }] }]])); process.exit(0); }
+if (endpoint.endsWith("/issues/44")) { console.log(JSON.stringify([[{ number: 44, state: "closed", labels: [] }]])); process.exit(0); }
+process.stderr.write("unexpected: " + args.join(" ") + "\\n"); process.exit(1);
+`, { mode: 0o700 });
+  const result = spawnSync(process.execPath, ["scripts/factory/decisions.ts"], {
+    cwd: root, encoding: "utf8",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, GITHUB_REPOSITORY: "owner/repo",
+      FACTORY_DECISION_TARGET: "59", GITHUB_OUTPUT: "", FACTORY_RUNTIME_SHA: "a".repeat(40),
+      FACTORY_READY_LABEL: "", FACTORY_BLOCKED_LABEL: "" },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "resumed=true");
+  const calls = readFileSync(log, "utf8");
+  assert.doesNotMatch(calls, /\/pulls\//);
+});
+
 // ── Crash-injection property tests ─────────────────────────────────────────
 function clone(raw: RawObservation): RawObservation {
   return {
@@ -519,7 +585,7 @@ const scenarios: Array<{ name: string; raw: RawObservation }> = [
       issue: issue(["ready-for-agent", "factory:blocked"]), events: [labeled("needs-human")],
       comments: [
         comment(defaultBlockNotice, repairer),
-        comment(retryBody(400, context.revision, "0".repeat(16)), janitor, later, 900),
+        comment(retryBody(501, context.revision, "0".repeat(16)), janitor, later, 900),
       ],
     },
   },
