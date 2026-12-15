@@ -183,8 +183,12 @@ function main(): void {
               gh("issue", "edit", String(issue.number), "--repo", repo, "--add-label", pendingLabel);
             }
             const ack = `<!-- factory:unblocked:${blocker} -->`;
-            if (!comments.some((comment: { body: string; user: { login: string } }) =>
-              writerSet.has(comment.user.login) && comment.body.includes(ack))) {
+            // Scope the dedupe to the current hold: an ack from an earlier
+            // park/unblock cycle for the same blocker number predates `since`,
+            // and reusing it would skip the new ack so `--pending` never
+            // reads the resume back.
+            if (!comments.some((comment: { body: string; user: { login: string }; created_at: string }) =>
+              writerSet.has(comment.user.login) && comment.body.includes(ack) && comment.created_at > since)) {
               gh("issue", "comment", String(issue.number), "--repo", repo, "--body", `${ack}\nBlocker #${blocker} is closed. Resuming this work with a renewed attempt budget.`);
             }
             for (const label of heldLabels) {

@@ -721,3 +721,22 @@ if (args.includes("DELETE")) {
   assert.equal(done.comments.some((comment: { body: string }) => comment.body.includes("factory:decision:")), false,
     "no spurious generic notice replaces the interrupted ack");
 });
+
+test("an earlier park cycle's ack does not suppress the new ack", (t) => {
+  const publisher = "github-actions[bot]";
+  const staleAck = {
+    id: 2, body: "<!-- factory:unblocked:174 -->\nEarlier cycle.", created_at: "2026-01-03T09:00:00Z",
+    user: { login: publisher },
+  };
+  const rerun = sweep(true, {
+    comments: [
+      { id: 1, body: "<!-- factory:blocked-by:#174 -->\nParked again.", created_at: "2026-01-03T09:59:58Z", user: { login: publisher } },
+      staleAck,
+    ],
+  });
+  t.after(() => rmSync(rerun.dir, { recursive: true, force: true }));
+  assert.equal(rerun.output, "resumed=true");
+  const ackCalls = rerun.calls.trim().split("\n").map(line => JSON.parse(line) as string[])
+    .filter(call => call[0] === "issue" && call[1] === "comment" && call.some(arg => arg.includes("factory:unblocked:174")));
+  assert.equal(ackCalls.length, 1, "a fresh ack is posted for the current hold, not suppressed by the earlier cycle's");
+});
