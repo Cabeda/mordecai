@@ -22,6 +22,7 @@ permissions: {}
 env:
   FACTORY_RUNTIME_SHA: ${{ vars.FACTORY_RUNTIME_SHA }}
   FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
+  FACTORY_BLOCKED_LABEL: ${{ vars.FACTORY_BLOCKED_LABEL }}
 
 jobs:
   pick:

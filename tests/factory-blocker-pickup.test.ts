@@ -302,6 +302,7 @@ test("the park shell retries unreadable labels, then escalates as unknown instea
 function sweep(blockerClosed: boolean, overrides: {
   labels?: Array<{ name: string }>;
   blockerLabels?: Array<{ name: string }>;
+  envBlockedLabel?: string;
   mode?: "pick" | "write";
   events?: Array<{ id: number; event: string; label?: { name: string }; created_at: string }>;
   comments?: Array<{ id: number; body: string; created_at: string; user: { login: string } }>;
@@ -350,6 +351,7 @@ if (args[0] === "api" && args[1] !== "--method") {
       ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_GH_CALLS: log, GITHUB_OUTPUT: "",
       GITHUB_REPOSITORY: "owner/repo", FACTORY_DECISION_TARGET: "59",
       FACTORY_RUNTIME_SHA: "a".repeat(40), FACTORY_READY_LABEL: "",
+      FACTORY_BLOCKED_LABEL: overrides.envBlockedLabel ?? "",
     },
   });
   assert.equal(result.status, 0, result.stderr);
@@ -420,6 +422,29 @@ test("a queued blocker that later gains a waiting label is escalated once by the
   assert.equal(againCalls.some(call => call[0] === "issue" && call[1] === "comment"), false, "the marker dedupes the notice");
   assert.equal(againCalls.some(call => call[0] === "issue" && call[1] === "edit" && call.includes("needs-human")), true,
     "the hold is re-applied even when the notice is deduped");
+});
+
+test("pick targets an owner-resumed open park and a custom-blocked waiting blocker, without writing", (t) => {
+  const publisher = "github-actions[bot]";
+  const comments = [
+    { id: 1, body: "<!-- factory:blocked-by:#174 -->\nParked on an unrelated blocker.", created_at: "2026-01-03T10:00:00Z", user: { login: publisher } },
+    { id: 2, body: "/factory resume", created_at: "2026-01-03T10:02:00Z", user: { login: "Cabeda" } },
+  ];
+  const pickedResume = sweep(false, { mode: "pick", comments });
+  t.after(() => rmSync(pickedResume.dir, { recursive: true, force: true }));
+  assert.equal(pickedResume.output, "targets=[59]");
+  const resumeCalls = pickedResume.calls.trim().split("\n").map(line => JSON.parse(line) as string[]);
+  assert.equal(resumeCalls.some(call => call[0] === "issue" && (call[1] === "comment" || call[1] === "edit")), false);
+
+  const custom = sweep(false, {
+    labels: [{ name: "factory:blocked" }],
+    blockerLabels: [{ name: "ready-for-agent" }, { name: "custom:blocked" }],
+    envBlockedLabel: "custom:blocked",
+    comments: [comments[0]],
+  });
+  t.after(() => rmSync(custom.dir, { recursive: true, force: true }));
+  assert.match(custom.calls, /factory:blocker-waiting:174:/, "the configured blocked label counts as waiting");
+  assert.match(custom.calls, /"needs-human"/, "the Change enters the owner lane");
 });
 
 test("a duplicate decide run does not strip the pending handoff after an unblocked ack", (t) => {

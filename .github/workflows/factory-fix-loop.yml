@@ -667,7 +667,7 @@ jobs:
                 blocker_labels=""
                 [ "$attempt" = 3 ] || sleep "$((attempt * 2))"
               done
-              waiting_labels="$(node --input-type=module -e 'import {waitingOnHumanLabels} from "./scripts/factory/admission.ts"; for (const label of waitingOnHumanLabels()) console.log(label);' 2>"$HANDOFF_DIR/waiting.err")" || waiting_labels=""
+              waiting_labels="$(timeout 30s node --input-type=module -e 'import {waitingOnHumanLabels} from "./scripts/factory/admission.ts"; for (const label of waitingOnHumanLabels()) console.log(label);' 2>"$HANDOFF_DIR/waiting.err")" || waiting_labels=""
               if [ -z "$waiting_labels" ]; then
                 echo "::warning title=Waiting labels unavailable::using the built-in waiting list"
                 cat "$HANDOFF_DIR/waiting.err" >&2 || true
