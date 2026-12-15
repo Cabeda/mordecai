@@ -2,7 +2,7 @@ import { hasOwnerMergeNotice } from "./owner-merge.ts";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { loadConfig, resolveRole } from "./config.mjs";
+import { blockedLabel, loadConfig, resolveRole } from "./config.mjs";
 import { blockNotice, failureFingerprint, latestBlockedBy, latestBlockReport, reportedBlockKind, runtimePin } from "./block-report.ts";
 import { waitingOnHumanLabels } from "./admission.ts";
 import { attemptWindowStart, buildBudgetPin, issueAttemptsUsed } from "./issue-attempt.ts";
@@ -103,7 +103,7 @@ function main(): void {
   const pendingOnly = process.argv.includes("--pending");
   const complete = process.argv.includes("--complete");
   if (complete && !target) throw new Error("Completing a resume requires FACTORY_DECISION_TARGET");
-  const heldLabels = ["factory:blocked", "needs-human"];
+  const heldLabels = [...new Set([blockedLabel(), "needs-human"])];
   const pendingLabel = "factory:resume-pending";
   const trackedLabels = [...heldLabels, pendingLabel];
   const blocked = new Map<number, { number: number; state: string; labels: Array<{ name: string }>; pull_request?: object }>();
@@ -149,11 +149,27 @@ function main(): void {
     const lastRemoval = events.filter((event: { event: string; label?: { name: string } }) =>
       event.event === "unlabeled" && heldLabels.includes(event.label?.name ?? "")).at(-1)?.created_at ?? "";
     let parked = false;
-    if (held && !pending) {
-      const blocker = latestBlockedBy(comments
+    // Eligible while held, or while pending with an unblocked ack: a crash
+    // between posting the ack and removing the holds leaves all three, and
+    // gating on `!pending` alone would then skip this branch forever
+    // (`--pending` cannot resume while held). The ack path below is deduped,
+    // so re-entering it just re-runs the removals.
+    if (held && (!pending || unblocked)) {
+      let blocker = latestBlockedBy(comments
         .filter((comment: { created_at: string }) => !lastRemoval || comment.created_at > lastRemoval)
         .map((comment: { body: string; user: { login: string } }) => ({ body: comment.body, author: comment.user.login })),
         writerSet);
+      if (!blocker && unblocked) {
+        // A crash between the two hold removals leaves the first removal as
+        // `lastRemoval`, filtering out both the park marker and the ack. The
+        // trusted ack itself names the blocker; derive it from there (writer
+        // filtered, after the current hold began) and recheck it closed below.
+        const acks = comments
+          .filter((comment: { body: string; user: { login: string }; created_at: string }) =>
+            writerSet.has(comment.user.login) && comment.created_at > since)
+          .flatMap((comment: { body: string }) => [...comment.body.matchAll(/<!-- factory:unblocked:(\d+) -->/g)].map(match => Number(match[1])));
+        blocker = acks.at(-1) ?? null;
+      }
       if (blocker) {
         parked = true;
         const [blockerIssue] = get(`issues/${blocker}`);
@@ -184,20 +200,27 @@ function main(): void {
         // decision notice and let `--pick` target work that cannot move. An
         // explicit owner resume still falls through and clears the holds.
         if (blockerIssue?.state === "open" && !decision) {
-          // A blocker queued at park time may since have gained a waiting
-          // label admission skips. Re-check here and escalate once (deduped by
-          // the waiting-set fingerprint) instead of waiting forever beneath a
-          // stale "Queued for the factory" comment.
-          const waiting = waitingOnHumanLabels().filter(label =>
-            (blockerIssue.labels ?? []).some((current: { name: string }) => current.name === label));
-          if (waiting.length > 0 && !issue.labels.some(label => label.name === "needs-human")) {
+          // A blocker queued at park time may since have become unpickable —
+          // gained a waiting label admission skips, or lost the ready label.
+          // Re-check pickability here and escalate once (deduped by the reason
+          // fingerprint) instead of waiting forever beneath a stale
+          // "Queued for the factory" comment.
+          const blockerLabels = (blockerIssue.labels ?? []).map((current: { name: string }) => current.name);
+          const waiting = waitingOnHumanLabels().filter(label => blockerLabels.includes(label));
+          const readyLabel = process.env.FACTORY_READY_LABEL || "ready-for-agent";
+          const reasons = [...waiting];
+          if (!blockerLabels.includes(readyLabel)) reasons.push("missing-ready-label");
+          if (reasons.length > 0 && !issue.labels.some(label => label.name === "needs-human")) {
             if (pick) { targets.push(issue.number); continue; }
             if (!pendingOnly) {
-              const marker = `<!-- factory:blocker-waiting:${blocker}:${failureFingerprint(waiting.slice().sort().join(","))} -->`;
+              const marker = `<!-- factory:blocker-waiting:${blocker}:${failureFingerprint(reasons.slice().sort().join(","))} -->`;
               if (!comments.some((comment: { body: string; user: { login: string } }) =>
                 writerSet.has(comment.user.login) && comment.body.includes(marker))) {
+                const why = waiting.length > 0
+                  ? `now carries ${waiting.map(label => `\`${label}\``).join(", ")}, so the picker will not take it even though it is offered`
+                  : `no longer carries \`${readyLabel}\`, so the picker will not offer it`;
                 gh("issue", "comment", String(issue.number), "--repo", repo, "--body",
-                  `${marker}\n@${owner} blocker #${blocker} now carries ${waiting.map(label => `\`${label}\``).join(", ")}, so the picker will not take it even though it is offered. Clear the hold or fix it yourself; until then this Change cannot move.`);
+                  `${marker}\n@${owner} blocker #${blocker} ${why}. Clear the hold or fix it yourself; until then this Change cannot move.`);
               }
               gh("issue", "edit", String(issue.number), "--repo", repo, "--add-label", "needs-human");
             }
@@ -287,7 +310,7 @@ function main(): void {
         gh("issue", "comment", String(issue.number), "--repo", repo, "--body",
           `${marker}${renewal}\nRetrying technical failure ${fingerprint} on runtime ${revision}. ${used}/${config.limits.attemptsPerTask} attempts used.`);
       }
-      removeLabel("factory:blocked");
+      removeLabel(blockedLabel());
       resumed = true;
       continue;
     }

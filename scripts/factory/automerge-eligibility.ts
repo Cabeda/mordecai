@@ -1,4 +1,4 @@
-import { roleLogin } from "./config.mjs";
+import { blockedLabel, roleLogin } from "./config.mjs";
 import { coversHead, latestSignedVerdict, type ReviewEntry, type SignatureCheck } from "./verdict-ledger.ts";
 
 /**
@@ -93,7 +93,7 @@ export interface Verdict {
 }
 
 /** Label that parks a Change. Present means a human is already engaged. */
-const BLOCKED_LABEL = "factory:blocked";
+const BLOCKED_LABEL = blockedLabel();
 
 export const DEPENDABOT_AUTHOR = "dependabot[bot]";
 

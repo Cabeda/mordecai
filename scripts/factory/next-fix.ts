@@ -12,7 +12,7 @@
  * Attempt budget — not this predicate — is what stops that loop.
  */
 import { netAttempts } from "./decisions.ts";
-import { loadConfig } from "./config.mjs";
+import { blockedLabel, loadConfig } from "./config.mjs";
 import { currentFailures, loadCheckEvidence } from "./check-evidence.ts";
 import { appendFileSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -46,7 +46,7 @@ export interface FixCandidate {
 export function repairReason(pr: FixCandidate): string | null {
   if (!pr.headRefName.startsWith("factory/")) return null;
 
-  if (pr.labels?.some((label) => ["needs-human", "factory:blocked"].includes(label))) return null;
+  if (pr.labels?.some((label) => ["needs-human", blockedLabel()].includes(label))) return null;
   const entries = pr.entries ?? [];
   const rounds = netAttempts(entries.map((entry) => ({ ...entry, author: { login: entry.author } })), loadConfig().owner, ATTEMPT);
   if (rounds >= ROUND_BUDGET) return null;
@@ -104,7 +104,7 @@ function main(): number {
 
   const only = process.env.FACTORY_ONLY_PR ? Number(process.env.FACTORY_ONLY_PR) : undefined;
   const prs: FixCandidate[] = restrictTo(raw, only).filter(pr => pr.headRefName.startsWith("factory/") &&
-    !pr.labels.some(label => ["needs-human", "factory:blocked"].includes(label.name))).map((pr) => ({
+    !pr.labels.some(label => ["needs-human", blockedLabel()].includes(label.name))).map((pr) => ({
     number: pr.number,
     mergeable: pr.mergeable,
     labels: pr.labels.map((label) => label.name),

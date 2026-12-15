@@ -22,11 +22,11 @@ import { realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig, resolveRole } from "./config.mjs";
+import { blockedLabel, loadConfig, resolveRole } from "./config.mjs";
 
 export const NUDGE_MARKER = "<!-- factory:nudge -->";
 export const NUDGE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
-export const BLOCKED_LABEL = "factory:blocked";
+export const BLOCKED_LABEL = blockedLabel();
 
 export interface BlockedIssue {
   number: number;

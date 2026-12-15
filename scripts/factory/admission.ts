@@ -18,7 +18,7 @@
  * Prints `run` or `skip: <reason>`; with GITHUB_OUTPUT set, writes `run=` too.
  * Exit 0 either way: a skip is a decision, not a failure.
  */
-import { loadConfig } from "./config.mjs";
+import { blockedLabel, loadConfig } from "./config.mjs";
 import { issueHasOwnerOffer } from "./issue-authority.ts";
 import { parseAttempt, type Reservation } from "./issue-attempt.ts";
 import { loginKey } from "./verdict-ledger.ts";
@@ -145,12 +145,12 @@ function riskLaneBusy(input: Omit<AdmissionInput, "candidate">, exclude: number)
 export type Admission = { run: boolean; reason: string };
 
 /** Labels that mean "a human owes this a decision", not "the machine must work". */
-export const DEFAULT_WAITING_ON_HUMAN = ["needs-human", "factory:blocked"];
+export const DEFAULT_WAITING_ON_HUMAN = ["needs-human", blockedLabel()];
 export const DEFAULT_READY_LABEL = "ready-for-agent";
 
 /** The full waiting-on-human set for one deployment (custom blocked label included). */
-export function waitingOnHumanLabels(blockedLabel = process.env.FACTORY_BLOCKED_LABEL || "factory:blocked"): string[] {
-  return ["needs-human", "ready-for-human", "wayfinder:grilling", blockedLabel];
+export function waitingOnHumanLabels(blocked = blockedLabel()): string[] {
+  return ["needs-human", "ready-for-human", "wayfinder:grilling", blocked];
 }
 
 const AGENT_BRANCH = /^(factory|opencode)\//;
@@ -426,8 +426,8 @@ function main(args: string[]): number {
   const maxInFlight = positive(flag(args, "--max") ?? process.env.FACTORY_MAX_IN_FLIGHT, loadConfig().limits.concurrentChanges);
   const activeHours = positive(flag(args, "--active-hours") ?? process.env.FACTORY_ACTIVE_HOURS, 2);
   const readyLabel = process.env.FACTORY_READY_LABEL || DEFAULT_READY_LABEL;
-  const blockedLabel = process.env.FACTORY_BLOCKED_LABEL || "factory:blocked";
-  const waitingOnHuman = waitingOnHumanLabels(blockedLabel);
+  const deploymentBlockedLabel = blockedLabel();
+  const waitingOnHuman = waitingOnHumanLabels(deploymentBlockedLabel);
   // Lease claims are written by the admit job's GITHUB_TOKEN
   // (github-actions[bot]) or, in App-token templates, a configured identity.
   const trustedLeaseLogins = new Set<string>([

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { loadConfig, resolveRole, triageMode } from "./config.mjs";
+import { blockedLabel as deploymentBlockedLabel, loadConfig, resolveRole, triageMode } from "./config.mjs";
 import { isFactoryCommand, loginKey } from "./verdict-ledger.ts";
 
 /**
@@ -61,7 +61,7 @@ function main(): void {
   if (!repo) throw new Error("Missing GITHUB_REPOSITORY");
   if (mode === "off") { console.log("triage: off"); return; }
   const readyLabel = process.env.FACTORY_READY_LABEL || "ready-for-agent";
-  const blockedLabel = process.env.FACTORY_BLOCKED_LABEL || "factory:blocked";
+  const blockedLabel = deploymentBlockedLabel();
   const publishers = [config.owner, "github-actions[bot]",
     ...Object.keys(config.roles).map((role: string) => resolveRole(config, role).login)];
   const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 32 << 20 }).trim();
