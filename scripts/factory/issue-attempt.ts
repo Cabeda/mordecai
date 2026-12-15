@@ -79,7 +79,9 @@ function main(): void {
   const record = `<!-- factory:issue-attempt:${ISSUE}:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT} -->`;
   if (!GITHUB_REPOSITORY || !GITHUB_OUTPUT || !marker.test(record)) throw new Error("Missing attempt context");
   const path = `repos/${GITHUB_REPOSITORY}/issues`;
-  const gh = (...args: string[]) => execFileSync("gh", ["api", ...args], { encoding: "utf8" });
+  const gh = (...args: string[]) => execFileSync("gh", ["api", ...args], {
+    encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+  });
   const comments = (endpoint: string): AttemptComment[] => JSON.parse(gh("--paginate", "--slurp", endpoint)).flat();
   const day = new Date();
   day.setUTCHours(0, 0, 0, 0);
