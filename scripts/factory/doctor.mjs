@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { blockedLabel, loadConfig, resolveRole } from "./config.mjs";
+import { blockedLabel, loadConfig, readyLabel, resolveRole } from "./config.mjs";
 
-export const DELIVERY_LABELS = ["ready-for-agent", "factory:review", blockedLabel(), "needs-human"];
+export const DELIVERY_LABELS = [readyLabel(), "factory:review", blockedLabel(), "needs-human"];
 
 export function setupProblems(config, rules, appId, doctorRole = "reviewer") {
   const problems = [];
