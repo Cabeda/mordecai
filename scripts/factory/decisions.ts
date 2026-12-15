@@ -149,7 +149,12 @@ function main(): void {
     const lastRemoval = events.filter((event: { event: string; label?: { name: string } }) =>
       event.event === "unlabeled" && heldLabels.includes(event.label?.name ?? "")).at(-1)?.created_at ?? "";
     let parked = false;
-    if (held && !pending) {
+    // Eligible while held, or while pending with an unblocked ack: a crash
+    // between posting the ack and removing the holds leaves all three, and
+    // gating on `!pending` alone would then skip this branch forever
+    // (`--pending` cannot resume while held). The ack path below is deduped,
+    // so re-entering it just re-runs the removals.
+    if (held && (!pending || unblocked)) {
       const blocker = latestBlockedBy(comments
         .filter((comment: { created_at: string }) => !lastRemoval || comment.created_at > lastRemoval)
         .map((comment: { body: string; user: { login: string } }) => ({ body: comment.body, author: comment.user.login })),
