@@ -149,30 +149,30 @@ function main(): void {
     const lastRemoval = events.filter((event: { event: string; label?: { name: string } }) =>
       event.event === "unlabeled" && heldLabels.includes(event.label?.name ?? "")).at(-1)?.created_at ?? "";
     let parked = false;
-    // Eligible while held, or while pending with an unblocked ack: a crash
-    // between posting the ack and removing the holds leaves all three, and
-    // gating on `!pending` alone would then skip this branch forever
-    // (`--pending` cannot resume while held). The ack path below is deduped,
-    // so re-entering it just re-runs the removals.
-    if (held && (!pending || unblocked)) {
-      let blocker = latestBlockedBy(comments
-        .filter((comment: { created_at: string }) => !lastRemoval || comment.created_at > lastRemoval)
-        .map((comment: { body: string; user: { login: string } }) => ({ body: comment.body, author: comment.user.login })),
-        writerSet);
-      if (!blocker && unblocked) {
-        // A crash between the two hold removals leaves the first removal as
-        // `lastRemoval`, filtering out both the park marker and the ack. The
-        // trusted ack itself names the blocker; derive it from there (writer
-        // filtered, after the current hold began) and recheck it closed below.
-        const acks = comments
-          .filter((comment: { body: string; user: { login: string }; created_at: string }) =>
-            writerSet.has(comment.user.login) && comment.created_at > since)
-          .flatMap((comment: { body: string }) => [...comment.body.matchAll(/<!-- factory:unblocked:(\d+) -->/g)].map(match => Number(match[1])));
-        blocker = acks.at(-1) ?? null;
-      }
-      if (blocker) {
+    // Derive the blocker before the eligibility gate: a crash anywhere in
+    // the unblock sequence (pending added, ack failed, one hold removed)
+    // leaves states the old `held && !pending` gate skipped forever. The
+    // branch is eligible while held, while pending carries an ack, or while
+    // the blocker is closed; its ack/removal steps are deduped, so
+    // re-entering just completes the interrupted handoff.
+    let blocker = held ? latestBlockedBy(comments
+      .filter((comment: { created_at: string }) => !lastRemoval || comment.created_at > lastRemoval)
+      .map((comment: { body: string; user: { login: string } }) => ({ body: comment.body, author: comment.user.login })),
+      writerSet) : null;
+    if (!blocker && held && unblocked) {
+      // A crash between the two hold removals leaves the first removal as
+      // `lastRemoval`, filtering out both the park marker and the ack. The
+      // trusted ack itself names the blocker; derive it from there (writer
+      // filtered, after the current hold began) and recheck it closed below.
+      const acks = comments
+        .filter((comment: { body: string; user: { login: string }; created_at: string }) =>
+          writerSet.has(comment.user.login) && comment.created_at > since)
+        .flatMap((comment: { body: string }) => [...comment.body.matchAll(/<!-- factory:unblocked:(\d+) -->/g)].map(match => Number(match[1])));
+      blocker = acks.at(-1) ?? null;
+    }
+    const blockerIssue = blocker ? get(`issues/${blocker}`)[0] : undefined;
+    if (held && blocker && (!pending || unblocked || blockerIssue?.state === "closed")) {
         parked = true;
-        const [blockerIssue] = get(`issues/${blocker}`);
         if (blockerIssue?.state === "closed") {
           if (pick) { targets.push(issue.number); continue; }
           if (!pendingOnly) {
@@ -227,7 +227,6 @@ function main(): void {
           }
           continue;
         }
-      }
     }
     const marker = `<!-- factory:decision:${lastBlock?.id ?? issue.number} -->`;
     let notified = comments.some((comment: { body: string; user: { login: string } }) =>

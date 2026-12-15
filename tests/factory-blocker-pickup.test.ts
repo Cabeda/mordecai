@@ -601,3 +601,83 @@ if (args.includes("DELETE")) {
     "the ack is not posted twice");
   assert.equal(done.comments.some((comment: { body: string }) => comment.body.includes("factory:decision:")), false);
 });
+
+test("a crash on the unblocked ack still completes on the next sweep", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-ack-window-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statePath = join(dir, "state.json");
+  const publisher = "github-actions[bot]";
+  const blockedAt = "2026-01-03T10:00:00Z";
+  writeFileSync(statePath, JSON.stringify({
+    failAckOnce: true,
+    clock: 2,
+    issue: { number: 59, state: "open", pull_request: {}, labels: [{ name: "factory:blocked" }, { name: "needs-human" }] },
+    comments: [{ id: 1, body: "<!-- factory:blocked-by:#174 -->\nParked on an unrelated blocker.", created_at: blockedAt, user: { login: publisher } }],
+    events: [
+      { id: 77, event: "labeled", label: { name: "factory:blocked" }, created_at: blockedAt },
+      { id: 78, event: "labeled", label: { name: "needs-human" }, created_at: "2026-01-03T10:00:30Z" },
+    ],
+  }));
+  writeFileSync(join(dir, "gh"), `#!${process.execPath}
+const fs = require("node:fs");
+const state = JSON.parse(fs.readFileSync(process.env.STATE, "utf8"));
+const save = () => fs.writeFileSync(process.env.STATE, JSON.stringify(state));
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
+const endpoint = args.find(arg => arg.startsWith("repos/")) ?? "";
+if (args.includes("DELETE")) {
+  const label = decodeURIComponent(endpoint.split("/").at(-1));
+  state.issue.labels = state.issue.labels.filter(item => item.name !== label);
+  state.events.push({ id: 200 + state.clock, event: "unlabeled", label: { name: label }, created_at: "2026-01-03T10:0" + state.clock + ":00Z" });
+  state.clock += 1;
+  save();
+} else if (args[0] === "api") {
+  if (endpoint.includes("/comments?")) console.log(JSON.stringify([state.comments]));
+  else if (endpoint.includes("/events?")) console.log(JSON.stringify([state.events]));
+  else if (/pulls\\/\\d+$/.test(endpoint)) console.log(JSON.stringify([{ head: { sha: "b".repeat(40) } }]));
+  else if (/issues\\/174$/.test(endpoint)) console.log(JSON.stringify([{ number: 174, state: "closed", labels: [] }]));
+  else console.log(JSON.stringify([[state.issue]]));
+} else if (args[0] === "issue" && args[1] === "comment") {
+  const body = args[args.indexOf("--body") + 1];
+  if (state.failAckOnce && body.includes("factory:unblocked:")) {
+    state.failAckOnce = false;
+    save();
+    process.stderr.write("simulated ack failure\\n");
+    process.exit(1);
+  }
+  state.comments.push({ id: 99, body, created_at: "2026-01-03T10:01:00Z", user: { login: "github-actions[bot]" } });
+  save();
+} else if (args[0] === "issue" && args[1] === "edit") {
+  const label = args[args.indexOf("--add-label") + 1];
+  if (!state.issue.labels.some(item => item.name === label)) state.issue.labels.push({ name: label });
+  save();
+} else if (args[0] === "label" && args[1] === "create") {
+} else {
+  throw new Error("Unexpected gh call: " + args.join(" "));
+}
+`, { mode: 0o755 });
+  const callsPath = join(dir, "calls.jsonl");
+  const run = () => spawnSync(process.execPath, ["scripts/factory/decisions.ts"], {
+    cwd: root, encoding: "utf8",
+    env: {
+      ...process.env, PATH: `${dir}:${process.env.PATH}`, STATE: statePath, CALLS: callsPath,
+      GITHUB_OUTPUT: "", GITHUB_REPOSITORY: "owner/repo", FACTORY_DECISION_TARGET: "59",
+      FACTORY_RUNTIME_SHA: "a".repeat(40), FACTORY_READY_LABEL: "", FACTORY_BLOCKED_LABEL: "",
+    },
+  });
+  const first = run();
+  assert.notEqual(first.status, 0, "the injected ack failure surfaces");
+  const midway = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.deepEqual(midway.issue.labels.map((label: { name: string }) => label.name).sort(),
+    ["factory:blocked", "factory:resume-pending", "needs-human"]);
+  assert.equal(midway.comments.filter((comment: { body: string }) => comment.body.includes("factory:unblocked:174")).length, 0);
+
+  const second = run();
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(second.stdout.trim(), "resumed=true", "the next sweep completes the interrupted handoff");
+  const done = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.deepEqual(done.issue.labels.map((label: { name: string }) => label.name), ["factory:resume-pending"]);
+  assert.equal(done.comments.filter((comment: { body: string }) => comment.body.includes("factory:unblocked:174")).length, 1);
+  assert.equal(done.comments.some((comment: { body: string }) => comment.body.includes("factory:decision:")), false,
+    "no spurious generic notice replaces the interrupted ack");
+});
