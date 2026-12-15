@@ -42,7 +42,7 @@ jobs:
         run: node scripts/factory/expert-runtime.mjs verify
       - name: Install the pinned evidence browser
         run: npm exec --yes --package "agent-browser@$FACTORY_BROWSER_VERSION" -- agent-browser install
-      - name: Run six experts
+      - name: Run eight experts
         env:
           GH_TOKEN: ${{ github.token }}
           MODEL: ${{ vars.FACTORY_MODEL }}

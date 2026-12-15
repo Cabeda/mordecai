@@ -49,7 +49,7 @@ This validates loaded rules and their expected semantics, not live tool executio
 files, preflight results and PNG evidence are uploaded. The read-only evidence adapter
 confines API reads to the current repository and browser navigation to the configured
 app origin. Native fetch/grep are denied; bounded Git source search respects ignore rules and excludes env/PEM files without requiring ripgrep on runners. Complete/degraded lens reporting and retries are the next part of #2117;
-passing this policy preflight alone does not establish that six lenses completed.
+passing this policy preflight alone does not establish that eight lenses completed.
 The older Sweeper and Janitor still use the GitHub action; their migration and
 removal of the dormant legacy Fixer action are tracked in #2135.
 
