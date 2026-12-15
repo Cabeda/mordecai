@@ -1,6 +1,6 @@
 ---
 name: Daily senior review
-description: Run the daily six-lens senior review and turn only high-value findings into GitHub issues, PR comments and a digest. Load before acting as the orchestrator or any review lens.
+description: Run the daily eight-lens senior review and turn only high-value findings into GitHub issues, PR comments and a digest. Load before acting as the orchestrator or any review lens.
 ---
 
 # Daily senior review
@@ -110,7 +110,7 @@ Use the fields in this example; it illustrates the format, not a finding to file
 }
 ```
 
-Use `role` from the six lens IDs, `severity` P0/P1/P2, `confidence` high/medium,
+Use `role` from the eight lens IDs, `severity` P0/P1/P2, `confidence` high/medium,
 `cost` S/M/L and `pillar` simple-to-run/fun-and-engaging/management-free.
 The validator in `scripts/daily-review/file-issue.mjs` owns field lengths and caps.
 The **fingerprint** is the dedupe key: `role:file:symbol`, stable across runs. Example:
@@ -146,7 +146,7 @@ even when the model claims two-way. The model returns evidence, not a label comm
    For a local run, confirm `git`, `gh`, and `opencode` work, fetch origin and check the date.
 2. **Context.** Build one shared brief: merged commits in the last 36 hours, open Changes, open
    issues, and the files they touch. Pass the brief to every lens.
-3. **Dispatch.** Launch the six lenses in parallel where possible. Each gets the brief and its
+3. **Dispatch.** Launch the eight lenses in parallel where possible. Each gets the brief and its
    reference file. If a lens fails or times out, note it and continue; one dead lens does not stop
    the review.
 4. **Synthesise.** Merge duplicate findings across lenses. A UX + SRE finding on the same screen

@@ -73,7 +73,9 @@ experts:
     - ux
     - architecture
     - qa
+    - tester
     - security
+    - devops
     - sre
     - product
 runtime:
