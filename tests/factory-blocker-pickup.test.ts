@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +15,8 @@ import { test } from "node:test";
  *
  * The first test models the cross-object lifecycle issue ⇄ Change as a small
  * state machine and pins the rule that keeps every reachable state drainable.
- * The other two tie that model to the workflow and to the decisions sweep.
+ * The remaining tests execute the park shell against fake `gh`/`node` and run
+ * the real decisions sweep, so branch inversions and hold-label leaks fail.
  */
 const root = fileURLToPath(new URL("..", import.meta.url));
 const workflow = readFileSync(new URL("../.github/workflows/factory-fix-loop.yml", import.meta.url), "utf8");
@@ -24,14 +26,16 @@ type Hold = "factory:blocked" | "needs-human" | "none";
 interface State {
   /** The blocker Issue carries the label the picker reads. */
   labelled: boolean;
+  /** The blocker also carries a waiting-on-human label admission skips. */
+  waiting: boolean;
   /** The blocker Issue was resolved. */
   closed: boolean;
   /** The Change's hold. `needs-human` means the owner was told. */
   hold: Hold;
 }
 
-const pickable = (s: State) => !s.closed && s.labelled;
-const ownerTold = (s: State) => s.hold === "needs-human" || s.labelled;
+const pickable = (s: State) => !s.closed && s.labelled && !s.waiting;
+const ownerTold = (s: State) => s.hold === "needs-human" || pickable(s);
 
 /** One environment step: the factory picks the blocker, or the owner closes it. */
 function next(s: State): State[] {
@@ -59,13 +63,16 @@ function drains(start: State): boolean {
 
 test("an unlabelled blocker only drains if the owner was told (#2406)", () => {
   // The bug: the Change waits on a blocker nobody can pick, and nobody was told.
-  assert.equal(drains({ labelled: false, closed: false, hold: "factory:blocked" }), false);
+  assert.equal(drains({ labelled: false, waiting: false, closed: false, hold: "factory:blocked" }), false);
   // Self-pickup: the factory may label the blocker it filed.
-  assert.equal(drains({ labelled: true, closed: false, hold: "factory:blocked" }), true);
+  assert.equal(drains({ labelled: true, waiting: false, closed: false, hold: "factory:blocked" }), true);
+  // Offered but waiting-on-human is still unpickable: claiming "queued" stalls.
+  assert.equal(drains({ labelled: true, waiting: true, closed: false, hold: "factory:blocked" }), false);
+  assert.equal(drains({ labelled: true, waiting: true, closed: false, hold: "needs-human" }), true);
   // Escalation: the owner is told, so they can close it.
-  assert.equal(drains({ labelled: false, closed: false, hold: "needs-human" }), true);
+  assert.equal(drains({ labelled: false, waiting: false, closed: false, hold: "needs-human" }), true);
   // A closed blocker always releases the hold.
-  assert.equal(drains({ labelled: false, closed: true, hold: "factory:blocked" }), true);
+  assert.equal(drains({ labelled: false, waiting: false, closed: true, hold: "factory:blocked" }), true);
 });
 
 test("the parking branch escalates only when its blocker is not pickable", () => {
@@ -75,14 +82,184 @@ test("the parking branch escalates only when its blocker is not pickable", () =>
   assert.match(branch, /FACTORY_READY_LABEL:-ready-for-agent/, "the picker's own label name, not a hard-coded one");
   assert.match(branch, /blocker_labels=/, "the blocker's labels are read before escalating");
   assert.match(branch, /grep -Fxq -- "\$ready_label"/, "labels match by exact name, not substring");
-  assert.match(branch, /\|\| blocker_labels=""/, "an unreadable label list still parks (and escalates)");
+  assert.match(branch, /timeout 30s gh issue view/, "label reads are time-bounded");
+  assert.match(branch, /labels_known=0/, "an unreadable label list is distinguished from an empty one");
+  assert.match(branch, /waiting_labels=/, "waiting-on-human labels make an offered blocker unpickable");
+  assert.match(branch, /Blocker labels unreadable/, "the unknown state is announced, not described as unlabelled");
   assert.match(branch, /@\$owner/, "an unpickable blocker names the configured owner");
   assert.match(branch, /--add-label needs-human/, "and enters the owner's needs-human lane");
   assert.doesNotMatch(branch, /no owner action needed/, "the parked state may not claim it needs no owner");
+  assert.match(workflow, /FACTORY_OWNER: \$\{\{ vars\.FACTORY_OWNER \}\}/, "the owner override reaches loadConfig");
+  assert.match(workflow, /FACTORY_BLOCKED_LABEL: \$\{\{ vars\.FACTORY_BLOCKED_LABEL \}\}/, "the picker's blocked label reaches the park");
+});
+
+/** Execute the real park shell (outer failure block through the park `fi`). */
+function parkCase(options: {
+  labels?: string[]; viewFailures?: number; hangView?: boolean; existingBlocker?: number;
+  readyLabel?: string; blockedLabel?: string; failOwner?: boolean;
+}) {
+  const start = workflow.indexOf('if [ "$ROUND_RESULT" != "success" ]; then');
+  const end = workflow.indexOf("\n            # What failed decides who answers it", start);
+  assert.notEqual(start, -1, "the failure block must exist");
+  assert.ok(end > start, "the park branch must end before the generic handler");
+  const script = `${workflow.slice(start, end)}\n          fi\n          echo FALLTHROUGH\n`;
+
+  const dir = mkdtempSync(join(tmpdir(), "factory-park-shell-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    mkdirSync(join(dir, ".factory-handoff"));
+    writeFileSync(join(dir, ".factory-handoff/blocker.md"), "Fix the E2E test\nDetails\n");
+    writeFileSync(join(dir, ".factory-handoff/reply.md"), "ROUND-REPLY-SENTINEL\n");
+    const calls = join(dir, "calls.jsonl");
+    writeFileSync(join(bin, "gh"), `#!${process.execPath}
+const fs = require("node:fs");
+const fixture = JSON.parse(process.env.PARK_FIXTURE);
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.PARK_CALLS, JSON.stringify(args) + "\\n");
+if (args[0] === "issue" && args[1] === "list") {
+  console.log(fixture.existingBlocker ? String(fixture.existingBlocker) : "");
+} else if (args[0] === "issue" && args[1] === "create") {
+  const body = fs.readFileSync(args[args.indexOf("--body-file") + 1], "utf8");
+  fs.appendFileSync(process.env.PARK_CALLS, JSON.stringify({ created: body }) + "\\n");
+  console.log("https://github.invalid/owner/repo/issues/77");
+} else if (args[0] === "issue" && args[1] === "view") {
+  if (fixture.hangView) setTimeout(() => {}, 5000);
+  else {
+    let failed = 0;
+    try { failed = Number(fs.readFileSync(process.env.PARK_VIEWS, "utf8")); } catch {}
+    if (failed < fixture.viewFailures) {
+      fs.writeFileSync(process.env.PARK_VIEWS, String(failed + 1));
+      process.stderr.write("label lookup failed\\n");
+      process.exit(1);
+    }
+    for (const name of fixture.labels) console.log(name);
+  }
+} else if (args[0] === "pr" && args[1] === "comment") {
+  const body = fs.readFileSync(args[args.indexOf("--body-file") + 1], "utf8");
+  fs.appendFileSync(process.env.PARK_CALLS, JSON.stringify({ comment: body }) + "\\n");
+} else if (args[0] === "pr" && args[1] === "edit") {
+} else {
+  throw new Error("Unexpected gh call: " + args.join(" "));
+}
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "node"), `#!${process.execPath}
+if (process.env.PARK_OWNER_FAIL && process.argv.some(arg => arg.includes("loadConfig().owner"))) process.exit(1);
+process.stdout.write("Cabeda");
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "sleep"), `#!${process.execPath}
+const fs = require("node:fs");
+fs.appendFileSync(process.env.PARK_CALLS, JSON.stringify({ sleep: process.argv.slice(2) }) + "\\n");
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "timeout"), `#!${process.execPath}
+const fs = require("node:fs");
+const { spawn } = require("node:child_process");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.PARK_CALLS, JSON.stringify({ timeout: args }) + "\\n");
+const [duration, command, ...rest] = args;
+const parsed = duration.endsWith("s") ? Number(duration.slice(0, -1)) * 1000 : Number(duration) * 1000;
+const ms = process.env.PARK_TIMEOUT_FORCE_MS ? Number(process.env.PARK_TIMEOUT_FORCE_MS) : parsed;
+const child = spawn(command, rest, { stdio: "inherit" });
+const timer = setTimeout(() => child.kill("SIGKILL"), ms);
+child.on("exit", (code, signal) => { clearTimeout(timer); process.exit(code ?? (signal ? 124 : 1)); });
+`, { mode: 0o755 });
+    const result = spawnSync("bash", ["-euc", `set -o pipefail\n${script}`], {
+      cwd: dir, encoding: "utf8",
+      env: {
+        ...process.env, PATH: `${bin}:${process.env.PATH}`,
+        GH_TOKEN: "fixture", GITHUB_REPOSITORY: "owner/repo", PR: "11", ROUND_RESULT: "failure",
+        HANDOFF_DIR: ".factory-handoff", GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "1",
+        PARK_CALLS: calls, PARK_VIEWS: join(dir, "views.count"),
+        PARK_FIXTURE: JSON.stringify({
+          labels: options.labels ?? [], viewFailures: options.viewFailures ?? 0,
+          hangView: options.hangView ?? false, existingBlocker: options.existingBlocker ?? null,
+        }),
+        FACTORY_READY_LABEL: options.readyLabel ?? "", FACTORY_BLOCKED_LABEL: options.blockedLabel ?? "",
+        ...(options.failOwner ? { PARK_OWNER_FAIL: "1" } : {}),
+        ...(options.hangView ? { PARK_TIMEOUT_FORCE_MS: "100" } : {}),
+      },
+    });
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    const entries = readFileSync(calls, "utf8").trim().split("\n")
+      .map(line => JSON.parse(line) as string[] | { comment?: string; created?: string; sleep?: string[]; timeout?: string[] });
+    const comments = entries.filter((entry): entry is { comment: string } => !Array.isArray(entry) && entry.comment !== undefined);
+    const edits = entries.filter((entry): entry is string[] => Array.isArray(entry) && entry[0] === "pr" && entry[1] === "edit");
+    assert.equal(comments.length, 1, "exactly one park comment");
+    assert.equal(edits.length, 1, "exactly one label edit, then exit before generic handling");
+    const combined = `${result.stdout}\n${result.stderr}`;
+    assert.doesNotMatch(combined, /FALLTHROUGH/, "the park branch exits");
+    return {
+      comment: comments[0].comment,
+      labels: edits[0].flatMap((arg, index) => edits[0][index - 1] === "--add-label" ? [arg] : []),
+      created: entries.find((entry): entry is { created: string } => !Array.isArray(entry) && entry.created !== undefined)?.created,
+      calls: entries.filter(Array.isArray) as string[][],
+      sleeps: entries.flatMap(entry => !Array.isArray(entry) && entry.sleep !== undefined ? [entry.sleep] : []),
+      timeouts: entries.flatMap(entry => !Array.isArray(entry) && entry.timeout !== undefined ? [entry.timeout] : []),
+      combined,
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the park shell queues only a pickable blocker and escalates every other state", () => {
+  const slug = createHash("sha256").update("Fix the E2E test").digest("hex").slice(0, 12);
+  const queued = parkCase({ labels: ["ready-for-agent"] });
+  assert.match(queued.comment, /\*\*Queued for the factory\.\*\*/);
+  assert.doesNotMatch(queued.comment, /@Cabeda/);
+  assert.deepEqual(queued.labels, ["factory:blocked"]);
+  assert.equal(queued.comment.split("ROUND-REPLY-SENTINEL").length - 1, 1, "the round reply is appended once");
+  assert.equal(queued.created, `Fix the E2E test\nDetails\n\n<!-- factory:blocker:${slug} -->\n`);
+  const list = queued.calls.find(call => call[0] === "issue" && call[1] === "list");
+  assert.deepEqual(list, ["issue", "list", "--repo", "owner/repo", "--state", "open", "--search", `factory:blocker:${slug}`, "--json", "number", "--jq", ".[0].number // \"\""]);
+  const view = queued.calls.find(call => call[0] === "issue" && call[1] === "view");
+  assert.deepEqual(view, ["issue", "view", "77", "--repo", "owner/repo", "--json", "labels", "--jq", ".labels[].name"]);
+  assert.ok(queued.timeouts.length > 0 && queued.timeouts.every(timeout => timeout[0] === "30s"), "every gh call is time-bounded");
+
+  const waiting = parkCase({ labels: ["ready-for-agent", "needs-human"] });
+  assert.match(waiting.comment, /@Cabeda #77 is waiting on a human \(needs-human\)/);
+  assert.deepEqual(waiting.labels, ["factory:blocked", "needs-human"]);
+
+  const unlabelled = parkCase({ labels: [] });
+  assert.match(unlabelled.comment, /@Cabeda #77 is not in the ready queue/);
+  assert.deepEqual(unlabelled.labels, ["factory:blocked", "needs-human"]);
+
+  const reused = parkCase({ labels: ["ready-for-agent"], existingBlocker: 77 });
+  assert.equal(reused.created, undefined, "an open blocker is reused, not duplicated");
+});
+
+test("the park shell retries unreadable labels, then escalates as unknown instead of unlabelled", () => {
+  const unreadable = parkCase({ labels: ["ready-for-agent"], viewFailures: 3 });
+  assert.match(unreadable.comment, /labels could not be read after 3 attempts/);
+  assert.doesNotMatch(unreadable.comment, /is not in the ready queue/);
+  assert.match(unreadable.combined, /::warning title=Blocker labels unreadable::/);
+  assert.match(unreadable.combined, /label lookup failed/);
+  assert.deepEqual(unreadable.sleeps, [["2"], ["4"]]);
+  assert.deepEqual(unreadable.labels, ["factory:blocked", "needs-human"]);
+  assert.equal(unreadable.timeouts.filter(timeout => timeout[2] === "issue" && timeout[3] === "view").length, 3);
+
+  const recovered = parkCase({ labels: ["ready-for-agent"], viewFailures: 1 });
+  assert.match(recovered.comment, /\*\*Queued for the factory\.\*\*/);
+  assert.deepEqual(recovered.sleeps, [["2"]]);
+  assert.deepEqual(recovered.labels, ["factory:blocked"]);
+
+  const hung = parkCase({ labels: ["ready-for-agent"], hangView: true });
+  assert.match(hung.comment, /labels could not be read after 3 attempts/);
+  assert.equal(hung.timeouts.filter(timeout => timeout[2] === "issue" && timeout[3] === "view").length, 3);
+
+  const noOwner = parkCase({ labels: [], failOwner: true });
+  assert.match(noOwner.comment, /#77 is not in the ready queue/);
+  assert.doesNotMatch(noOwner.comment, /@Cabeda/);
+  assert.match(noOwner.combined, /::warning title=Owner lookup failed::/);
+  assert.deepEqual(noOwner.labels, ["factory:blocked", "needs-human"]);
 });
 
 /** Run the real decisions sweep against a fake `gh`, as the recovery tests do. */
-function sweep(blockerClosed: boolean) {
+function sweep(blockerClosed: boolean, overrides: {
+  labels?: Array<{ name: string }>;
+  events?: Array<{ id: number; event: string; label?: { name: string }; created_at: string }>;
+  comments?: Array<{ id: number; body: string; created_at: string; user: { login: string } }>;
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), "factory-blocker-"));
   const log = join(dir, "calls");
   const publisher = "github-actions[bot]";
@@ -90,13 +267,13 @@ function sweep(blockerClosed: boolean) {
   const fixture = {
     issue: [{
       number: 59, state: "open", pull_request: {},
-      labels: [{ name: "factory:blocked" }, { name: "needs-human" }],
+      labels: overrides.labels ?? [{ name: "factory:blocked" }, { name: "needs-human" }],
     }],
-    events: [
+    events: overrides.events ?? [
       { id: 77, event: "labeled", label: { name: "factory:blocked" }, created_at: blockedAt },
       { id: 78, event: "labeled", label: { name: "needs-human" }, created_at: "2026-01-03T10:00:30Z" },
     ],
-    comments: [{
+    comments: overrides.comments ?? [{
       id: 1, body: "<!-- factory:blocked-by:#174 -->\nParked on an unrelated blocker.",
       created_at: blockedAt, user: { login: publisher },
     }],
@@ -144,4 +321,26 @@ test("a parked Change carrying both holds resumes and loses both when its blocke
   const open = sweep(false);
   t.after(() => rmSync(open.dir, { recursive: true, force: true }));
   assert.notEqual(open.output, "resumed=true", "an open blocker never resumes the Change");
+  assert.doesNotMatch(open.calls, /factory:decision:/, "an open park gets no generic decision notice");
+  assert.doesNotMatch(open.calls, /factory:block:unknown/, "an open park is not reclassified as unclassified");
+});
+
+test("a duplicate decide run does not strip the pending handoff after an unblocked ack", (t) => {
+  const publisher = "github-actions[bot]";
+  const held = sweep(true, {
+    labels: [{ name: "factory:resume-pending" }, { name: "scope:keep" }],
+    comments: [{
+      id: 9, body: "<!-- factory:unblocked:174 -->\nBlocker #174 is closed. Resuming this work.",
+      created_at: "2026-01-03T10:01:00Z", user: { login: publisher },
+    }],
+    events: [
+      { id: 77, event: "labeled", label: { name: "factory:blocked" }, created_at: "2026-01-03T10:00:00Z" },
+      { id: 78, event: "labeled", label: { name: "needs-human" }, created_at: "2026-01-03T10:00:30Z" },
+    ],
+  });
+  t.after(() => rmSync(held.dir, { recursive: true, force: true }));
+  const calls = held.calls.trim().split("\n").map(line => JSON.parse(line) as string[]);
+  assert.equal(calls.some(call => call.includes("DELETE") && call.some(arg => arg.includes("factory%3Aresume-pending"))), false,
+    "the pending label survives until wake completes it");
+  assert.equal(calls.some(call => call.includes("DELETE") && call.some(arg => arg.includes("scope%3Akeep"))), false);
 });

@@ -177,6 +177,11 @@ function main(): void {
           }
           continue;
         }
+        // An open blocker is a parked wait, not an unclassified hold: the park
+        // comment already said what is owed (auto-resume, or the owner when
+        // escalated). Falling through would post a contradicting generic
+        // decision notice and let `--pick` target work that cannot move.
+        if (blockerIssue?.state === "open") continue;
       }
     }
     const marker = `<!-- factory:decision:${lastBlock?.id ?? issue.number} -->`;
@@ -265,9 +270,12 @@ function main(): void {
       continue;
     }
     // A prior dispatch can fail after the hold has been cleared. Keep its
-    // marker and pending label so the scheduled wake can recover it.
-    if (pending && !held && alreadyScheduled) continue;
-    if (pending) removeLabel(pendingLabel); // A newer block invalidated the old handoff.
+    // marker and pending label so the scheduled wake can recover it. An
+    // `unblocked` ack is the same durable handoff: a duplicate decide run
+    // (the two holds label in two events) must not strip the pending label
+    // between the first decide and its wake.
+    if (pending && !held && (alreadyScheduled || unblocked)) continue;
+    if (pending && !unblocked) removeLabel(pendingLabel); // A newer block invalidated the old handoff.
     if (escalate) {
       const why = repeated ? "the same failure recurred on this runtime" : "the attempt budget is exhausted";
       gh("issue", "comment", String(issue.number), "--repo", repo, "--body",
