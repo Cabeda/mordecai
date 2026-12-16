@@ -6,24 +6,38 @@
  * REST payloads: it translates them into this model on the way in and turns
  * planned effects into host API calls on the way out. Nothing here may name a
  * host-specific field.
+ *
+ * Adapter rules:
+ * - Map every host state explicitly. A state the adapter does not recognise
+ *   is `"unknown"`, never `"closed"`: workflows resume work on a closed
+ *   blocker, so guessing closed fails open.
+ * - Timestamps are ISO-8601 strings in one format per host, compared
+ *   lexicographically. Do not mix formats inside one observation.
+ * - Drop host system notes (GitLab's "added ~label" notes and similar).
+ *
+ * Known GitHub-shaped assumption, to lift with the GitLab adapter: an item is
+ * addressed by one number, as GitHub shares numbers between Issues and pull
+ * requests. GitLab numbers Issues and merge requests separately.
  */
+
+/** A host state the adapter recognised; `unknown` otherwise. */
+export type ItemState = "open" | "closed" | "unknown";
 
 /** An Issue or a Change (pull/merge request) on the tracker. */
 export interface WorkItem {
   number: number;
-  state: "open" | "closed";
+  state: ItemState;
   labels: string[];
   /** True when the item is a Change, not a plain Issue. */
   isChange: boolean;
 }
 
-/** A comment (GitHub) or note (GitLab) on a work item, oldest first. */
+/** A human or bot comment (GitHub) or note (GitLab) on a work item, oldest first. */
 export interface Note {
   /** Host comment id; ledgers compare ids to order notes inside a window. */
   id?: number;
   body: string;
   author: string;
-  /** ISO-8601 timestamp; compared lexicographically like the host sends it. */
   createdAt: string;
 }
 
@@ -36,7 +50,10 @@ export interface LabelEvent {
   at: string;
 }
 
-/** Facts about a Change that a notice may quote. All optional: best effort. */
+/**
+ * Facts about a Change that a notice may quote. All optional: best effort.
+ * `mergeable` is the host's own word and is shown to the owner verbatim.
+ */
 export interface ChangeFacts {
   head?: string;
   base?: string;
@@ -49,7 +66,10 @@ export interface BlockerItem {
   labels: string[];
 }
 
-/** A blocker read: `ok: false` when the host could not return it (deleted, no access). */
+/**
+ * A blocker read. `ok: false` when the host could not return it (deleted, no
+ * access); `ok: true` without an item when the host answered with nothing.
+ */
 export interface BlockerLookup {
   ok: boolean;
   item?: BlockerItem;
@@ -79,11 +99,12 @@ export type ForgeEffect =
  * time; a method lands here only when a caller has moved behind it.
  */
 export interface Forge {
-  readonly kind: string;
   /** Open work items carrying any of the labels, de-duplicated, in host order. */
   listOpenWithAnyLabel(labels: string[]): WorkItem[];
   /** Throws when the host cannot return the item. */
   item(number: number): WorkItem;
+  /** Never throws: an unreadable blocker is `{ ok: false }`. */
+  blocker(number: number): BlockerLookup;
   notes(number: number): Note[];
   labelEvents(number: number): LabelEvent[];
   /** Throws when the host cannot return the Change. */

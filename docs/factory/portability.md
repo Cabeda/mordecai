@@ -14,6 +14,26 @@ committed yaml. `FACTORY_CONFIG` can point the loader at another policy file
 GitHub operations use `GITHUB_REPOSITORY`; the Attempt CLI can also resolve the local
 repository through `gh repo view`. Bot roles remain mapped in that policy file.
 
+## Forge port
+
+Workflow logic is moving off GitHub payloads one sweep at a time (#123). The
+decisions sweep is the first:
+
+- `scripts/factory/forge/model.ts` is the forge-neutral vocabulary (Work item,
+  Note, Label event, Change facts, Blocker lookup, effects) and the `Forge` port.
+  The port holds only operations a caller already uses.
+- `scripts/factory/forge/github.ts` is the only code that reads GitHub REST
+  shapes. It issues the same `gh` commands the sweep issued before the port;
+  `tests/factory-forge.test.ts` pins them.
+- `scripts/factory/forge/memory.ts` is the in-memory reference forge, with the
+  strictest common host behaviour and crash injection before or after a write.
+  The real sweep runs against it end to end.
+
+An adapter maps every host state explicitly and reports an unrecognised one
+as `unknown`, never `closed`, because a closed blocker resumes held work. Items
+are still addressed by one number, as on GitHub; a GitLab adapter has to lift
+that, because GitLab numbers Issues and merge requests separately.
+
 Repair coordination has two parts:
 
 - The GitHub workflow selects a PR and redispatches with its explicit number. Its

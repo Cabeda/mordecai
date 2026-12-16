@@ -1,6 +1,6 @@
 import { hasOwnerMergeNotice } from "./owner-merge.ts";
 import { blockNotice, failureFingerprint, latestBlockedBy, latestBlockReport, reportedBlockKind } from "./block-report.ts";
-import { attemptWindowStart, buildBudgetPin, issueAttemptsUsed } from "./issue-attempt.ts";
+import { attemptHistory, attemptWindowStart, buildBudgetPin, issueAttemptsUsed } from "./issue-attempt.ts";
 import { isFactoryCommand, loginKey } from "./verdict-ledger.ts";
 import type {
   BlockerItem, DecisionObservation, ForgeEffect, LabelEvent, Note, WorkItem,
@@ -132,8 +132,7 @@ export function observeDecision(observation: Observation, context: PlanContext):
     ? /^<!-- factory:block:technical -->\r?\n<!-- factory:diagnosis:(unknown|[a-f0-9]{40}):([a-f0-9]{16}) -->/.exec(retryReport.body)
     : null;
   const fingerprint = diagnosis?.[2] ?? failureFingerprint(retryReport?.body.split("**Blocked.**").at(-1)?.split("\nRun:")[0] ?? "");
-  // The attempt ledger helpers predate the port and still read `user.login`.
-  const attemptComments = notes.map(note => ({ id: note.id ?? 0, body: note.body, user: { login: note.author } }));
+  const attemptComments = attemptHistory(notes);
   const windowStart = technical ? attemptWindowStart(attemptComments, context.owner, context.recoveryWriter) : 0;
   const priorRetries = recoveryNotes
     .filter(note => typeof note.id === "number" && note.id >= windowStart && /^<!-- factory:technical-retry:\d+:/.test(note.body))

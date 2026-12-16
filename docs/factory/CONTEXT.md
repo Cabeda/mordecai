@@ -36,6 +36,25 @@ or several if it had to split.
 _Avoid_: PR (acceptable as the GitHub object name, but the domain term is Change), patch,
 commit series, diff (that is one view of a Change)
 
+## Forge
+The host that stores Issues, Changes, their Notes and labels (GitHub today). Workflow code
+talks to it only through the `Forge` port in `scripts/factory/forge/`; an adapter translates
+host payloads into Work items, Notes and Label events, and applies planned effects.
+_Avoid_: GitHub (when the rule is not GitHub-specific), VCS (the Forge is the tracker, not git)
+
+## Work item
+An Issue or a Change as the Forge reports it: its number, state, labels and whether it is a
+Change.
+_Avoid_: issue (when a Change is meant too)
+
+## Note
+A comment on a Work item (a GitHub comment, a GitLab note). Ledger markers live in Notes.
+_Avoid_: comment (when the rule must hold on GitLab too)
+
+## Label event
+One label added to or removed from a Work item, with the host's id and time. Holds are
+named after the Label event that set them.
+
 ## Gate
 A pass/fail check a Change must clear before it can advance. Two exist: the local Gate,
 run in the workspace before pushing, and the CI Gate, run by GitHub. A Gate is *evidence*,

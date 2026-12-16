@@ -1,6 +1,5 @@
-import type { DecisionObservation as Observation } from "./model.ts";
 import type {
-  BlockerLookup, ChangeFacts, Forge, ForgeEffect, LabelEvent, Note, WorkItem,
+  BlockerLookup, ChangeFacts, DecisionObservation, Forge, ForgeEffect, LabelEvent, Note, WorkItem,
 } from "./model.ts";
 
 /** GitHub REST payload shapes, as `gh api` returns them. Only this adapter reads them. */
@@ -38,7 +37,7 @@ const knownState = (state: string | undefined): "open" | "closed" | undefined =>
 export function fromGitHubIssue(issue: GitHubIssue): WorkItem {
   return {
     number: issue.number,
-    state: knownState(issue.state) ?? "closed",
+    state: knownState(issue.state) ?? "unknown",
     labels: issue.labels.map(label => label.name),
     isChange: Boolean(issue.pull_request),
   };
@@ -67,10 +66,10 @@ export function fromGitHubEvents(events: GitHubIssueEvent[]): LabelEvent[] {
 
 export function fromGitHubPull(pull: GitHubPull): ChangeFacts {
   return {
-    ...(pull.head?.sha !== undefined ? { head: String(pull.head.sha) } : {}),
-    ...(pull.base?.ref !== undefined ? { base: pull.base.ref } : {}),
+    ...(pull.head?.sha != null ? { head: String(pull.head.sha) } : {}),
+    ...(pull.base?.ref != null ? { base: pull.base.ref } : {}),
     // REST sends a boolean (or null while computing); GraphQL a word. Both print.
-    ...(pull.mergeable !== undefined && pull.mergeable !== null ? { mergeable: String(pull.mergeable) } : {}),
+    ...(pull.mergeable != null ? { mergeable: String(pull.mergeable) } : {}),
   };
 }
 
@@ -95,7 +94,8 @@ export interface GitHubSnapshot {
   pull?: GitHubPull;
 }
 
-export function fromGitHubSnapshot(snapshot: GitHubSnapshot): Observation {
+/** The same translation the live adapter applies, over one captured snapshot. */
+export function fromGitHubSnapshot(snapshot: GitHubSnapshot): DecisionObservation {
   return {
     item: fromGitHubIssue(snapshot.issue),
     notes: snapshot.comments.map(fromGitHubComment),
@@ -109,7 +109,6 @@ export function fromGitHubSnapshot(snapshot: GitHubSnapshot): Observation {
 export function gitHubForge(repo: string, gh: GhRunner): Forge {
   const get = (endpoint: string) => JSON.parse(gh("api", `repos/${repo}/${endpoint}`, "--paginate", "--slurp")).flat();
   return {
-    kind: "github",
     listOpenWithAnyLabel(labels) {
       const found = new Map<number, WorkItem>();
       for (const label of labels) {
@@ -121,6 +120,17 @@ export function gitHubForge(repo: string, gh: GhRunner): Forge {
     },
     item(number) {
       return fromGitHubIssue(get(`issues/${number}`)[0] as GitHubIssue);
+    },
+    blocker(number) {
+      // Same read as `item`, but the planner's tolerant blocker translation:
+      // an unrecognised state stays unknown, missing labels are none.
+      let fetch: GitHubBlockerFetch;
+      try {
+        fetch = { ok: true, issue: get(`issues/${number}`)[0] };
+      } catch {
+        fetch = { ok: false };
+      }
+      return fromGitHubBlocker(fetch);
     },
     notes(number) {
       return (get(`issues/${number}/comments?per_page=100`) as GitHubComment[]).map(fromGitHubComment);

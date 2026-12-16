@@ -1,13 +1,20 @@
-import type { ChangeFacts, Forge, ForgeEffect, LabelEvent, Note, WorkItem } from "./model.ts";
+import type { BlockerLookup, ChangeFacts, Forge, ForgeEffect, LabelEvent, Note, WorkItem } from "./model.ts";
 
 /**
- * An in-memory forge: the reference semantics every host adapter must match.
+ * An in-memory forge: the reference semantics host adapters are checked against.
  *
- * It holds state the way a tracker does (items, notes, label events) and
- * applies effects the way GitHub and GitLab do: an added label records an
- * event, removing an absent label fails, and every write gets a fresh id and
- * a later timestamp. Simulations run workflows against it; contract tests
- * check real adapters against it.
+ * It is the strictest common behaviour of the hosts, so a plan that passes
+ * here does not depend on one host's leniency:
+ * - adding a label the repository does not have fails (GitHub's `issue edit
+ *   --add-label` does; GitLab would create it),
+ * - removing a label the item does not carry fails (GitHub's DELETE returns
+ *   404; GitLab's `remove_labels` ignores it),
+ * - every write gets a fresh id and a later timestamp, and label changes
+ *   record a label event, as both hosts do.
+ *
+ * Crash injection covers both failure orders a real job sees: the write never
+ * reached the host (`crashBeforeApply`), or it landed and the client still
+ * failed (`crashAfterApply`).
  */
 export interface MemoryItem extends WorkItem {
   notes: Note[];
@@ -20,8 +27,12 @@ export interface MemoryForgeOptions {
   actor: string;
   /** Returns increasing ISO-8601 timestamps. */
   now: () => string;
-  /** Throw on the Nth `apply` call (1-based) to inject a crash mid-plan. */
-  crashOnApply?: number;
+  /** Repository labels that exist up front, besides those already on items. */
+  labels?: string[];
+  /** Throw on the Nth `apply` call (1-based), before the write lands. */
+  crashBeforeApply?: number;
+  /** Throw on the Nth `apply` call (1-based), after the write lands. */
+  crashAfterApply?: number;
 }
 
 export class MemoryForgeCrash extends Error {}
@@ -29,13 +40,13 @@ export class MemoryForgeCrash extends Error {}
 export interface MemoryForge extends Forge {
   readonly items: Map<number, MemoryItem>;
   readonly labels: Set<string>;
-  /** Effects applied so far, in order. */
+  /** Effects that landed, in order. */
   readonly applied: Array<{ number: number; effect: ForgeEffect }>;
 }
 
 export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): MemoryForge {
   const state = new Map(items.map(item => [item.number, structuredClone(item)]));
-  const labels = new Set(items.flatMap(item => item.labels));
+  const labels = new Set([...(options.labels ?? []), ...items.flatMap(item => item.labels)]);
   const applied: Array<{ number: number; effect: ForgeEffect }> = [];
   let nextId = Math.max(0, ...items.flatMap(item => [
     ...item.notes.map(note => note.id ?? 0), ...item.labelEvents.map(event => event.id),
@@ -50,7 +61,6 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
     ({ number: item.number, state: item.state, labels: [...item.labels], isChange: item.isChange });
 
   return {
-    kind: "memory",
     items: state,
     labels,
     applied,
@@ -60,6 +70,11 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
         .map(view);
     },
     item: number => view(find(number)),
+    blocker(number): BlockerLookup {
+      const item = state.get(number);
+      if (!item) return { ok: false };
+      return { ok: true, item: { ...(item.state === "unknown" ? {} : { state: item.state }), labels: [...item.labels] } };
+    },
     notes: number => structuredClone(find(number).notes),
     labelEvents: number => structuredClone(find(number).labelEvents),
     changeFacts(number) {
@@ -69,21 +84,20 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
     },
     apply(number, effect) {
       calls += 1;
-      if (options.crashOnApply === calls) throw new MemoryForgeCrash(`injected crash on effect ${calls}`);
+      if (options.crashBeforeApply === calls) throw new MemoryForgeCrash(`injected crash before effect ${calls}`);
       const item = find(number);
       switch (effect.type) {
         case "createLabel":
           labels.add(effect.label);
           break;
         case "addLabel":
-          labels.add(effect.label);
+          if (!labels.has(effect.label)) throw new Error(`memory forge: label ${effect.label} does not exist`);
           if (!item.labels.includes(effect.label)) {
             item.labels.push(effect.label);
             item.labelEvents.push({ id: nextId++, kind: "added", label: effect.label, at: options.now() });
           }
           break;
         case "removeLabel":
-          // Both hosts reject removing a label the item does not carry.
           if (!item.labels.includes(effect.label)) throw new Error(`memory forge: #${number} lacks ${effect.label}`);
           item.labels = item.labels.filter(label => label !== effect.label);
           item.labelEvents.push({ id: nextId++, kind: "removed", label: effect.label, at: options.now() });
@@ -93,6 +107,7 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
           break;
       }
       applied.push({ number, effect });
+      if (options.crashAfterApply === calls) throw new MemoryForgeCrash(`injected crash after effect ${calls}`);
     },
   };
 }

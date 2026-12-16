@@ -8,13 +8,12 @@ import { test } from "node:test";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 import {
-  observeDecision as observeNeutral, planDecision,
+  observeDecision, planDecision,
   type DecisionEffect, type DecisionMode, type PlanContext,
 } from "../scripts/factory/decision-plan.ts";
 import {
   fromGitHubSnapshot,
-  type GitHubComment as DecisionComment, type GitHubIssue as DecisionIssue,
-  type GitHubIssueEvent as DecisionEvent, type GitHubSnapshot as RawObservation,
+  type GitHubComment, type GitHubIssue, type GitHubIssueEvent, type GitHubSnapshot,
 } from "../scripts/factory/forge/github.ts";
 import { attemptWindowStart, issueAttemptsUsed, issueBudget, parseAttempt } from "../scripts/factory/issue-attempt.ts";
 import { failureFingerprint, technicalBlockNotice } from "../scripts/factory/block-report.ts";
@@ -31,10 +30,11 @@ const later = "2026-01-03T10:05:00Z";
 const old = "2026-01-03T09:00:00Z";
 
 // Fixtures are GitHub REST payloads, as the sweep reads them. Every planner
-// call goes through the GitHub adapter, so these tests pin the adapter and the
-// forge-neutral planner together.
-const observeDecision = (raw: RawObservation, planContext: PlanContext) =>
-  observeNeutral(fromGitHubSnapshot(raw), planContext);
+// call goes through the GitHub adapter's translation, so these tests pin the
+// adapter and the forge-neutral planner together. Neutral-model scenarios run
+// against the memory forge in factory-forge.test.ts.
+const observeGitHub = (raw: GitHubSnapshot, planContext: PlanContext) =>
+  observeDecision(fromGitHubSnapshot(raw), planContext);
 
 const context: PlanContext = {
   owner,
@@ -54,12 +54,12 @@ const context: PlanContext = {
   targeted: true,
 };
 
-const issue = (labels: string[], overrides: Partial<DecisionIssue> = {}): DecisionIssue => ({
+const issue = (labels: string[], overrides: Partial<GitHubIssue> = {}): GitHubIssue => ({
   number: 59, state: "open", labels: labels.map(name => ({ name })), ...overrides,
 });
-const labeled = (label: string, created_at = t0, id = 501): DecisionEvent =>
+const labeled = (label: string, created_at = t0, id = 501): GitHubIssueEvent =>
   ({ id, event: "labeled", label: { name: label }, created_at });
-const unlabeled = (label: string, created_at: string, id = 502): DecisionEvent =>
+const unlabeled = (label: string, created_at: string, id = 502): GitHubIssueEvent =>
   ({ id, event: "unlabeled", label: { name: label }, created_at });
 const comment = (body: string, login: string, created_at = later, id?: number) =>
   ({ ...(id !== undefined ? { id } : {}), body, user: { login }, created_at });
@@ -67,12 +67,12 @@ const parkMarker = (blocker: number, created_at = t0) =>
   comment(`<!-- factory:blocked-by:#${blocker} -->`, writer, created_at, 1);
 const defaultBlockNotice = "<!-- factory:block:technical -->\n**Technical recovery required.** Inspect the linked run.";
 
-function plan(raw: RawObservation, mode: DecisionMode = "write") {
-  return planDecision(observeDecision(raw, context), context, mode);
+function plan(raw: GitHubSnapshot, mode: DecisionMode = "write") {
+  return planDecision(observeGitHub(raw, context), context, mode);
 }
 
 test("a closed blocker resume emits ordered idempotent effects", () => {
-  const raw: RawObservation = {
+  const raw: GitHubSnapshot = {
     issue: issue(["factory:blocked", "needs-human"]),
     events: [labeled("factory:blocked")],
     comments: [parkMarker(44), comment("<!-- factory:unblocked:44 -->\nEarlier cycle.", "github-actions[bot]", old, 2)],
@@ -94,7 +94,7 @@ test("a closed blocker resume emits ordered idempotent effects", () => {
 });
 
 test("a deleted blocker does not crash and still allows an owner resume", () => {
-  const raw: RawObservation = {
+  const raw: GitHubSnapshot = {
     issue: issue(["factory:blocked"]),
     events: [labeled("factory:blocked")],
     comments: [parkMarker(44), comment("/factory resume", owner)],
@@ -110,7 +110,7 @@ test("a deleted blocker does not crash and still allows an owner resume", () => 
 
 test("decision ack dedupe is writer-filtered and never skips surviving hold removal", () => {
   const strangerAck = comment("<!-- factory:resuming:501 -->\nForged.", "outside-contributor");
-  const base: RawObservation = {
+  const base: GitHubSnapshot = {
     issue: issue(["needs-human"]),
     events: [labeled("needs-human")],
     comments: [comment("/factory resume", owner), strangerAck],
@@ -119,7 +119,7 @@ test("decision ack dedupe is writer-filtered and never skips surviving hold remo
   assert.ok(first.effects.some(effect => effect.type === "comment" && effect.body.includes("factory:resuming:501")));
   assert.ok(first.effects.some(effect => effect.type === "removeLabel" && effect.label === "needs-human"));
 
-  const crashAfterAck: RawObservation = {
+  const crashAfterAck: GitHubSnapshot = {
     ...base,
     comments: [...base.comments, comment("<!-- factory:resuming:501 -->\nOwner decision received.", janitor)],
   };
@@ -130,7 +130,7 @@ test("decision ack dedupe is writer-filtered and never skips surviving hold remo
 });
 
 test("malformed publisher unblocked acks do not count as resumes", () => {
-  const raw: RawObservation = {
+  const raw: GitHubSnapshot = {
     issue: issue(["factory:resume-pending"]),
     events: [labeled("needs-human")],
     comments: [comment("<!-- factory:unblocked: -->\nMalformed.", "github-actions[bot]")],
@@ -139,7 +139,7 @@ test("malformed publisher unblocked acks do not count as resumes", () => {
 });
 
 test("a stale publisher ack does not resume a pending-only Change", () => {
-  const raw: RawObservation = {
+  const raw: GitHubSnapshot = {
     issue: issue(["factory:resume-pending"]),
     events: [labeled("needs-human")],
     comments: [comment("<!-- factory:unblocked:44 -->\nOld.", "github-actions[bot]", old)],
@@ -152,7 +152,7 @@ test("a stale publisher ack does not resume a pending-only Change", () => {
 test("exhausted notified retry is still picked and reports budget wording", () => {
   const attempts = Array.from({ length: 10 }, (_, index) =>
     comment(`<!-- factory:issue-attempt:59:1:${index + 1} -->`, "github-actions[bot]", later, 100 + index));
-  const raw: RawObservation = {
+  const raw: GitHubSnapshot = {
     issue: issue(["ready-for-agent", "factory:blocked"]),
     events: [labeled("needs-human")],
     comments: [
@@ -172,7 +172,7 @@ test("exhausted notified retry is still picked and reports budget wording", () =
 });
 
 test("owner-merge recognition only applies when not already notified and requires a PR needs-human hold", () => {
-  const notified: RawObservation = {
+  const notified: GitHubSnapshot = {
     issue: issue(["needs-human"], { pull_request: {} }),
     events: [labeled("needs-human")],
     comments: [
@@ -225,7 +225,7 @@ test("an owner resume starts a new issue-attempt window", () => {
 });
 
 test("open blocker escalation reports waiting/missing-ready reasons and dedupes", () => {
-  const base: RawObservation = {
+  const base: GitHubSnapshot = {
     issue: issue(["factory:blocked"]),
     events: [labeled("factory:blocked", "2026-01-03T09:00:00Z")],
     comments: [parkMarker(44, "2026-01-03T09:59:58Z")],
@@ -251,13 +251,13 @@ test("open blocker escalation reports waiting/missing-ready reasons and dedupes"
 });
 
 test("mode gates for pick, pending and complete", () => {
-  const pendingOnly: RawObservation = {
+  const pendingOnly: GitHubSnapshot = {
     issue: issue(["factory:resume-pending"]),
     events: [labeled("needs-human")],
     comments: [comment("<!-- factory:unblocked:44 -->", "github-actions[bot]")],
   };
   assert.equal(plan(pendingOnly, "pending").resumed, true);
-  const pendingDecision: RawObservation = {
+  const pendingDecision: GitHubSnapshot = {
     issue: issue(["factory:resume-pending"]),
     events: [labeled("needs-human")],
     comments: [comment("/factory resume", owner)],
@@ -266,7 +266,7 @@ test("mode gates for pick, pending and complete", () => {
   assert.deepEqual(plan({ ...pendingOnly, issue: issue(["needs-human", "factory:resume-pending"]) }, "complete").effects, []);
   assert.deepEqual(plan(pendingOnly, "complete").effects, [{ type: "removeLabel", label: "factory:resume-pending" }]);
   assert.deepEqual(plan({ ...pendingDecision, issue: issue(["needs-human"]) }, "pick").targets, [59]);
-  const notified: RawObservation = {
+  const notified: GitHubSnapshot = {
     issue: issue(["needs-human"]),
     events: [labeled("needs-human")],
     comments: [comment("<!-- factory:decision:501 -->\nAlready reported.", "github-actions[bot]")],
@@ -279,7 +279,7 @@ test("owner-merge notice with a prior resume is recognized without reposting", (
   const resume = { author: owner, body: "/factory resume", createdAt: old };
   const marker = signOwnerMergeNotice(head, [resume], owner, { repo: "owner/repo", number: 59, key: "fixture-key" });
   assert.ok(marker);
-  const raw: RawObservation = {
+  const raw: GitHubSnapshot = {
     issue: issue(["needs-human"], { pull_request: {} }),
     events: [labeled("needs-human")],
     comments: [
@@ -294,7 +294,7 @@ test("owner-merge notice with a prior resume is recognized without reposting", (
 });
 
 test("technical retry eligibility uses revision+fingerprint, budget builds and scheduled counts", () => {
-  const base: RawObservation = {
+  const base: GitHubSnapshot = {
     issue: issue(["ready-for-agent", "factory:blocked"]),
     events: [labeled("needs-human")],
     comments: [comment(defaultBlockNotice, repairer)],
@@ -344,7 +344,7 @@ test("technical retry eligibility uses revision+fingerprint, budget builds and s
 });
 
 test("PR block notice includes captured pull facts and unknown defaults", () => {
-  const raw: RawObservation = {
+  const raw: GitHubSnapshot = {
     issue: issue(["needs-human"], { pull_request: {} }),
     events: [labeled("needs-human")],
     comments: [comment("<!-- factory:block:unknown -->\nNot classified", repairer)],
@@ -360,7 +360,7 @@ test("PR block notice includes captured pull facts and unknown defaults", () => 
 });
 
 test("held Change with pending and open blocker drops stale pending", () => {
-  const raw: RawObservation = {
+  const raw: GitHubSnapshot = {
     issue: issue(["factory:blocked", "factory:resume-pending"]),
     events: [labeled("factory:blocked", "2026-01-03T09:00:00Z")],
     comments: [parkMarker(44, "2026-01-03T09:59:58Z")],
@@ -372,7 +372,7 @@ test("held Change with pending and open blocker drops stale pending", () => {
 });
 
 test("deleted blocker without a decision emits nothing", () => {
-  const raw: RawObservation = {
+  const raw: GitHubSnapshot = {
     issue: issue(["factory:blocked"]),
     events: [labeled("factory:blocked")],
     comments: [parkMarker(44)],
@@ -382,13 +382,13 @@ test("deleted blocker without a decision emits nothing", () => {
 });
 
 test("pending cleanup on an unheld Change and held stale pending", () => {
-  const unheld: RawObservation = {
+  const unheld: GitHubSnapshot = {
     issue: issue(["factory:resume-pending"]),
     events: [labeled("needs-human")],
     comments: [comment("No decision", "stranger")],
   };
   assert.deepEqual(plan(unheld, "write").effects, [{ type: "removeLabel", label: "factory:resume-pending" }]);
-  const unblockedSkip: RawObservation = {
+  const unblockedSkip: GitHubSnapshot = {
     issue: issue(["factory:resume-pending"]),
     events: [labeled("needs-human")],
     comments: [comment("<!-- factory:unblocked:44 -->", "github-actions[bot]")],
@@ -401,19 +401,19 @@ test("budget accounting combines ledger attempts and scheduled retries by max, n
     comment(`<!-- factory:issue-attempt:59:1:${index + 1} -->`, "github-actions[bot]", later, id));
   const retries = [900, 901].map((id, index) =>
     comment(retryBody(400 + index, context.revision, String(index).repeat(16)), janitor, later, id));
-  const raw: RawObservation = {
+  const raw: GitHubSnapshot = {
     issue: issue(["ready-for-agent", "factory:blocked"]),
     events: [labeled("needs-human")],
     comments: [comment(defaultBlockNotice, repairer), ...attempts, ...retries],
   };
   const limited = { ...context, attemptsPerTask: 3 };
-  const result = planDecision(observeDecision(raw, limited), limited, "write");
+  const result = planDecision(observeGitHub(raw, limited), limited, "write");
   assert.equal(result.resumed, true);
 });
 
 test("window boundary: renewal comment is included in repeated but not counted as scheduled spend", () => {
   const fingerprint = failureFingerprint(defaultBlockNotice);
-  const noSpend = planDecision(observeDecision({
+  const noSpend = planDecision(observeGitHub({
     issue: issue(["ready-for-agent", "factory:blocked"]),
     events: [labeled("needs-human")],
     comments: [
@@ -423,7 +423,7 @@ test("window boundary: renewal comment is included in repeated but not counted a
   }, { ...context, attemptsPerTask: 1 }), { ...context, attemptsPerTask: 1 }, "write");
   assert.equal(noSpend.resumed, true);
 
-  const repeatedAtRenewal = planDecision(observeDecision({
+  const repeatedAtRenewal = planDecision(observeGitHub({
     issue: issue(["ready-for-agent", "factory:blocked"]),
     events: [labeled("needs-human")],
     comments: [
@@ -528,7 +528,7 @@ process.stderr.write("unexpected: " + args.join(" ") + "\\n"); process.exit(1);
 });
 
 // ── Crash-injection property tests ─────────────────────────────────────────
-function clone(raw: RawObservation): RawObservation {
+function clone(raw: GitHubSnapshot): GitHubSnapshot {
   return {
     issue: { ...raw.issue, labels: raw.issue.labels.map(label => ({ ...label })) },
     events: raw.events.map(event => ({ ...event, label: event.label ? { ...event.label } : undefined })),
@@ -538,7 +538,7 @@ function clone(raw: RawObservation): RawObservation {
   };
 }
 
-function applyEffects(raw: RawObservation, effects: DecisionEffect[]): RawObservation {
+function applyEffects(raw: GitHubSnapshot, effects: DecisionEffect[]): GitHubSnapshot {
   const next = clone(raw);
   let nextId = Math.max(0, ...next.comments.map(item => item.id ?? 0)) + 1;
   for (const effect of effects) {
@@ -558,7 +558,7 @@ function applyEffects(raw: RawObservation, effects: DecisionEffect[]): RawObserv
   return next;
 }
 
-function normalize(raw: RawObservation) {
+function normalize(raw: GitHubSnapshot) {
   return {
     labels: raw.issue.labels.map(label => label.name).sort(),
     comments: raw.comments.map(item => item.body).sort(),
@@ -568,7 +568,7 @@ function normalize(raw: RawObservation) {
 const retryBody = (holdId: number, revision: string, fingerprint: string, renewal = false) =>
   `<!-- factory:technical-retry:${holdId}:${revision}:${fingerprint} -->${renewal ? `\n<!-- factory:budget-build:${revision} -->` : ""}\nRetrying technical failure ${fingerprint} on runtime ${revision}. 1/10 attempts used.`;
 
-const scenarios: Array<{ name: string; raw: RawObservation }> = [
+const scenarios: Array<{ name: string; raw: GitHubSnapshot }> = [
   {
     name: "closed blocker resume",
     raw: {
@@ -671,11 +671,11 @@ test("property: random observed states produce valid, deterministic plans", () =
   const labelsPool = ["ready-for-agent", "factory:blocked", "needs-human", "factory:resume-pending"];
   for (let iteration = 0; iteration < 200; iteration++) {
     const labels = labelsPool.filter(() => random() < 0.45);
-    const events: DecisionEvent[] = [];
+    const events: GitHubIssueEvent[] = [];
     const selectedLabel = pick(["factory:blocked", "needs-human"]);
     if (selectedLabel) events.push(labeled(selectedLabel, t0, 501));
     if (random() < 0.2) events.push(unlabeled("needs-human", later, 502));
-    const comments: DecisionComment[] = [];
+    const comments: GitHubComment[] = [];
     if (random() < 0.4) comments.push(parkMarker(44, t0));
     if (random() < 0.3) comments.push(comment("<!-- factory:unblocked:44 -->", "github-actions[bot]", old));
     if (random() < 0.25) comments.push(comment("/factory resume", owner, later));
@@ -688,7 +688,7 @@ test("property: random observed states produce valid, deterministic plans", () =
     const blocker = random() < 0.5
       ? { ok: random() < 0.8, ...(random() < 0.8 ? { issue: { state: random() < 0.5 ? "closed" : "open", labels: [] } } : {}) }
       : undefined;
-    const raw: RawObservation = {
+    const raw: GitHubSnapshot = {
       issue: issue(labels, random() < 0.25 ? { pull_request: {} } : {}),
       events,
       comments,

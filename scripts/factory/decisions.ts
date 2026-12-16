@@ -93,36 +93,37 @@ export function refundCount<T extends Comment>(
 /**
  * One decisions sweep. The forge defaults to the GitHub adapter; tests and
  * future hosts pass their own, so the sweep itself never names a host API.
+ * `argv` and `env` default to the process's and carry the mode flags, target,
+ * repository and labels.
  */
-export function main(injected?: Forge): string {
+export function main(injected?: Forge, argv: readonly string[] = process.argv, env: NodeJS.ProcessEnv = process.env): string {
   const config = loadConfig();
   const { owner } = config;
   const publishers = [owner, "github-actions[bot]", "convocarados-factory[bot]",
     ...Object.keys(config.roles).map(role => resolveRole(config, role).login)];
   const writerSet = new Set(publishers);
   const recoveryWriter = resolveRole(config, "janitor").login;
-  const revision = runtimePin();
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
-  const gh = (...args: string[]) => execFileSync("gh", args, {
+  const revision = runtimePin(env.FACTORY_RUNTIME_SHA || env.RUNTIME_SHA || "");
+  const repo = env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const forge: Forge = injected ?? gitHubForge(repo, (...args: string[]) => execFileSync("gh", args, {
     encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-  }).trim();
-  const forge: Forge = injected ?? gitHubForge(repo, gh);
-  const target = process.env.FACTORY_DECISION_TARGET ?? "";
+  }).trim());
+  const target = env.FACTORY_DECISION_TARGET ?? "";
   if (target && !/^[1-9]\d*$/.test(target)) throw new Error("FACTORY_DECISION_TARGET must be a positive issue number");
-  const pick = process.argv.includes("--pick");
-  const pendingOnly = process.argv.includes("--pending");
-  const complete = process.argv.includes("--complete");
+  const pick = argv.includes("--pick");
+  const pendingOnly = argv.includes("--pending");
+  const complete = argv.includes("--complete");
   if (complete && !target) throw new Error("Completing a resume requires FACTORY_DECISION_TARGET");
-  const heldLabels = [...new Set([blockedLabel(), "needs-human"])];
+  const heldLabels = [...new Set([blockedLabel(env), "needs-human"])];
   const pendingLabel = "factory:resume-pending";
   const trackedLabels = [...heldLabels, pendingLabel];
   const mode: DecisionMode = complete ? "complete" : pendingOnly ? "pending" : pick ? "pick" : "write";
   const context: PlanContext = {
     owner, publishers, writers: writerSet, recoveryWriter, revision, heldLabels,
-    blockedLabel: blockedLabel(), pendingLabel, trackedLabels,
-    readyLabel: deploymentReadyLabel(), waitingLabels: waitingOnHumanLabels(),
+    blockedLabel: blockedLabel(env), pendingLabel, trackedLabels,
+    readyLabel: deploymentReadyLabel(env), waitingLabels: waitingOnHumanLabels(blockedLabel(env)),
     attemptsPerTask: config.limits.attemptsPerTask, repo,
-    appKey: process.env.FACTORY_APP_KEY ?? "", targeted: Boolean(target),
+    appKey: env.FACTORY_APP_KEY ?? "", targeted: Boolean(target),
   };
 
   const blocked = new Map<number, WorkItem>();
@@ -152,11 +153,8 @@ export function main(injected?: Forge): string {
     const base = observeDecision(snapshot(), context);
     let blocker: BlockerLookup | undefined;
     if (base.blocker !== null) {
-      try {
-        const found = forge.item(base.blocker);
-        blocker = { ok: true, item: { state: found.state, labels: found.labels } };
-      } catch {
-        blocker = { ok: false };
+      blocker = forge.blocker(base.blocker);
+      if (!blocker.ok) {
         console.error(`decisions: blocker #${base.blocker} for issue #${item.number} unreachable; skipping blocker handling`);
       }
     }
@@ -194,7 +192,7 @@ export function main(injected?: Forge): string {
     resumed ||= decision.resumed;
   }
   const output = mode === "pick" ? `targets=${JSON.stringify(targets.sort((a, b) => a - b))}` : `resumed=${resumed}`;
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${output}\n`);
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `${output}\n`);
   else console.log(output);
   return output;
 }
