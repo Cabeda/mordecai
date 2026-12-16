@@ -49,6 +49,7 @@ _Avoid_: issue (when a Change is meant too)
 
 ## Note
 A comment on a Work item (a GitHub comment, a GitLab note). Ledger markers live in Notes.
+The effect that posts one keeps its pre-port name, `comment`.
 _Avoid_: comment (when the rule must hold on GitLab too)
 
 ## Label event

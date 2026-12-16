@@ -60,15 +60,16 @@ export interface ChangeFacts {
   mergeable?: string;
 }
 
-/** The Issue another item is parked on. `state` is absent when unknown. */
+/** The Issue another item is parked on. */
 export interface BlockerItem {
-  state?: "open" | "closed";
+  state: ItemState;
   labels: string[];
 }
 
 /**
  * A blocker read. `ok: false` when the host could not return it (deleted, no
- * access); `ok: true` without an item when the host answered with nothing.
+ * access). `ok: true` without an item when the host answered with nothing,
+ * which workflows treat like a blocker of unknown state.
  */
 export interface BlockerLookup {
   ok: boolean;

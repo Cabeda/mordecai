@@ -94,10 +94,11 @@ export function refundCount<T extends Comment>(
  * One decisions sweep. The forge defaults to the GitHub adapter; tests and
  * future hosts pass their own, so the sweep itself never names a host API.
  * `argv` and `env` default to the process's and carry the mode flags, target,
- * repository and labels.
+ * repository, labels and config overrides; nothing else in the sweep reads
+ * the process environment.
  */
 export function main(injected?: Forge, argv: readonly string[] = process.argv, env: NodeJS.ProcessEnv = process.env): string {
-  const config = loadConfig();
+  const config = loadConfig(undefined, env);
   const { owner } = config;
   const publishers = [owner, "github-actions[bot]", "convocarados-factory[bot]",
     ...Object.keys(config.roles).map(role => resolveRole(config, role).login)];

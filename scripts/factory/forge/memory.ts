@@ -39,7 +39,6 @@ export class MemoryForgeCrash extends Error {}
 
 export interface MemoryForge extends Forge {
   readonly items: Map<number, MemoryItem>;
-  readonly labels: Set<string>;
   /** Effects that landed, in order. */
   readonly applied: Array<{ number: number; effect: ForgeEffect }>;
 }
@@ -51,6 +50,16 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
   let nextId = Math.max(0, ...items.flatMap(item => [
     ...item.notes.map(note => note.id ?? 0), ...item.labelEvents.map(event => event.id),
   ])) + 1;
+  // Hosts stamp each write after everything already there; a clock that
+  // does not would silently invert the planners' `createdAt > since` checks.
+  let latest = items.flatMap(item => [...item.notes.map(note => note.createdAt), ...item.labelEvents.map(event => event.at)])
+    .reduce((max, at) => (at > max ? at : max), "");
+  const stamp = (): string => {
+    const at = options.now();
+    if (at <= latest) throw new Error(`memory forge: clock returned ${at}, not after ${latest}`);
+    latest = at;
+    return at;
+  };
   let calls = 0;
   const find = (number: number): MemoryItem => {
     const item = state.get(number);
@@ -62,7 +71,6 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
 
   return {
     items: state,
-    labels,
     applied,
     listOpenWithAnyLabel(wanted) {
       return [...state.values()]
@@ -73,7 +81,7 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
     blocker(number): BlockerLookup {
       const item = state.get(number);
       if (!item) return { ok: false };
-      return { ok: true, item: { ...(item.state === "unknown" ? {} : { state: item.state }), labels: [...item.labels] } };
+      return { ok: true, item: { state: item.state, labels: [...item.labels] } };
     },
     notes: number => structuredClone(find(number).notes),
     labelEvents: number => structuredClone(find(number).labelEvents),
@@ -94,16 +102,16 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
           if (!labels.has(effect.label)) throw new Error(`memory forge: label ${effect.label} does not exist`);
           if (!item.labels.includes(effect.label)) {
             item.labels.push(effect.label);
-            item.labelEvents.push({ id: nextId++, kind: "added", label: effect.label, at: options.now() });
+            item.labelEvents.push({ id: nextId++, kind: "added", label: effect.label, at: stamp() });
           }
           break;
         case "removeLabel":
           if (!item.labels.includes(effect.label)) throw new Error(`memory forge: #${number} lacks ${effect.label}`);
           item.labels = item.labels.filter(label => label !== effect.label);
-          item.labelEvents.push({ id: nextId++, kind: "removed", label: effect.label, at: options.now() });
+          item.labelEvents.push({ id: nextId++, kind: "removed", label: effect.label, at: stamp() });
           break;
         case "comment":
-          item.notes.push({ id: nextId++, body: effect.body, author: options.actor, createdAt: options.now() });
+          item.notes.push({ id: nextId++, body: effect.body, author: options.actor, createdAt: stamp() });
           break;
       }
       applied.push({ number, effect });

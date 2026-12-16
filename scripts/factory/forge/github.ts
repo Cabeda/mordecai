@@ -76,10 +76,9 @@ export function fromGitHubPull(pull: GitHubPull): ChangeFacts {
 export function fromGitHubBlocker(fetch: GitHubBlockerFetch): BlockerLookup {
   if (!fetch.ok) return { ok: false };
   if (!fetch.issue) return { ok: true };
-  const state = knownState(fetch.issue.state);
   return {
     ok: true,
-    item: { ...(state ? { state } : {}), labels: (fetch.issue.labels ?? []).map(label => label.name) },
+    item: { state: knownState(fetch.issue.state) ?? "unknown", labels: (fetch.issue.labels ?? []).map(label => label.name) },
   };
 }
 

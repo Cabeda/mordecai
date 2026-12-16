@@ -91,9 +91,7 @@ export function observeDecision(observation: Observation, context: PlanContext):
     event.kind === "removed" && context.heldLabels.includes(event.label)).at(-1)?.at ?? "";
 
   let blocker = held ? latestBlockedBy(
-    notes
-      .filter(note => !lastRemoval || note.createdAt > lastRemoval)
-      .map(note => ({ body: note.body, author: note.author })),
+    notes.filter(note => !lastRemoval || note.createdAt > lastRemoval),
     new Set(context.writers),
   ) : null;
   if (!blocker && held && unblocked) {
@@ -111,8 +109,7 @@ export function observeDecision(observation: Observation, context: PlanContext):
     context.writers.has(note.author) && note.body.includes(marker));
   const ownerMergeEligible = !notified && item.isChange && lastBlock?.label === "needs-human";
   if (ownerMergeEligible && observation.change) {
-    notified = hasOwnerMergeNotice(observation.change.head ?? "",
-      notes.map(note => ({ author: note.author, body: note.body, createdAt: note.createdAt })),
+    notified = hasOwnerMergeNotice(observation.change.head ?? "", notes,
       context.owner, { repo: context.repo, number: item.number, key: context.appKey });
   }
 
@@ -122,7 +119,7 @@ export function observeDecision(observation: Observation, context: PlanContext):
   const alreadyScheduled = Boolean(holdId && recoveryNotes.some(note =>
     note.createdAt >= since && note.body.startsWith(recoveryPrefix)));
 
-  const reports = notes.map(note => ({ body: note.body, author: note.author, createdAt: note.createdAt }));
+  const reports = notes;
   const retryReport = holdId && held && !parked && !item.isChange &&
     !item.labels.some(label => ["needs-human", "ready-for-human", "wayfinder:grilling"].includes(label)) &&
     item.labels.includes(context.readyLabel)
@@ -289,9 +286,7 @@ export function planDecision(observed: ObservedDecision, context: PlanContext, m
     });
   }
   if (observed.held && !observed.notified) {
-    const kind = reportedBlockKind(
-      observed.notes.map(note => ({ body: note.body, author: note.author, createdAt: note.createdAt })),
-      observed.since, context.publishers);
+    const kind = reportedBlockKind(observed.notes, observed.since, context.publishers);
     let facts = "";
     if (item.isChange && observed.observation.change) {
       const change = observed.observation.change;

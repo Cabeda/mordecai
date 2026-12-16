@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { devNull } from "node:os";
 import { test } from "node:test";
 import {
   fromGitHubBlocker, fromGitHubEvents, fromGitHubIssue, fromGitHubPull, gitHubForge,
 } from "../scripts/factory/forge/github.ts";
-import { memoryForge, MemoryForgeCrash, type MemoryForgeOptions, type MemoryItem } from "../scripts/factory/forge/memory.ts";
-import type { ForgeEffect } from "../scripts/factory/forge/model.ts";
+import {
+  memoryForge, MemoryForgeCrash, type MemoryForge, type MemoryForgeOptions, type MemoryItem,
+} from "../scripts/factory/forge/memory.ts";
+import type { Forge, ForgeEffect } from "../scripts/factory/forge/model.ts";
 import { main as decisionsSweep } from "../scripts/factory/decisions.ts";
 import { blockedLabel, loadConfig, roleLogin } from "../scripts/factory/config.mjs";
 
@@ -36,7 +39,7 @@ test("github adapter maps issues, pulls and blockers without inventing facts", (
   assert.deepEqual(fromGitHubBlocker({ ok: false, issue: { state: "open" } }), { ok: false });
   assert.deepEqual(fromGitHubBlocker({ ok: true }), { ok: true });
   assert.deepEqual(fromGitHubBlocker({ ok: true, issue: { state: "closed" } }), { ok: true, item: { state: "closed", labels: [] } });
-  assert.deepEqual(fromGitHubBlocker({ ok: true, issue: { state: "weird", labels: [{ name: "x" }] } }), { ok: true, item: { labels: ["x"] } });
+  assert.deepEqual(fromGitHubBlocker({ ok: true, issue: { state: "weird", labels: [{ name: "x" }] } }), { ok: true, item: { state: "unknown", labels: ["x"] } });
 });
 
 test("github adapter issues exactly the pre-port gh commands", () => {
@@ -91,9 +94,11 @@ function clock() {
 }
 
 test("memory forge records label events, rejects what either host rejects, and returns copies", () => {
+  const seeded = "2026-01-03T10:00:00.000Z";
   const forge = memoryForge([
-    { number: 1, state: "open", labels: ["a"], isChange: false, notes: [{ id: 9, body: "x", author: "u", createdAt: "t" }], labelEvents: [] },
+    { number: 1, state: "open", labels: ["a"], isChange: false, notes: [{ id: 9, body: "x", author: "u", createdAt: seeded }], labelEvents: [] },
     { number: 2, state: "closed", labels: ["a"], isChange: false, notes: [], labelEvents: [] },
+    { number: 3, state: "open", labels: [], isChange: true, notes: [], labelEvents: [] },
   ], { actor: "bot", now: clock() });
   assert.deepEqual(forge.listOpenWithAnyLabel(["a"]).map(item => item.number), [1], "closed items are not listed");
   assert.throws(() => forge.apply(1, { type: "addLabel", label: "b" }), /does not exist/);
@@ -117,20 +122,39 @@ test("memory forge records label events, rejects what either host rejects, and r
   assert.equal(forge.notes(1).length, notes.length, "notes() returns a copy");
   assert.equal(forge.labelEvents(1).length, events.length, "labelEvents() returns a copy");
   assert.deepEqual(forge.blocker(99), { ok: false });
+  assert.deepEqual(forge.blocker(2), { ok: true, item: { state: "closed", labels: ["a"] } });
   assert.throws(() => forge.changeFacts(1), /no Change facts/);
+  assert.throws(() => forge.changeFacts(3), /no Change facts/, "a Change without recorded facts is unreadable");
+  forge.item(1).labels.push("leak");
+  assert.deepEqual(forge.item(1).labels, ["b"], "item() returns a copy");
+});
+
+test("memory forge refuses a clock that does not move past existing data", () => {
+  const forge = memoryForge([
+    { number: 1, state: "open", labels: [], isChange: false, notes: [{ id: 1, body: "x", author: "u", createdAt: "2026-01-03T12:00:00.000Z" }], labelEvents: [] },
+  ], { actor: "bot", now: clock() });
+  assert.throws(() => forge.apply(1, { type: "comment", body: "y" }), /not after/);
 });
 
 // ── The decisions sweep on the memory forge ───────────────────────────────
 
-const owner = loadConfig().owner;
+// The sweep sees only this env, so config, labels and roles come from the
+// committed factory.yaml rather than the developer's shell.
+const sweepEnv: Record<string, string> = { GITHUB_OUTPUT: devNull };
+const owner = loadConfig(undefined, sweepEnv).owner;
 const janitor = roleLogin("janitor");
-const held = blockedLabel();
+const held = blockedLabel(sweepEnv);
+const pendingLabel = "factory:resume-pending";
 const parkedAt = "2026-01-03T10:00:00.000Z";
-const repoLabels = ["needs-human", "ready-for-agent", held];
+const resumeAt = "2026-01-03T10:30:00.000Z";
 
 interface Scenario {
   blocker?: "open" | "closed" | "unknown" | "missing";
+  blockerLabels?: string[];
+  /** The label the factory holds with; defaults to the deployment's blocked label. */
+  hold?: string;
   labels?: string[];
+  state?: MemoryItem["state"];
   notes?: MemoryItem["notes"];
   change?: MemoryItem["change"];
   parked?: boolean;
@@ -138,31 +162,36 @@ interface Scenario {
 
 /** Item #59 held by the factory, optionally parked on blocker #44. */
 function world(scenario: Scenario = {}): MemoryItem[] {
+  const hold = scenario.hold ?? held;
+  const labels = scenario.labels ?? [hold, "needs-human"];
   const items: MemoryItem[] = [{
-    number: 59, state: "open", labels: scenario.labels ?? [held, "needs-human"], isChange: Boolean(scenario.change),
+    number: 59, state: scenario.state ?? "open", labels, isChange: Boolean(scenario.change),
     ...(scenario.change ? { change: scenario.change } : {}),
-    labelEvents: [{ id: 501, kind: "added", label: (scenario.labels ?? [held])[0]!, at: parkedAt }],
+    labelEvents: [{ id: 501, kind: "added", label: labels.find(label => label !== pendingLabel) ?? hold, at: parkedAt }],
     notes: [
       ...(scenario.parked === false ? [] : [{ id: 1, body: "<!-- factory:blocked-by:#44 -->\nParked.", author: janitor, createdAt: parkedAt }]),
       ...(scenario.notes ?? []),
     ],
   }];
   if (scenario.blocker && scenario.blocker !== "missing") {
-    items.push({ number: 44, state: scenario.blocker, labels: [], isChange: false, labelEvents: [], notes: [] });
+    items.push({ number: 44, state: scenario.blocker, labels: scenario.blockerLabels ?? [], isChange: false, labelEvents: [], notes: [] });
   }
   return items;
 }
 
-const sweep = (forge: ReturnType<typeof memoryForge>, flags: string[] = [], env: Record<string, string> = {}) =>
-  decisionsSweep(forge, ["node", "decisions.ts", ...flags], { GITHUB_OUTPUT: "/dev/null", ...env });
+const options = (scenario: Scenario, extra: Partial<MemoryForgeOptions> = {}): MemoryForgeOptions =>
+  ({ actor: janitor, now: clock(), labels: ["needs-human", "ready-for-agent", scenario.hold ?? held], ...extra });
 const forgeFor = (scenario: Scenario, extra: Partial<MemoryForgeOptions> = {}) =>
-  memoryForge(world(scenario), { actor: janitor, now: clock(), labels: repoLabels, ...extra });
-const summary = (forge: ReturnType<typeof memoryForge>) => ({
+  memoryForge(world(scenario), options(scenario, extra));
+const sweep = (forge: Forge, flags: string[] = [], env: Record<string, string> = {}) =>
+  decisionsSweep(forge, ["node", "decisions.ts", ...flags], { ...sweepEnv, ...env });
+const summary = (forge: MemoryForge) => ({
   labels: [...forge.items.get(59)!.labels].sort(),
   notes: forge.items.get(59)!.notes.map(note => note.body).sort(),
 });
-const notesMatching = (forge: ReturnType<typeof memoryForge>, text: string) =>
+const notesMatching = (forge: MemoryForge, text: string) =>
   forge.items.get(59)!.notes.filter(note => note.body.includes(text));
+const ownerResume = { id: 2, body: "/factory resume", author: owner, createdAt: resumeAt };
 
 test("sweep resumes an Issue whose blocker closed, then goes quiet", () => {
   const forge = forgeFor({ blocker: "closed" });
@@ -172,6 +201,16 @@ test("sweep resumes an Issue whose blocker closed, then goes quiet", () => {
   const before = forge.applied.length;
   assert.equal(sweep(forge), "resumed=false");
   assert.equal(forge.applied.length, before, "a second sweep must not write again");
+});
+
+test("sweep honours a deployment's custom blocked label from the injected env", () => {
+  const custom = { FACTORY_BLOCKED_LABEL: "custom:held" };
+  const forge = forgeFor({ blocker: "closed", hold: "custom:held" });
+  assert.equal(sweep(forge, [], custom), "resumed=true");
+  assert.deepEqual(summary(forge).labels, []);
+  const ignored = forgeFor({ blocker: "closed", hold: "custom:held", labels: ["custom:held"] });
+  assert.equal(sweep(ignored), "resumed=false", "without the override the custom label is not a hold");
+  assert.equal(ignored.applied.length, 0);
 });
 
 test("sweep never resumes on a blocker whose state the forge does not know", () => {
@@ -193,12 +232,18 @@ test("sweep escalates an open blocker that lost its ready label once", () => {
   assert.ok(forge.items.get(59)!.labels.includes("needs-human"));
   const waiting = notesMatching(forge, "factory:blocker-waiting:44");
   assert.equal(waiting.length, 1);
-  assert.match(waiting[0]!.body, new RegExp(`@${owner} blocker #44`));
+  assert.match(waiting[0]!.body, new RegExp(`@${owner} blocker #44 no longer carries`));
   sweep(forge);
   assert.equal(notesMatching(forge, "factory:blocker-waiting:44").length, 1);
 });
 
-test("sweep posts a held Change's notice with its facts, once", () => {
+test("sweep names the waiting label an open blocker carries", () => {
+  const forge = forgeFor({ blocker: "open", blockerLabels: ["ready-for-agent", "needs-human"], labels: [held] });
+  sweep(forge);
+  assert.match(notesMatching(forge, "factory:blocker-waiting:44")[0]!.body, /now carries `needs-human`/);
+});
+
+test("sweep posts a needs-human Change's notice with its facts, once", () => {
   const forge = forgeFor({ parked: false, labels: ["needs-human"], change: { head: "abcdef1234567890", base: "main", mergeable: "true" } });
   sweep(forge);
   const notice = notesMatching(forge, "<!-- factory:decision:501 -->");
@@ -208,39 +253,75 @@ test("sweep posts a held Change's notice with its facts, once", () => {
   assert.equal(notesMatching(forge, "<!-- factory:decision:501 -->").length, 1);
 });
 
-test("a targeted owner resume marks the item pending and pick mode never writes", () => {
-  const scenario: Scenario = { blocker: "open", notes: [{ id: 2, body: "/factory resume", author: owner, createdAt: "2026-01-03T10:30:00.000Z" }] };
-  const picked = forgeFor(scenario);
-  assert.equal(sweep(picked, ["--pick"]), "targets=[59]");
-  assert.equal(picked.applied.length, 0);
-  const targeted = forgeFor(scenario);
-  assert.equal(sweep(targeted, [], { FACTORY_DECISION_TARGET: "59" }), "resumed=true");
-  assert.deepEqual(summary(targeted).labels, ["factory:resume-pending"]);
-  assert.equal(sweep(targeted, ["--complete"], { FACTORY_DECISION_TARGET: "59" }), "resumed=false");
-  assert.deepEqual(summary(targeted).labels, []);
+test("sweep fetches facts lazily for a Change held by the blocked label", () => {
+  // Not owner-merge eligible (the hold is not needs-human), so only the lazy read supplies the facts.
+  const forge = forgeFor({ parked: false, labels: [held], change: { head: "1234567abcdef", base: "release", mergeable: "false" } });
+  sweep(forge);
+  assert.match(notesMatching(forge, "<!-- factory:decision:501 -->")[0]!.body, /head 1234567 into release, mergeable=false/);
 });
 
-const crashScenarios: Array<{ name: string; scenario: Scenario; env?: Record<string, string> }> = [
+test("a targeted sweep leaves a closed or unknown item alone", () => {
+  for (const state of ["closed", "unknown"] as const) {
+    const forge = forgeFor({ blocker: "closed", state });
+    assert.equal(sweep(forge, [], { FACTORY_DECISION_TARGET: "59" }), "resumed=false", state);
+    assert.equal(forge.applied.length, 0, state);
+  }
+});
+
+test("a targeted owner resume marks the item pending, and completion clears it only once unheld", () => {
+  const targeted = forgeFor({ blocker: "open", notes: [ownerResume] });
+  assert.equal(sweep(targeted, [], { FACTORY_DECISION_TARGET: "59" }), "resumed=true");
+  assert.deepEqual(summary(targeted).labels, [pendingLabel]);
+  assert.equal(sweep(targeted, ["--complete"], { FACTORY_DECISION_TARGET: "59" }), "resumed=false");
+  assert.deepEqual(summary(targeted).labels, []);
+
+  const reheld = forgeFor({ labels: [pendingLabel, held] }, { labels: [pendingLabel, held] });
+  sweep(reheld, ["--complete"], { FACTORY_DECISION_TARGET: "59" });
+  assert.deepEqual(summary(reheld).labels, [held, pendingLabel].sort(), "a re-held item keeps its pending mark");
+  assert.equal(reheld.applied.length, 0);
+});
+
+test("pick mode never writes and lists targets in order", () => {
+  const items = [
+    { ...world({ blocker: "open", notes: [ownerResume] })[0]!, number: 61 },
+    ...world({ blocker: "open", notes: [ownerResume] }),
+  ];
+  const forge = memoryForge(items, options({}));
+  assert.equal(sweep(forge, ["--pick"]), "targets=[59,61]");
+  assert.equal(forge.applied.length, 0);
+});
+
+test("pending mode reads no Change facts", () => {
+  const forge = forgeFor({ parked: false, labels: ["needs-human", pendingLabel], change: { head: "abc" } }, { labels: [pendingLabel] });
+  let reads = 0;
+  const spy: Forge = { ...forge, changeFacts: (number) => { reads += 1; return forge.changeFacts(number); } };
+  sweep(spy, ["--pending"]);
+  assert.equal(reads, 0);
+});
+
+const crashScenarios: Array<{ name: string; scenario: Scenario; flags?: string[]; env?: Record<string, string> }> = [
   { name: "closed blocker resume", scenario: { blocker: "closed" } },
   { name: "targeted closed blocker resume", scenario: { blocker: "closed" }, env: { FACTORY_DECISION_TARGET: "59" } },
-  { name: "owner resume", scenario: { blocker: "open", notes: [{ id: 2, body: "/factory resume", author: owner, createdAt: "2026-01-03T10:30:00.000Z" }] } },
+  { name: "owner resume", scenario: { blocker: "open", notes: [ownerResume] } },
+  { name: "targeted owner resume", scenario: { blocker: "open", notes: [ownerResume] }, env: { FACTORY_DECISION_TARGET: "59" } },
   { name: "open blocker escalation", scenario: { blocker: "open", labels: [held] } },
   { name: "held Change notice", scenario: { parked: false, labels: ["needs-human"], change: { head: "abc1234", base: "main" } } },
+  { name: "completion", scenario: { labels: [pendingLabel] }, flags: ["--complete"], env: { FACTORY_DECISION_TARGET: "59" } },
 ];
 
-for (const { name, scenario, env } of crashScenarios) {
+for (const { name, scenario, flags, env } of crashScenarios) {
   for (const when of ["crashBeforeApply", "crashAfterApply"] as const) {
     test(`sweep converges after a crash at every effect (${when}): ${name}`, () => {
       const clean = forgeFor(scenario);
-      sweep(clean, [], env);
+      sweep(clean, flags, env);
       const expected = summary(clean);
       assert.ok(clean.applied.length > 0, "scenario must plan at least one effect");
       for (let crashAt = 1; crashAt <= clean.applied.length; crashAt++) {
-        const options: MemoryForgeOptions = { actor: janitor, now: clock(), labels: repoLabels, [when]: crashAt };
-        const forge = memoryForge(world(scenario), options);
-        assert.throws(() => sweep(forge, [], env), MemoryForgeCrash);
-        delete options[when];
-        sweep(forge, [], env);
+        const live = options(scenario, { [when]: crashAt });
+        const forge = memoryForge(world(scenario), live);
+        assert.throws(() => sweep(forge, flags, env), MemoryForgeCrash);
+        delete live[when];
+        sweep(forge, flags, env);
         assert.deepEqual(summary(forge), expected, `crash on effect ${crashAt}`);
       }
     });
