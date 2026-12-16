@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -249,6 +249,8 @@ interface Scenario {
   notes?: MemoryItem["notes"];
   change?: MemoryItem["change"];
   parked?: boolean;
+  /** Extra repository labels that exist before the sweep. */
+  repoLabels?: string[];
 }
 
 /** Item #59 held by the factory, optionally parked on blocker #44. */
@@ -271,7 +273,7 @@ function world(scenario: Scenario = {}): MemoryItem[] {
 }
 
 const options = (scenario: Scenario, extra: Partial<MemoryForgeOptions> = {}): MemoryForgeOptions =>
-  ({ actor: janitor, now: clock(), labels: ["needs-human", "ready-for-agent", scenario.hold ?? held], ...extra });
+  ({ actor: janitor, now: clock(), labels: ["needs-human", "ready-for-agent", scenario.hold ?? held, ...(scenario.repoLabels ?? [])], ...extra });
 const forgeFor = (scenario: Scenario, extra: Partial<MemoryForgeOptions> = {}) =>
   memoryForge(world(scenario), options(scenario, extra));
 const sweep = (forge: Forge, flags: string[] = [], env: Record<string, string> = {}) =>
@@ -624,6 +626,7 @@ const crashScenarios: Array<{ name: string; scenario: Scenario; flags?: string[]
   { name: "targeted closed blocker resume", scenario: { blocker: "closed" }, env: { FACTORY_DECISION_TARGET: "59" } },
   { name: "owner resume", scenario: { blocker: "open", notes: [ownerResume] } },
   { name: "targeted owner resume", scenario: { blocker: "open", notes: [ownerResume] }, env: { FACTORY_DECISION_TARGET: "59" } },
+  { name: "targeted owner resume, pending label already exists", scenario: { blocker: "open", notes: [ownerResume], repoLabels: [pendingLabel] }, env: { FACTORY_DECISION_TARGET: "59" } },
   { name: "open blocker escalation", scenario: { blocker: "open", labels: [held] } },
   { name: "held Change notice", scenario: { parked: false, labels: ["needs-human"], change: { head: "abc1234", base: "main" } } },
   { name: "completion", scenario: { labels: [pendingLabel] }, flags: ["--complete"], env: { FACTORY_DECISION_TARGET: "59" } },
@@ -871,4 +874,54 @@ test("waiting labels on a blocker are listed comma-separated", () => {
   const forge = forgeFor({ blocker: "open", labels: [held], blockerLabels: ["ready-for-agent", "needs-human", held] });
   sweep(forge);
   assert.match(notesMatching(forge, "factory:blocker-waiting:44")[0]!.body, new RegExp(`now carries \`needs-human\`, \`${held}\`, so the picker`));
+});
+
+// ── Round 10: pins from the fresh tester passes on f6ab5f0 ────────────────
+
+test("one Change's facts never appear on another Change's notice", () => {
+  const changeA = { ...world({ parked: false, labels: ["needs-human"], change: { head: "abcdef1234567890", base: "release-a" } })[0]!, number: 10 };
+  // #20 is a Change whose facts the host cannot return.
+  const changeB: MemoryItem = { ...world({ parked: false, labels: ["needs-human"] })[0]!, number: 20, isChange: true };
+  const forge = memoryForge([changeA, changeB], options({}));
+  sweep(forge);
+  const noticeB = forge.items.get(20)!.notes.find(note => note.body.startsWith("<!-- factory:decision:501 -->"))!.body;
+  assert.doesNotMatch(noticeB, /release-a|abcdef1|State when this hold was posted/);
+  assert.match(forge.items.get(10)!.notes.at(-1)!.body, /head abcdef1 into release-a/);
+});
+
+test("a stranger's unblocked ack neither resumes nor keeps a stale pending label", () => {
+  const items = (): MemoryItem[] => [{
+    number: 59, state: "open", labels: [pendingLabel], isChange: false,
+    labelEvents: [
+      { id: 501, kind: "added", label: held, at: at(0) },
+      { id: 502, kind: "removed", label: held, at: at(5) },
+    ],
+    notes: [{ id: 1, body: "<!-- factory:unblocked:44 -->", author: "stranger", createdAt: at(6) }],
+  }];
+  const pendingRun = memoryForge(items(), options({ repoLabels: [pendingLabel] }));
+  assert.equal(sweep(pendingRun, ["--pending"]), "resumed=false");
+  const writeRun = memoryForge(items(), options({ repoLabels: [pendingLabel] }));
+  sweep(writeRun);
+  assert.deepEqual(summary(writeRun).labels, []);
+});
+
+test("memory forge logs and can crash after an upsert of an existing label", () => {
+  const seed = (): MemoryItem[] => [{ number: 1, state: "open", labels: [], isChange: false, notes: [], labelEvents: [] }];
+  const forge = memoryForge(seed(), { actor: "bot", now: clock(), labels: ["x"] });
+  forge.apply(1, { type: "createLabel", label: "x" });
+  assert.deepEqual(forge.applied, [{ number: 1, effect: { type: "createLabel", label: "x" } }]);
+  const crashing = memoryForge(seed(), { actor: "bot", now: clock(), labels: ["x"], crashAfterApply: 1 });
+  assert.throws(() => crashing.apply(1, { type: "createLabel", label: "x" }), MemoryForgeCrash);
+  assert.equal(crashing.applied.length, 1);
+});
+
+test("the default GitHub runner runs gh with the injected env", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "mordecai-gh-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "calls");
+  writeFileSync(join(dir, "gh"), `#!${process.execPath}\nrequire("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");\nprocess.stdout.write("[]");\n`);
+  chmodSync(join(dir, "gh"), 0o755);
+  const output = decisionsSweep(undefined, ["node", "decisions.ts", "--pick"], { ...sweepEnv, PATH: dir, GITHUB_REPOSITORY: "owner/repo" });
+  assert.equal(output, "targets=[]");
+  assert.match(readFileSync(log, "utf8"), /"repos\/owner\/repo\/issues\?state=open&labels=/);
 });

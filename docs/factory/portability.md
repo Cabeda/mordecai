@@ -22,9 +22,10 @@ decisions sweep is the first:
 - `scripts/factory/forge/model.ts` is the forge-neutral vocabulary (Work item,
   Note, Label event, Change facts, Item lookup, effects) and the `Forge` port.
   The port holds only operations a caller already uses.
-- `scripts/factory/forge/github.ts` is the only code that reads GitHub REST
-  shapes. It issues the same `gh` commands the sweep issued before the port;
-  `tests/factory-forge.test.ts` pins them.
+- `scripts/factory/forge/github.ts` is the only code in the decisions sweep that
+  reads GitHub REST shapes. It issues the same `gh` commands the sweep issued before the port;
+  `tests/factory-forge.test.ts` pins them. Other scripts still read GitHub payloads
+  directly until they move behind the port.
 - `scripts/factory/forge/memory.ts` is the in-memory reference forge, with the
   strictest common host behaviour and crash injection before or after a write.
   The real sweep runs against it end to end.

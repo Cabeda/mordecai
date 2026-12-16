@@ -37,9 +37,11 @@ _Avoid_: PR (acceptable as the GitHub object name, but the domain term is Change
 commit series, diff (that is one view of a Change)
 
 ## Forge
-The host that stores Issues, Changes, their Notes and labels (GitHub today). Workflow code
-talks to it only through the `Forge` port in `scripts/factory/forge/`; an adapter translates
-host payloads into Work items, Notes and Label events, and applies planned effects.
+The host that stores Issues, Changes, their Notes and labels (GitHub today). Code that has
+moved behind the `Forge` port in `scripts/factory/forge/` (so far the decisions sweep) talks
+to the host only through it; an adapter translates host payloads into Work items, Notes and
+Label events, and applies planned effects. Other scripts still call the host directly until
+they move (#123).
 _Avoid_: GitHub (when the rule is not GitHub-specific), VCS (the Forge is the tracker, not git)
 
 ## Work item

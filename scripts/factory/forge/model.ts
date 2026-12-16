@@ -1,7 +1,8 @@
 /**
  * Mordecai's forge-neutral vocabulary.
  *
- * Workflow logic (the planners) reads and writes only these shapes. A forge
+ * Code behind the port (so far the decisions sweep and its planner) reads and
+ * writes only these shapes. A forge
  * adapter (GitHub today, GitLab next) is the one place that knows a host's
  * REST payloads: it translates them into this model on the way in and turns
  * planned effects into host API calls on the way out. Nothing here may name a
@@ -9,8 +10,8 @@
  *
  * Adapter rules:
  * - Map every host state explicitly. A state the adapter does not recognise
- *   is `"unknown"`, never `"closed"`: workflows resume work on a closed
- *   blocker, so guessing closed fails open.
+ *   is `"unknown"`, never `"closed"`: callers treat closed as finished, so
+ *   guessing closed would let them act on an item whose state nobody knows.
  * - Timestamps are ISO-8601 strings in one format per host, compared
  *   lexicographically. Do not mix formats inside one observation.
  * - Drop host system notes (GitLab's "added ~label" notes and similar).
@@ -21,8 +22,7 @@
  *   separately;
  * - the port is synchronous, because today's adapter shells out to the `gh`
  *   CLI. An adapter over an async HTTP client needs a Promise-based port,
- *   which is cheapest to introduce while the decisions sweep is its only
- *   caller.
+ *   which is cheapest to introduce while the port has a single caller.
  */
 
 /** A host state the adapter recognised; `unknown` otherwise. */
@@ -39,7 +39,7 @@ export interface WorkItem {
 
 /** A human or bot comment (GitHub) or note (GitLab) on a work item, oldest first. */
 export interface Note {
-  /** Host comment id; ledgers compare ids to order notes inside a window. */
+  /** Host comment id; ids order notes and are stable across reads. */
   id?: number;
   body: string;
   author: string;
@@ -48,7 +48,7 @@ export interface Note {
 
 /** One label being added to or removed from a work item, oldest first. */
 export interface LabelEvent {
-  /** Host event id; markers embed it so a hold is named stably. */
+  /** Host event id, stable across reads. */
   id: number;
   kind: "added" | "removed";
   label: string;
@@ -56,8 +56,8 @@ export interface LabelEvent {
 }
 
 /**
- * Facts about a Change that a notice may quote. All optional: best effort.
- * `mergeable` is the host's own word and is shown to the owner verbatim.
+ * Facts about a Change. All optional: hosts may not know them yet.
+ * `mergeable` is the host's own word, not normalised.
  */
 export interface ChangeFacts {
   head?: string;
@@ -93,7 +93,7 @@ export type ForgeEffect =
   | { type: "comment"; body: string };
 
 /**
- * The tracker operations the decisions sweep needs. Grows one workflow at a
+ * The tracker operations callers behind the port need. Grows one caller at a
  * time; a method lands here only when a caller has moved behind it.
  */
 export interface Forge {

@@ -107,7 +107,7 @@ export function main(injected?: Forge, argv: readonly string[] = process.argv, e
   const revision = runtimePin(env.FACTORY_RUNTIME_SHA || env.RUNTIME_SHA || "");
   const repo = env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
   const forge: Forge = injected ?? gitHubForge(repo, (...args: string[]) => execFileSync("gh", args, {
-    encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+    encoding: "utf8", maxBuffer: 32 * 1024 * 1024, env,
   }).trim());
   const target = env.FACTORY_DECISION_TARGET ?? "";
   if (target && !/^[1-9]\d*$/.test(target)) throw new Error("FACTORY_DECISION_TARGET must be a positive issue number");
