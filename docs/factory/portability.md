@@ -16,7 +16,7 @@ repository through `gh repo view`. Bot roles remain mapped in that policy file.
 
 ## Forge port
 
-Workflow logic is moving off GitHub payloads one sweep at a time (#123). The
+Workflow logic is moving off GitHub payloads one sweep at a time (#123, then #129). The
 decisions sweep is the first:
 
 - `scripts/factory/forge/model.ts` is the forge-neutral vocabulary (Work item,

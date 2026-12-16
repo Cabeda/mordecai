@@ -41,7 +41,7 @@ The host that stores Issues, Changes, their Notes and labels (GitHub today). Cod
 moved behind the `Forge` port in `scripts/factory/forge/` (so far the decisions sweep) talks
 to the host only through it; an adapter translates host payloads into Work items, Notes and
 Label events, and applies planned effects. Other scripts still call the host directly until
-they move (#123).
+they move (#129).
 _Avoid_: GitHub (when the rule is not GitHub-specific), VCS (the Forge is the tracker, not git)
 
 ## Work item

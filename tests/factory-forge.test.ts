@@ -978,3 +978,32 @@ test("a half-finished unblock on a blocker that reopened stays parked", () => {
   sweep(unknown);
   assert.equal(notesMatching(unknown, "factory:technical-retry").length, 0, "a parked item is never auto-retried");
 });
+
+// ── Round 12: pins from the fresh tester passes on 294f867 ────────────────
+
+test("removing an unrelated label does not fence the park marker", () => {
+  const forge = forgeFor({ blocker: "closed" }, { labels: ["priority"] });
+  forge.items.get(59)!.labelEvents.push({ id: 502, kind: "removed", label: "priority", at: at(10) });
+  assert.equal(sweep(forge), "resumed=true");
+  assert.equal(notesMatching(forge, "<!-- factory:unblocked:44 -->").length, 1);
+});
+
+test("an unset runtime pin reads as unknown in the sweep", () => {
+  const forge = forgeFor({
+    parked: false, labels: [held, "ready-for-agent"],
+    notes: [{ id: 2, body: technicalBlockNotice(owner, "Delivery failed.", "f".repeat(40)), author: repairerLogin, createdAt: parkedAt }],
+  });
+  sweep(forge, [], {});
+  assert.equal(notesMatching(forge, "<!-- factory:technical-retry:501:unknown:").length, 1);
+});
+
+test("memory forge logs a no-op add without an event or id, and lists each item once", () => {
+  const forge = memoryForge([{ number: 1, state: "open", labels: ["a", "b"], isChange: false, notes: [], labelEvents: [] }],
+    { actor: "bot", now: clock() });
+  forge.apply(1, { type: "addLabel", label: "a" });
+  assert.deepEqual(forge.applied, [{ number: 1, effect: { type: "addLabel", label: "a" } }]);
+  assert.equal(forge.labelEvents(1).length, 0);
+  forge.apply(1, { type: "comment", body: "x" });
+  assert.equal(forge.notes(1)[0]!.id, 1, "the no-op add used no id");
+  assert.deepEqual(forge.listOpenWithAnyLabel(["a", "b"]).map(item => item.number), [1]);
+});

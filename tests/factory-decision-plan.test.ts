@@ -440,7 +440,7 @@ test("orchestration: --complete reads only the target issue and deletes the pend
   const log = join(dir, "calls");
   writeFileSync(log, "");
   writeFileSync(join(dir, "gh"), `#!${process.execPath}
-const fs = require("node:fs");
+const fs = process.getBuiltinModule("node:fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
 if (args.includes("DELETE")) process.exit(0);
@@ -469,7 +469,7 @@ test("orchestration: a pulls failure does not block blocker resume of a PR", (t)
   const log = join(dir, "calls");
   writeFileSync(log, "");
   writeFileSync(join(dir, "gh"), `#!${process.execPath}
-const fs = require("node:fs");
+const fs = process.getBuiltinModule("node:fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
 if (args[0] === "issue" || args[0] === "label" || args.includes("DELETE")) process.exit(0);
@@ -499,7 +499,7 @@ test("orchestration: a pulls failure on a needs-human PR falls back to a facts-f
   const log = join(dir, "calls");
   writeFileSync(log, "");
   writeFileSync(join(dir, "gh"), `#!${process.execPath}
-const fs = require("node:fs");
+const fs = process.getBuiltinModule("node:fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
 if (args[0] === "issue" || args[0] === "label") process.exit(0);
