@@ -216,7 +216,12 @@ function main(): number {
   if (publicationFile && existsSync(publicationFile)) {
     const { head, protectedPaths } = JSON.parse(readFileSync(publicationFile, "utf8"));
     const { GITHUB_RUN_ID, HANDOFF_ATTEMPT, BASE_SHA, RUNTIME_SHA } = process.env;
-    const command = `npx --yes --package github:${repo}#${RUNTIME_SHA} mordecai publish-bundle ${repo} ${GITHUB_RUN_ID} ${HANDOFF_ATTEMPT} ${issue} ${BASE_SHA} ${head}`;
+    const runtimeRepository = process.env.MORDECAI_RUNTIME_REPOSITORY ?? repo;
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(runtimeRepository) ||
+        !/^[a-f0-9]{40}$/.test(RUNTIME_SHA ?? "")) {
+      return blocked("Owner publication requires a trusted runtime repository and SHA.", "technical");
+    }
+    const command = `npx --yes --package github:${runtimeRepository}#${RUNTIME_SHA} mordecai publish-bundle ${repo} ${GITHUB_RUN_ID} ${HANDOFF_ATTEMPT} ${issue} ${BASE_SHA} ${head}`;
     const notice = `<!-- factory:block:decision -->\n@${owner} the validated head is \`${head}\`.\n\n`;
     return blocked("", "decision", undefined, notice + publicationNotice(protectedPaths, command));
   }

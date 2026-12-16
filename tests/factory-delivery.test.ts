@@ -125,12 +125,13 @@ test("a validated protected handoff posts an owner decision and bypasses slice p
   writeFileSync(manifest, JSON.stringify({ head, protectedPaths: [".github/workflows/trusted.yml"] }));
   const result = fixture.deploy({
     OWNER_PUBLICATION_FILE: manifest, GITHUB_RUN_ID: "40", HANDOFF_ATTEMPT: "2",
-    BASE_SHA: base, RUNTIME_SHA: "c".repeat(40),
+    BASE_SHA: base, RUNTIME_SHA: "c".repeat(40), MORDECAI_RUNTIME_REPOSITORY: "runtime/mordecai",
   });
   assert.equal(result.status, 0, result.stderr);
   const state = fixture.state();
   assert.match(state.issueComment, /^<!-- factory:block:decision -->\n/);
   assert.match(state.issueComment, /\.github\/workflows\/trusted\.yml/);
+  assert.ok(state.issueComment.includes("github:runtime/mordecai#"));
   assert.ok(state.issueComment.includes(`publish-bundle fixture/factory 40 2 21 ${base} ${head}`));
   assert.equal(state.issueLabel, "factory:blocked");
   assert.equal(state.pull, undefined);
