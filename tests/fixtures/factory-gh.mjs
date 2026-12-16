@@ -43,6 +43,15 @@ if (resource === "api") {
     }
     break;
   case "issue comment":
+    if (state.record) {
+      state.issueComment = process.argv[process.argv.indexOf("--body") + 1];
+      save();
+    }
+    break;
+  case "issue edit":
+    if (!state.record) throw new Error("Unexpected issue edit");
+    state.issueLabel = process.argv[process.argv.indexOf("--add-label") + 1];
+    save();
     break;
   default:
     throw new Error(`Unexpected fixture request: ${resource} ${action}`);

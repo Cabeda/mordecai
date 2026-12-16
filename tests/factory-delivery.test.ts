@@ -48,11 +48,11 @@ test("the real delivery command resumes after a partial publication without dupl
   assert.equal(inspectHandoff(handoff, trusted, "21", base), head);
 
   const runtime = fileURLToPath(new URL("../scripts/factory/deliver.ts", import.meta.url));
-  const deploy = () => spawnSync(process.execPath, [runtime], {
+  const deploy = (env: NodeJS.ProcessEnv = {}) => spawnSync(process.execPath, [runtime], {
     cwd: trusted, encoding: "utf8", env: {
       ...process.env, PATH: `${bin}:${process.env.PATH}`, FACTORY_FIXTURE_STATE: state,
       GITHUB_REPOSITORY: "fixture/factory", ISSUE: "21", HANDOFF_DIR: handoff,
-      GH_TOKEN: "", GITHUB_TOKEN: "",
+      GH_TOKEN: "", GITHUB_TOKEN: "", ...env,
     },
   });
   const first = deploy();
@@ -107,15 +107,34 @@ function sliceFixture(context: { after: (fn: () => void) => void }, labels: stri
   })) writeFileSync(join(handoff, file), value);
   if (validationFailed) writeFileSync(join(handoff, "validation-failed"), "Gate 1 did not validate the candidate.\n");
   const runtime = fileURLToPath(new URL("../scripts/factory/deliver.ts", import.meta.url));
-  const deploy = () => spawnSync(process.execPath, [runtime], {
+  const deploy = (env: NodeJS.ProcessEnv = {}) => spawnSync(process.execPath, [runtime], {
     cwd: trusted, encoding: "utf8", env: {
       ...process.env, PATH: `${bin}:${process.env.PATH}`, FACTORY_FIXTURE_STATE: state,
       GITHUB_REPOSITORY: "fixture/factory", ISSUE: "21", HANDOFF_DIR: handoff,
-      GH_TOKEN: "", GITHUB_TOKEN: "",
+      GH_TOKEN: "", GITHUB_TOKEN: "", ...env,
     },
   });
-  return { deploy, state: () => JSON.parse(readFileSync(state, "utf8")) };
+  return { deploy, temp, state: () => JSON.parse(readFileSync(state, "utf8")) };
 }
+
+test("a validated protected handoff posts an owner decision and bypasses slice publication", (context) => {
+  const fixture = sliceFixture(context, ["ready-for-agent", "no-issue"]);
+  const head = "b".repeat(40);
+  const base = "a".repeat(40);
+  const manifest = join(fixture.temp, "owner-publication.json");
+  writeFileSync(manifest, JSON.stringify({ head, protectedPaths: [".github/workflows/trusted.yml"] }));
+  const result = fixture.deploy({
+    OWNER_PUBLICATION_FILE: manifest, GITHUB_RUN_ID: "40", HANDOFF_ATTEMPT: "2",
+    BASE_SHA: base, RUNTIME_SHA: "c".repeat(40),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const state = fixture.state();
+  assert.match(state.issueComment, /^<!-- factory:block:decision -->\n/);
+  assert.match(state.issueComment, /\.github\/workflows\/trusted\.yml/);
+  assert.ok(state.issueComment.includes(`publish-bundle fixture/factory 40 2 21 ${base} ${head}`));
+  assert.equal(state.issueLabel, "factory:blocked");
+  assert.equal(state.pull, undefined);
+});
 
 test("a no-issue labelled blocked slice opens a Change with a stripped body; unlabelled stays preserved", (context) => {
   const labelled = sliceFixture(context, ["ready-for-agent", "no-issue"]);
