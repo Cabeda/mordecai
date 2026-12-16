@@ -17,6 +17,7 @@ env:
   FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
   FACTORY_OWNER: ${{ vars.FACTORY_OWNER }}
   FACTORY_MODEL: ${{ vars.FACTORY_MODEL }}
+  FACTORY_MODEL_CHAIN: ${{ vars.FACTORY_MODEL_CHAIN }}
   RUNNER_IMAGE: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
 
 concurrency:
@@ -161,7 +162,7 @@ jobs:
           trap 'echo "::$marker::"' EXIT
           docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
             --user "$(id -u):$(id -g)" --pids-limit 256 \
-            -e HOME=/tmp -e FACTORY_MODEL -e FACTORY_CONFIG=/runtime/factory.yaml \
+            -e HOME=/tmp -e FACTORY_MODEL -e FACTORY_MODEL_CHAIN -e FACTORY_CONFIG=/runtime/factory.yaml \
             -e OPENCODE_CONFIG_DIR=/runtime/.opencode -e OPENCODE_DISABLE_PROJECT_CONFIG=1 \
             -e OPENAI_API_KEY -e ANTHROPIC_API_KEY -e OPENCODE_API_KEY \
             -v "$PWD/runtime:/runtime:ro" -v "$PWD/context:/review/.factory-context:ro" \
