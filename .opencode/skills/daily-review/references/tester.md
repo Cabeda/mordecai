@@ -19,6 +19,21 @@ ways to make the system break that the current tests would still let through, th
   with no test and a wrong outcome is a finding.
 - Test hygiene that hides breakage: skips on missing dependencies, substring assertions refusals
   satisfy, harnesses without timeouts, setup that leaks on failure.
+- Stated rules: every rule a doc comment or spec promises ("never reads X", "returns a copy",
+  "fails when Y") needs a mutant that dies. Break the rule and see whether anything goes red.
+- Boolean guards: execute the truth table of every changed condition. Drop each operand and swap
+  `&&`/`||` and `>`/`>=`.
+- Exact effects: assert the exact argv, target and body, not a substring of a call log.
+- Optional reads: a guard that only skips an API call or lookup can vanish silently. Count the
+  reads with a spy.
+- Injection seams: code that takes injected `env`, `argv`, clocks or clients but still reads the
+  process somewhere. Run the suite under a hostile shell, another time zone, with concurrency,
+  and twice in a row.
+- Crash order: a write that never reached the host, and a write that landed while the client
+  still failed. Both must converge on rerun.
+
+The full method, including the local loop and the clean-pass rule, is in
+`docs/factory/tester-loop.md`.
 
 ## Questions a tester asks
 
