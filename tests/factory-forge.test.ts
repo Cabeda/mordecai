@@ -11,6 +11,7 @@ import type { Forge, ForgeEffect } from "../scripts/factory/forge/model.ts";
 import { main as decisionsSweep } from "../scripts/factory/decisions.ts";
 import { blockedLabel, loadConfig, resolveRole, roleLogin } from "../scripts/factory/config.mjs";
 import { signOwnerMergeNotice } from "../scripts/factory/owner-merge.ts";
+import { failureFingerprint, technicalBlockNotice } from "../scripts/factory/block-report.ts";
 
 // ── GitHub adapter: REST payloads → forge-neutral model ────────────────────
 
@@ -337,8 +338,39 @@ test("a custom ready label and a custom blocked label on the blocker reach the p
   sweep(forge, [], env);
   const waiting = notesMatching(forge, "factory:blocker-waiting:44");
   assert.equal(waiting.length, 1);
-  assert.match(waiting[0]!.body, /now carries `custom:held`/);
-  assert.doesNotMatch(waiting[0]!.body, /no longer carries/);
+  assert.ok(waiting[0]!.body.startsWith(`<!-- factory:blocker-waiting:44:${failureFingerprint("custom:held")} -->`),
+    "the reasons are exactly the custom hold, with no missing-ready-label");
+});
+
+test("a blocker carrying only the custom ready label does not make the item wait", () => {
+  const scenario: Scenario = { blocker: "open", labels: [held], blockerLabels: ["agent:go"] };
+  const ready = forgeFor(scenario);
+  sweep(ready, [], { FACTORY_READY_LABEL: "agent:go" });
+  assert.equal(ready.applied.length, 0);
+  const defaultReady = forgeFor(scenario);
+  sweep(defaultReady);
+  assert.equal(notesMatching(defaultReady, "factory:blocker-waiting:44").length, 1, "without the override it is missing the ready label");
+});
+
+test("a technical retry names the runtime pin from the injected env", () => {
+  const pin = "d".repeat(40);
+  const forge = forgeFor({
+    parked: false, labels: [held, "ready-for-agent"],
+    notes: [{ id: 2, body: technicalBlockNotice(owner, "Delivery failed.", pin), author: resolveRole(sweepConfig, "repairer").login, createdAt: parkedAt }],
+  });
+  assert.equal(sweep(forge, [], { FACTORY_RUNTIME_SHA: pin }), "resumed=true");
+  const retry = notesMatching(forge, "factory:technical-retry:501:");
+  assert.equal(retry.length, 1);
+  assert.match(retry[0]!.body, new RegExp(`^<!-- factory:technical-retry:501:${pin}:[a-f0-9]{16} -->\\nRetrying technical failure [a-f0-9]{16} on runtime ${pin}\\.`));
+});
+
+test("a held plain Issue's notice reads no Change facts", () => {
+  const forge = forgeFor({ parked: false, labels: [held] });
+  let reads = 0;
+  const spy: Forge = { ...forge, changeFacts: (number) => { reads += 1; return forge.changeFacts(number); } };
+  sweep(spy);
+  assert.equal(notesMatching(forge, "<!-- factory:decision:501 -->").length, 1);
+  assert.equal(reads, 0);
 });
 
 test("a write sweep reports a resume even when a later item does not resume", () => {
