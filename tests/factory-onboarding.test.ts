@@ -146,7 +146,7 @@ test("config PR staging refuses links and submodule paths in the target checkout
   assert.equal(safeDestination(consumer, "factory.yaml"), join(consumer, "factory.yaml"));
 });
 
-test("bootstrap accepts the owner-approved change cap but never auto-merges a one-way door", async () => {
+test("bootstrap accepts the owner-approved change cap and steady-state two-way-door merges", async () => {
   const { setupProblems } = await import("../scripts/factory/doctor.mjs");
   const { loadConfig } = await import("../scripts/factory/config.mjs");
   const base = loadConfig();
@@ -166,11 +166,37 @@ test("bootstrap accepts the owner-approved change cap but never auto-merges a on
   // 2026-12-11 and the doctor must not fail activation for it.
   assert.deepEqual(setupProblems(withLimits({ concurrentChanges: 2 }), rules, 123), []);
   assert.deepEqual(setupProblems(withLimits({ concurrentChanges: 1 }), rules, 123), []);
-  // Zero changes is not a bootstrap; neither is machine-merged one-way doors.
+  // Zero changes is not a bootstrap; two-way-door merges are steady state.
   assert.ok(setupProblems(withLimits({ concurrentChanges: 0 }), rules, 123)
     .some((problem) => problem.includes("at least one active change")));
-  assert.ok(setupProblems(withLimits({ concurrentChanges: 2 }, { mergeTwoWayDoors: true }), rules, 123)
-    .some((problem) => problem.includes("at least one active change")));
+  assert.deepEqual(setupProblems(withLimits({ concurrentChanges: 2 }, { mergeTwoWayDoors: true }), rules, 123), []);
+});
+
+test("doctor passes the checked-in steady-state policy against the live ruleset shard shape", async () => {
+  const { setupProblems } = await import("../scripts/factory/doctor.mjs");
+  const { loadConfig } = await import("../scripts/factory/config.mjs");
+  // The live default-branch rulesets protect with deletion + non_fast_forward
+  // + pull_request + required checks + code_scanning (no update rule), while
+  // the owner enabled mergeTwoWayDoors. Neither should fail setup.
+  const rules = [
+    { type: "deletion" },
+    { type: "non_fast_forward" },
+    { type: "pull_request", parameters: { required_approving_review_count: 0, require_last_push_approval: false } },
+    { type: "required_status_checks", parameters: { required_status_checks: [
+      { context: "CI", integration_id: 15368 },
+      { context: "Factory Review", integration_id: 123 },
+    ] } },
+    { type: "code_scanning" },
+  ];
+  const config = {
+    ...loadConfig(),
+    autonomy: { mergeTwoWayDoors: true },
+    limits: { concurrentChanges: 10 },
+  };
+  assert.deepEqual(setupProblems(config, rules, 123), []);
+  // Dropping the update-restricting guards still fails.
+  assert.ok(setupProblems(config, rules.filter((rule) => rule.type !== "non_fast_forward"), 123)
+    .some((problem) => problem.includes("restrict default branch updates")));
 });
 
 test("doctor delivery labels resolve through the configured ready/blocked labels", () => {

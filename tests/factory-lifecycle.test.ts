@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import path from "node:path";
+import path, { join } from "node:path";
 import { test } from "node:test";
 import {
   decideAdmission, liveLeaseAt, newestLease, pickReadyIssues, type AdmissionInput, type IssueRef,
@@ -863,5 +863,295 @@ test("the daily workflow stays behind the pause switch and key masks are not cha
   for (const name of ["factory-daily.yml", "factory-fix.yml", "factory-fix-loop.yml", "factory-issue.yml", "factory-janitor.yml", "factory-reviewer.yml", "factory-sweep.yml"]) {
     const workflow = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
     assert.doesNotMatch(workflow, /contains\(format\('\{0\},\{1\}', vars\.FACTORY_MODEL/, name);
+  }
+});
+
+test("repair bodies preserve cross-repo closing references instead of collapsing to bare numbers", async () => {
+  const { repairBody } = await import("../scripts/factory/round-publication.ts");
+  const dir = mkdtempSync(join(tmpdir(), "factory-rp-xrepo-"));
+  try {
+    const sections = "## Summary\ns\n## Evidence\ne\n## Merge Danger\nd\n";
+    const previous = `${sections}Closes other/repo#7\n`;
+    writeFileSync(join(dir, "pr-body.md"), `${sections}Closes #7\n`);
+    const calls: string[][] = [];
+    const run = (_command: string, args: string[]) => {
+      calls.push(args);
+      return JSON.stringify({ body: previous, headRefOid: "a".repeat(40) });
+    };
+    assert.throws(() => repairBody(dir, { repository: "owner/repo", pr: 11, head: "a".repeat(40) }, run, true));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][1], "view");
+    // Same cross-repo reference in the repair body still publishes, and a
+    // same-repo qualified reference normalises to its bare form.
+    writeFileSync(join(dir, "pr-body.md"), previous);
+    repairBody(dir, { repository: "owner/repo", pr: 11, head: "a".repeat(40) }, run, true);
+    assert.equal(calls.length, 3);
+    writeFileSync(join(dir, "pr-body.md"), `${sections}Closes owner/repo#7\n`);
+    const bareRun = (_command: string, args: string[]) => {
+      calls.push(args);
+      return JSON.stringify({ body: `${sections}Closes #7\n`, headRefOid: "a".repeat(40) });
+    };
+    repairBody(dir, { repository: "owner/repo", pr: 11, head: "a".repeat(40) }, bareRun, true);
+    assert.equal(calls.length, 5);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("attempt.ts exits 2 when the ledger comments view fails after a successful probe", () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-attempt-view-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const calls = join(dir, "calls");
+    writeFileSync(calls, "");
+    writeFileSync(join(bin, "gh"), `#!/bin/sh
+printf '%s\\n' "$*" >> "$CALLS"
+case "$*" in
+  *"pr view"*"--json number"*) echo 1873 ;;
+  *"pr view"*) echo "HTTP 502" >&2; exit 1 ;;
+  *"pr comment"*) exit 0 ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    const attempt = new URL("../scripts/factory/attempt.ts", import.meta.url).pathname;
+    const repoRoot = new URL("../", import.meta.url).pathname;
+    for (const args of [["1873", "review"], ["1873", "review", "--set"]]) {
+      writeFileSync(calls, "");
+      const result = spawnSync(process.execPath, [attempt, ...args], {
+        cwd: repoRoot, encoding: "utf8",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "99" },
+      });
+      assert.equal(result.status, 2, `${args.join(" ")}: ${result.stdout}${result.stderr}`);
+      assert.match(result.stderr, /cannot read the Attempt ledger/);
+      assert.doesNotMatch(readFileSync(calls, "utf8"), /pr comment/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("attempt.ts reads a ledger payload larger than Node's default 1 MiB buffer", () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-attempt-big-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const payload = JSON.stringify({
+      comments: [{ body: `<!-- visitor -->${"x".repeat(2 * 1024 * 1024)}`, author: { login: "visitor" } }],
+      labels: [],
+    });
+    writeFileSync(join(bin, "gh"), `#!/bin/sh
+case "$*" in
+  *"pr view"*"--json number"*) echo 1873 ;;
+  *"pr view"*) cat "$PAYLOAD" ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    const payloadPath = join(dir, "payload.json");
+    writeFileSync(payloadPath, payload);
+    const attempt = new URL("../scripts/factory/attempt.ts", import.meta.url).pathname;
+    const repoRoot = new URL("../", import.meta.url).pathname;
+    const result = spawnSync(process.execPath, [attempt, "1873", "review"], {
+      cwd: repoRoot, encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PAYLOAD: payloadPath, GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "99" },
+    });
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    assert.match(result.stdout, /0 of \d+ Attempts used/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("housekeep never update-branches a behind-base Change already held needs-human", () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-housekeep-behind-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const calls = join(dir, "calls");
+    writeFileSync(calls, "");
+    writeFileSync(join(bin, "gh"), `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
+const all = args.join(" ");
+if (args[0] === "issue" && args[1] === "list") { console.log("[]"); process.exit(0); }
+if (args[0] === "api") { console.log("[[]]"); process.exit(0); }
+if (args[0] === "pr" && args[1] === "list") {
+  if (args.includes("all")) { console.log("[]"); process.exit(0); }
+  console.log(JSON.stringify([
+    { number: 10, reviewDecision: "APPROVED", labels: [{ name: "needs-human" }], mergeStateStatus: "BEHIND", headRefName: "factory/10-held" },
+    { number: 11, reviewDecision: "APPROVED", labels: [], mergeStateStatus: "BEHIND", headRefName: "factory/11-live" },
+  ]));
+  process.exit(0);
+}
+if (args[0] === "pr" && args[1] === "view") {
+  console.log(JSON.stringify({ headRefOid: "a".repeat(40), comments: [], reviews: [] }));
+  process.exit(0);
+}
+process.exit(0);
+`, { mode: 0o755 });
+    const housekeep = new URL("../scripts/factory/housekeep.ts", import.meta.url).pathname;
+    const repoRoot = new URL("../", import.meta.url).pathname;
+    const result = spawnSync(process.execPath, [housekeep], {
+      cwd: repoRoot, encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, GITHUB_REPOSITORY: "owner/repo" },
+    });
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    const logged = readFileSync(calls, "utf8");
+    assert.doesNotMatch(logged, /"update-branch","10"/);
+    assert.match(logged, /"update-branch","11"/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Slice a workflow step's `run: |` block by indentation. */
+function stepRun(text: string, name: string): string {
+  const at = text.indexOf(`- name: ${name}`);
+  assert.ok(at >= 0, `missing step: ${name}`);
+  const runAt = text.indexOf("run: |", at);
+  assert.ok(runAt >= 0, `step has no run block: ${name}`);
+  const rest = text.slice(runAt + "run: |\n".length);
+  const lines = rest.split("\n");
+  const indent = (lines[0].match(/^ */) ?? [""])[0].length;
+  const out: string[] = [];
+  for (const line of lines) {
+    const own = (line.match(/^ */) ?? [""])[0].length;
+    if (line.trim() !== "" && own < indent) break;
+    out.push(line.slice(indent));
+  }
+  return out.join("\n");
+}
+
+test("the round-budget workflow step treats exit 1 with the `budget spent` output as spent and fails on ledger errors", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/factory-fix-loop.yml", import.meta.url), "utf8");
+  const run = stepRun(workflow, "Check the round budget");
+  const dir = mkdtempSync(join(tmpdir(), "factory-budget-step-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const calls = join(dir, "calls");
+    writeFileSync(join(bin, "node"), `#!/bin/sh
+printf '%s\\n' "node $*" >> "$CALLS"
+case "$*" in
+  *"--set"*)
+    printf '%s' "$SET_TEXT"
+    exit "$SET_EXIT" ;;
+  *)
+    printf '%s' "$CHECK_TEXT"
+    exit "$CHECK_EXIT" ;;
+esac
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "gh"), `#!/bin/sh
+printf '%s\\n' "gh $*" >> "$CALLS"
+exit 0
+`, { mode: 0o755 });
+    const execute = (env: Record<string, string>) => {
+      writeFileSync(calls, "");
+      const output = join(dir, "out");
+      writeFileSync(output, "");
+      const result = spawnSync("bash", ["-euc", run], {
+        cwd: dir, encoding: "utf8",
+        env: {
+          ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, GITHUB_OUTPUT: output,
+          GITHUB_REPOSITORY: "owner/repo", PR: "11", CHECK_EXIT: "0", CHECK_TEXT: "", SET_EXIT: "0", SET_TEXT: "",
+          ...env,
+        },
+      });
+      return { result, calls: readFileSync(calls, "utf8"), output: readFileSync(output, "utf8") };
+    };
+    const spent = execute({ CHECK_EXIT: "1", CHECK_TEXT: "Change 11: 3 of 3 Attempts used — budget spent" });
+    assert.equal(spent.result.status, 0, spent.result.stderr);
+    assert.match(spent.calls, /gh pr comment 11 --repo owner\/repo/);
+    assert.match(spent.calls, /three fix rounds are spent/);
+    assert.equal(spent.output, "run=false\n");
+    assert.doesNotMatch(spent.calls, /--set/);
+
+    const crash = execute({ CHECK_EXIT: "2", CHECK_TEXT: "HTTP 502" });
+    assert.equal(crash.result.status, 2, crash.result.stderr);
+    assert.doesNotMatch(crash.calls, /pr comment/);
+    assert.equal(crash.output, "");
+
+    const falseSpent = execute({ CHECK_EXIT: "1", CHECK_TEXT: "Change 11: 1 of 3 Attempts used" });
+    assert.notEqual(falseSpent.result.status, 0);
+    assert.doesNotMatch(falseSpent.calls, /pr comment/);
+    assert.equal(falseSpent.output, "");
+
+    const open = execute({ CHECK_EXIT: "0", CHECK_TEXT: "Change 11: 1 of 3 Attempts used" });
+    assert.equal(open.result.status, 0, open.result.stderr);
+    assert.equal(open.output, "run=true\n");
+    assert.match(open.calls, /attempt\.ts 11 review --set/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the technical-retry workflow path fails loudly on ledger exit >= 2 and retries only on exit 0", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/factory-fix-loop.yml", import.meta.url), "utf8");
+  const start = workflow.indexOf('kind="$(HANDOFF_DIR="$HANDOFF_DIR" node --input-type=module');
+  const end = workflow.indexOf('if [ ! -f "$HANDOFF_DIR/reply.md" ]; then', start + 1);
+  assert.ok(start > 0 && end > start);
+  const lineStart = workflow.lastIndexOf("\n", start) + 1;
+  const rawSlice = workflow.slice(lineStart, end);
+  const lines = rawSlice.split("\n");
+  const baseIndent = Math.min(...lines.filter((line) => line.trim() !== "").map((line) => (line.match(/^ */) ?? [""])[0].length));
+  const snippet = lines.map((line) => line.slice(baseIndent)).join("\n");
+  const dir = mkdtempSync(join(tmpdir(), "factory-retry-path-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const handoff = join(dir, ".factory-handoff");
+    mkdirSync(handoff, { recursive: true });
+    writeFileSync(join(handoff, "status"), "blocked\n");
+    const calls = join(dir, "calls");
+    writeFileSync(join(bin, "node"), `#!/bin/sh
+printf '%s\\n' "node $*" >> "$CALLS"
+case "$*" in
+  *attempt.ts*) exit "$ATTEMPT_EXIT" ;;
+  *refund-count.ts*) echo 0; exit 0 ;;
+  *--input-type=module*)
+    code="$(cat)"
+    case "$code" in
+      *writeFileSync*) printf '<!-- factory:block:technical -->\\nblocked\\n' > "$HANDOFF_DIR/decision.md" ;;
+      *) printf '%s\\n' "$KIND" ;;
+    esac ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "gh"), `#!/bin/sh
+printf '%s\\n' "gh $*" >> "$CALLS"
+case "$*" in
+  *"pr view"*) echo "head abc1234, mergeable=true" ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    const execute = (env: Record<string, string>) => {
+      writeFileSync(calls, "");
+      const result = spawnSync("bash", ["-euc", `set -euo pipefail\nif true; then\n${snippet}`], {
+        cwd: dir, encoding: "utf8",
+        env: {
+          ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, HANDOFF_DIR: handoff,
+          GITHUB_REPOSITORY: "owner/repo", GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "1",
+          PR: "11", KIND: "technical", ATTEMPT_EXIT: "0", ...env,
+        },
+      });
+      return { result, calls: readFileSync(calls, "utf8") };
+    };
+    const retry = execute({ ATTEMPT_EXIT: "0" });
+    assert.equal(retry.result.status, 0, retry.result.stderr);
+    assert.match(retry.calls, /gh pr comment 11 --repo owner\/repo --body-file/);
+    assert.doesNotMatch(retry.calls, /--add-label/);
+    assert.match(readFileSync(join(handoff, "decision.md"), "utf8"), /factory:retry/);
+
+    const fallthrough = execute({ ATTEMPT_EXIT: "1" });
+    assert.equal(fallthrough.result.status, 0, fallthrough.result.stderr);
+    assert.match(fallthrough.calls, /--add-label needs-human/);
+
+    const ledgerDown = execute({ ATTEMPT_EXIT: "2" });
+    assert.equal(ledgerDown.result.status, 2, ledgerDown.result.stderr);
+    assert.doesNotMatch(ledgerDown.calls, /pr comment/);
+    assert.doesNotMatch(ledgerDown.calls, /--add-label/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

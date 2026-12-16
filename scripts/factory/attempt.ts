@@ -34,7 +34,7 @@ function repository(): string {
 
 function gh(args: string[]): string {
   try {
-    return execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 32 * 1024 * 1024 });
   } catch {
     return "";
   }
@@ -58,7 +58,13 @@ function resolveKind(ref: string): "issue" | "pr" {
 function attemptsFor(ref: string, gate: string | undefined): number {
   const kind = resolveKind(ref);
   const raw = gh([kind, "view", ref, "--json", "comments,labels", "--repo", repository()]);
-  if (!raw) return 0;
+  if (!raw) {
+    // The probe succeeded but the ledger read failed (transient 502, rate
+    // limit): failing open here would report 0 Attempts at/over budget and
+    // record an understated spend. Exit 2 like the unparseable-output branch.
+    console.error(`cannot read the Attempt ledger for ${ref}: empty gh output`);
+    process.exit(2);
+  }
 
   const data = (() => {
     try {

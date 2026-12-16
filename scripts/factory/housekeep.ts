@@ -137,10 +137,16 @@ function main(args: string[]): number {
 
   // 1. Stale Sweeper Issues.
   type RawIssue = { number: number; title: string; body: string };
-  const issues = ghJson<RawIssue[]>([
-    "issue", "list", "--repo", repo, "--state", "open", "--label", "factory:explored",
-    "--limit", "100", "--json", "number,title,body",
-  ]).filter((i) => sweeperPr(i) !== null);
+  let issues: RawIssue[] = [];
+  try {
+    issues = ghJson<RawIssue[]>([
+      "issue", "list", "--repo", repo, "--state", "open", "--label", "factory:explored",
+      "--limit", "100", "--json", "number,title,body",
+    ]).filter((i) => sweeperPr(i) !== null);
+  } catch (error) {
+    failed += 1;
+    console.error(`sweeper issues: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+  }
 
   const pulls = issues.map((i) => {
     const pr = sweeperPr(i)!;
@@ -193,20 +199,26 @@ function main(args: string[]): number {
     number: number; reviewDecision: string; labels: Array<{ name: string }>;
     mergeStateStatus: string; headRefName: string;
   };
-  const changes = ghJson<RawChange[]>([
-    "pr", "list", "--repo", repo, "--state", "open", "--limit", "100",
-    "--json", "number,reviewDecision,labels,mergeStateStatus,headRefName",
-  ]).map((c) => ({
+  let changes: Change[] = [];
+  try {
+    changes = ghJson<RawChange[]>([
+      "pr", "list", "--repo", repo, "--state", "open", "--limit", "100",
+      "--json", "number,reviewDecision,labels,mergeStateStatus,headRefName",
+    ]).map((c) => ({
     number: c.number,
     reviewDecision: c.reviewDecision,
     labels: c.labels.map((l) => l.name),
     mergeStateStatus: c.mergeStateStatus,
-    headRefName: c.headRefName,
-    attempts: 0,
-  }));
+      headRefName: c.headRefName,
+      attempts: 0,
+    }));
+  } catch (error) {
+    failed += 1;
+    console.error(`changes: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+  }
 
   for (const change of changes) {
-    if (behindBase(change)) {
+    if (behindBase(change) && !change.labels.includes(NEEDS_HUMAN)) {
       attempt(`update #${change.number}`, () => {
         console.log(`update #${change.number}: behind the base branch`);
         gh(["pr", "update-branch", String(change.number), "--repo", repo]);
@@ -228,9 +240,9 @@ function main(args: string[]): number {
     if (!roundsSpent(change, loadConfig().limits.attemptsPerTask)) continue;
     attempt(`needs-human #${change.number}`, () => {
       console.log(`needs-human #${change.number}: ${change.attempts} review rounds spent`);
-      gh(["pr", "edit", String(change.number), "--repo", repo, "--add-label", NEEDS_HUMAN]);
       gh(["pr", "comment", String(change.number), "--repo", repo, "--body",
         `**Needs a human.** ${change.attempts} review rounds are spent and the reviewer still refuses. The findings are in its last review; this Change no longer advances on its own.`]);
+      gh(["pr", "edit", String(change.number), "--repo", repo, "--add-label", NEEDS_HUMAN]);
     });
   }
 

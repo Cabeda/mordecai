@@ -8,8 +8,12 @@ export const DELIVERY_LABELS = [readyLabel(), "factory:review", blockedLabel(), 
 export function setupProblems(config, rules, appId, doctorRole = "reviewer") {
   const problems = [];
   for (const role of Object.keys(config.roles)) resolveRole(config, role);
-  if (!rules.some((rule) => rule.type === "pull_request") ||
-      !rules.some((rule) => rule.type === "update")) {
+  // Steady-state protection: pull requests plus either the restrict-updates
+  // rule or both the deletion and non-fast-forward guards (the shard form the
+  // live rulesets use).
+  const hasType = (type) => rules.some((rule) => rule.type === type);
+  const updatesRestricted = hasType("update") || (hasType("deletion") && hasType("non_fast_forward"));
+  if (!hasType("pull_request") || !updatesRestricted) {
     problems.push("Require pull requests and restrict default branch updates to the owner or repository administrators");
   }
   // Single-bot deadlock (dropped in the bootstrap rewrite, restored): a
@@ -32,8 +36,8 @@ export function setupProblems(config, rules, appId, doctorRole = "reviewer") {
     problems.push("Require Factory Review from the configured Reviewer App on the default branch");
   }
   const cap = config.limits?.concurrentChanges;
-  if (config.autonomy?.mergeTwoWayDoors || !(Number.isInteger(cap) && cap >= 1)) {
-    problems.push("Bootstrap requires manual merges and at least one active change");
+  if (!(Number.isInteger(cap) && cap >= 1)) {
+    problems.push("Bootstrap requires at least one active change");
   }
   // Opt-in feedback is dead without the grant; the runtime only warns, so
   // setup is the one place an owner can see it before the first real defect.
