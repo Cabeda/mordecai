@@ -110,5 +110,6 @@ export interface Forge {
   labelEvents(number: number): LabelEvent[];
   /** Throws when the host cannot return the Change. */
   changeFacts(number: number): ChangeFacts;
+  /** `createLabel` is repository-wide: adapters ignore `number` for it. */
   apply(number: number, effect: ForgeEffect): void;
 }

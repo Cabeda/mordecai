@@ -93,11 +93,15 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
     apply(number, effect) {
       calls += 1;
       if (options.crashBeforeApply === calls) throw new MemoryForgeCrash(`injected crash before effect ${calls}`);
+      // Labels belong to the repository: creating one needs no item, as on GitHub.
+      if (effect.type === "createLabel") {
+        labels.add(effect.label);
+        applied.push({ number, effect });
+        if (options.crashAfterApply === calls) throw new MemoryForgeCrash(`injected crash after effect ${calls}`);
+        return;
+      }
       const item = find(number);
       switch (effect.type) {
-        case "createLabel":
-          labels.add(effect.label);
-          break;
         case "addLabel":
           if (!labels.has(effect.label)) throw new Error(`memory forge: label ${effect.label} does not exist`);
           if (!item.labels.includes(effect.label)) {

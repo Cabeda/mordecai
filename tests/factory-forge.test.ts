@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { devNull } from "node:os";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { devNull, tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   fromGitHubBlocker, fromGitHubEvents, fromGitHubIssue, fromGitHubPull, gitHubForge,
@@ -114,21 +116,75 @@ test("memory forge records label events, rejects what either host rejects, and r
   assert.deepEqual(events.map(event => [event.kind, event.label]), [["added", "b"], ["removed", "a"]], "repeat adds record nothing");
   const notes = forge.notes(1);
   assert.equal(notes.at(-1)?.author, "bot");
-  const ids = [...events.map(event => event.id), notes.at(-1)!.id!];
+  forge.apply(1, { type: "comment", body: "again" });
+  const ids = [...events.map(event => event.id), ...forge.notes(1).slice(-2).map(note => note.id!)];
   assert.ok(ids.every((id, index) => index === 0 || id > ids[index - 1]!), "ids increase");
   assert.ok(ids[0]! > 9, "ids never reuse seeded ones");
-  const times = [...events.map(event => event.at), notes.at(-1)!.createdAt];
+  const times = [...events.map(event => event.at), ...forge.notes(1).slice(-2).map(note => note.createdAt)];
   assert.ok(times.every((at, index) => index === 0 || at > times[index - 1]!), "timestamps increase");
+  const stored = { notes: forge.items.get(1)!.notes.length, events: forge.items.get(1)!.labelEvents.length };
   forge.notes(1).push({ body: "leak", author: "x", createdAt: "t" });
   forge.labelEvents(1).push({ id: 0, kind: "added", label: "leak", at: "t" });
-  assert.equal(forge.notes(1).length, notes.length, "notes() returns a copy");
-  assert.equal(forge.labelEvents(1).length, events.length, "labelEvents() returns a copy");
+  assert.equal(forge.items.get(1)!.notes.length, stored.notes, "notes() returns a copy");
+  assert.equal(forge.items.get(1)!.labelEvents.length, stored.events, "labelEvents() returns a copy");
   assert.deepEqual(forge.blocker(99), { ok: false });
   assert.deepEqual(forge.blocker(2), { ok: true, item: { state: "closed", labels: ["a"] } });
+  forge.blocker(2).item!.labels.push("leak");
+  assert.deepEqual(forge.items.get(2)!.labels, ["a"], "blocker() returns a copy");
   assert.throws(() => forge.changeFacts(1), /no Change facts/);
   assert.throws(() => forge.changeFacts(3), /no Change facts/, "a Change without recorded facts is unreadable");
   forge.item(1).labels.push("leak");
   assert.deepEqual(forge.item(1).labels, ["b"], "item() returns a copy");
+});
+
+test("memory forge: labels on any item exist, unknown items are not listed, facts need a Change", () => {
+  const forge = memoryForge([
+    { number: 1, state: "open", labels: [], isChange: false, notes: [], labelEvents: [], change: { head: "x" } },
+    { number: 2, state: "unknown", labels: ["z"], isChange: true, notes: [], labelEvents: [], change: { head: "y" } },
+  ], { actor: "bot", now: clock() });
+  forge.apply(1, { type: "addLabel", label: "z" });
+  assert.deepEqual(forge.item(1).labels, ["z"], "a label carried by another item exists in the repository");
+  assert.deepEqual(forge.listOpenWithAnyLabel(["z"]).map(item => item.number), [1], "an unknown-state item is not open");
+  assert.throws(() => forge.changeFacts(1), /no Change facts/, "an Issue has no Change facts even if recorded");
+  const facts = forge.changeFacts(2);
+  facts.head = "leak";
+  assert.equal(forge.changeFacts(2).head, "y", "changeFacts() returns a copy");
+  forge.apply(404, { type: "createLabel", label: "repo-wide" });
+  forge.apply(1, { type: "addLabel", label: "repo-wide" });
+  assert.ok(forge.item(1).labels.includes("repo-wide"), "creating a label needs no item");
+});
+
+test("memory forge crashes before or after the write, as asked", () => {
+  const seed = (): MemoryItem[] => [{ number: 1, state: "open", labels: [], isChange: false, notes: [], labelEvents: [] }];
+  const before = memoryForge(seed(), { actor: "bot", now: clock(), crashBeforeApply: 1 });
+  assert.throws(() => before.apply(1, { type: "comment", body: "x" }), MemoryForgeCrash);
+  assert.equal(before.applied.length, 0);
+  assert.equal(before.items.get(1)!.notes.length, 0, "nothing landed");
+  const after = memoryForge(seed(), { actor: "bot", now: clock(), crashAfterApply: 1 });
+  assert.throws(() => after.apply(1, { type: "comment", body: "x" }), MemoryForgeCrash);
+  assert.equal(after.applied.length, 1);
+  assert.equal(after.items.get(1)!.notes.length, 1, "the write landed before the failure");
+});
+
+test("memory forge seeds ids and its clock from label events too", () => {
+  const forge = memoryForge([{
+    number: 1, state: "open", labels: [], isChange: false, notes: [],
+    labelEvents: [{ id: 900, kind: "added", label: "q", at: "2026-01-03T10:59:59.000Z" }],
+  }], { actor: "bot", now: clock() });
+  forge.apply(1, { type: "comment", body: "x" });
+  assert.equal(forge.notes(1)[0]!.id, 901);
+  const late = memoryForge([{
+    number: 1, state: "open", labels: [], isChange: false, notes: [],
+    labelEvents: [{ id: 1, kind: "added", label: "q", at: "2026-01-03T12:00:00.000Z" }],
+  }], { actor: "bot", now: clock() });
+  assert.throws(() => late.apply(1, { type: "comment", body: "x" }), /not after/);
+});
+
+test("memory forge refuses a clock that repeats a timestamp", () => {
+  const forge = memoryForge([{ number: 1, state: "open", labels: [], isChange: false, notes: [], labelEvents: [] }],
+    { actor: "bot", now: () => "2026-01-03T11:00:00.000Z" });
+  forge.apply(1, { type: "comment", body: "x" });
+  assert.throws(() => forge.apply(1, { type: "comment", body: "y" }), /not after/);
 });
 
 test("memory forge refuses a clock that does not move past existing data", () => {
@@ -380,6 +436,156 @@ test("a write sweep reports a resume even when a later item does not resume", ()
   ];
   const forge = memoryForge(items, options({}));
   assert.equal(sweep(forge), "resumed=true");
+});
+
+/** Wrap a forge so a test can count the sweep's optional reads. */
+function counting(forge: MemoryForge) {
+  const reads = { changeFacts: 0, blocker: 0 };
+  const spy: Forge = {
+    ...forge,
+    changeFacts: number => { reads.changeFacts += 1; return forge.changeFacts(number); },
+    blocker: number => { reads.blocker += 1; return forge.blocker(number); },
+  };
+  return { spy, reads };
+}
+
+test("the sweep reads blockers and Change facts only when the plan can use them", () => {
+  const facts = { head: "abcdef1234567890", base: "main" };
+  const cases: Array<{ name: string; scenario: Scenario; changeFacts: number; blocker: number }> = [
+    // No park marker: nothing to look up.
+    { name: "no blocker", scenario: { parked: false, labels: [held] }, changeFacts: 0, blocker: 0 },
+    // Blocked-label hold: not owner-merge eligible, so only the lazy read for the notice.
+    { name: "blocked-label Change", scenario: { parked: false, labels: [held], change: facts }, changeFacts: 1, blocker: 0 },
+    // needs-human hold: the eager read decides owner-merge; the notice reuses it and re-reads once.
+    { name: "needs-human Change", scenario: { parked: false, labels: ["needs-human"], change: facts }, changeFacts: 2, blocker: 0 },
+    // An owner decision resumes the Change; no notice, no facts.
+    { name: "owner decision", scenario: { parked: false, labels: ["needs-human"], change: facts, notes: [ownerResume] }, changeFacts: 0, blocker: 0 },
+    // Open blocker without a decision short-circuits before any facts read.
+    { name: "open blocker", scenario: { blocker: "open", labels: ["needs-human", held], change: facts }, changeFacts: 0, blocker: 1 },
+    // Unreachable blocker without a decision short-circuits too.
+    { name: "deleted blocker", scenario: { blocker: "missing", labels: ["needs-human", held], change: facts }, changeFacts: 0, blocker: 1 },
+    // Pending and not unblocked: the blocker branch does not apply, so the eager read runs, then the notice re-reads.
+    { name: "pending on open blocker", scenario: { blocker: "open", labels: ["needs-human", held, pendingLabel], change: facts }, changeFacts: 2, blocker: 1 },
+  ];
+  for (const { name, scenario, changeFacts, blocker } of cases) {
+    const { spy, reads } = counting(forgeFor(scenario, { labels: [pendingLabel] }));
+    sweep(spy);
+    assert.deepEqual(reads, { changeFacts, blocker }, name);
+  }
+});
+
+test("a targeted sweep ignores an open item that carries no tracked label", () => {
+  const forge = forgeFor({ parked: false, labels: ["ready-for-agent"], notes: [ownerResume] });
+  assert.equal(sweep(forge, [], { FACTORY_DECISION_TARGET: "59" }), "resumed=false");
+  assert.equal(forge.applied.length, 0);
+});
+
+test("pick targets sort numerically", () => {
+  const items = [
+    { ...world({ parked: false, labels: [held] })[0]!, number: 10 },
+    { ...world({ parked: false, labels: [held] })[0]!, number: 9 },
+  ];
+  assert.equal(sweep(memoryForge(items, options({})), ["--pick"]), "targets=[9,10]");
+});
+
+test("--complete wins over other mode flags", () => {
+  const forge = forgeFor({ labels: [pendingLabel] }, { labels: [pendingLabel] });
+  assert.equal(sweep(forge, ["--pick", "--pending", "--complete"], { FACTORY_DECISION_TARGET: "59" }), "resumed=false");
+  assert.deepEqual(summary(forge).labels, []);
+  const pending = forgeFor({ parked: false, labels: [pendingLabel] }, { labels: [pendingLabel] });
+  assert.equal(sweep(pending, ["--pick", "--pending"]), "resumed=false", "--pending wins over --pick");
+});
+
+test("the target must be a whole positive number", () => {
+  assert.throws(() => sweep(forgeFor({}), [], { FACTORY_DECISION_TARGET: "59abc" }), /positive issue number/);
+});
+
+test("a park marker from before the last hold removal does not apply to a new hold", () => {
+  for (const removedAt of ["2026-01-03T10:10:00.000Z", "2026-01-03T10:00:00.000Z"]) {
+    const items: MemoryItem[] = [
+      {
+        number: 59, state: "open", labels: [held], isChange: false,
+        labelEvents: [
+          { id: 501, kind: "added", label: held, at: parkedAt },
+          { id: 502, kind: "removed", label: held, at: removedAt },
+          { id: 503, kind: "added", label: held, at: "2026-01-03T10:20:00.000Z" },
+        ],
+        notes: [{ id: 1, body: "<!-- factory:blocked-by:#44 -->\nParked.", author: janitor, createdAt: parkedAt }],
+      },
+      { number: 44, state: "closed", labels: [], isChange: false, labelEvents: [], notes: [] },
+    ];
+    const forge = memoryForge(items, options({}));
+    assert.equal(sweep(forge), "resumed=false", `removal at ${removedAt}`);
+    assert.ok(forge.items.get(59)!.labels.includes(held));
+  }
+});
+
+test("only a writer's decision marker counts as the owner already being told", () => {
+  const forge = forgeFor({ parked: false, labels: [held], notes: [{ id: 2, body: "<!-- factory:decision:501 -->", author: "stranger", createdAt: resumeAt }] });
+  sweep(forge);
+  assert.equal(notesMatching(forge, "<!-- factory:decision:501 -->").filter(note => note.author === janitor).length, 1);
+});
+
+test("only the owner's /factory resume is a decision", () => {
+  const forge = forgeFor({ blocker: "open", notes: [{ ...ownerResume, author: "github-actions[bot]" }] });
+  assert.equal(sweep(forge), "resumed=false");
+  assert.ok(forge.items.get(59)!.labels.includes(held));
+  const injectedOwner = forgeFor({ blocker: "open", notes: [{ ...ownerResume, author: "someone-else" }] });
+  assert.equal(sweep(injectedOwner, [], { FACTORY_OWNER: "someone-else" }), "resumed=true", "the owner comes from the injected env");
+});
+
+test("an item already waiting on a human is not re-picked for an open blocker", () => {
+  const forge = forgeFor({ blocker: "open", labels: [held, "needs-human"] });
+  assert.equal(sweep(forge, ["--pick"]), "targets=[]");
+});
+
+test("a technical retry removes the deployment's custom blocked label", () => {
+  const custom = "custom:held";
+  const forge = forgeFor({
+    hold: custom, parked: false, labels: [custom, "ready-for-agent"],
+    notes: [{ id: 2, body: technicalBlockNotice(owner, "Delivery failed."), author: resolveRole(sweepConfig, "repairer").login, createdAt: parkedAt }],
+  });
+  assert.equal(sweep(forge, [], { FACTORY_BLOCKED_LABEL: custom }), "resumed=true");
+  assert.deepEqual(summary(forge).labels, ["ready-for-agent", pendingLabel].sort());
+});
+
+test("the runtime pin falls back to RUNTIME_SHA, including when FACTORY_RUNTIME_SHA is unbound", () => {
+  const pin = "f".repeat(40);
+  for (const env of [{ RUNTIME_SHA: pin }, { FACTORY_RUNTIME_SHA: "", RUNTIME_SHA: pin }] as Array<Record<string, string>>) {
+    const forge = forgeFor({
+      parked: false, labels: [held, "ready-for-agent"],
+      notes: [{ id: 2, body: technicalBlockNotice(owner, "Delivery failed.", pin), author: resolveRole(sweepConfig, "repairer").login, createdAt: parkedAt }],
+    });
+    sweep(forge, [], env);
+    assert.ok(notesMatching(forge, `<!-- factory:technical-retry:501:${pin}:`).length === 1, JSON.stringify(env));
+  }
+});
+
+test("the sweep appends one output line per run to GITHUB_OUTPUT", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "mordecai-forge-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, "output");
+  const forge = forgeFor({ parked: false, labels: [] });
+  sweep(forge, [], { GITHUB_OUTPUT: output });
+  sweep(forge, ["--pick"], { GITHUB_OUTPUT: output });
+  assert.equal(readFileSync(output, "utf8"), "resumed=false\ntargets=[]\n");
+});
+
+test("a Change notice without a head says so", () => {
+  const forge = forgeFor({ parked: false, labels: ["needs-human"], change: { base: "main" } });
+  sweep(forge);
+  assert.match(notesMatching(forge, "<!-- factory:decision:501 -->")[0]!.body, /head \? into main, mergeable=unknown/);
+});
+
+test("a signed owner-merge notice does not silence a Change held by the blocked label", () => {
+  const head = "a".repeat(40);
+  const env = { FACTORY_APP_KEY: "fixture-key", GITHUB_REPOSITORY: "owner/repo" };
+  const marker = signOwnerMergeNotice(head, [], owner, { repo: "owner/repo", number: 59, key: env.FACTORY_APP_KEY });
+  const forge = forgeFor({
+    parked: false, labels: [held], change: { head },
+    notes: [{ id: 2, body: `${marker}\nOwner merge required`, author: roleLogin("merger"), createdAt: resumeAt }],
+  });
+  assert.equal(sweep(forge, ["--pick"], env), "targets=[59]");
 });
 
 const crashScenarios: Array<{ name: string; scenario: Scenario; flags?: string[]; env?: Record<string, string> }> = [
