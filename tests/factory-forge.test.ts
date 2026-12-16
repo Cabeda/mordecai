@@ -9,7 +9,7 @@ import {
 import {
   memoryForge, MemoryForgeCrash, type MemoryForge, type MemoryForgeOptions, type MemoryItem,
 } from "../scripts/factory/forge/memory.ts";
-import type { Forge, ForgeEffect } from "../scripts/factory/forge/model.ts";
+import type { Forge, ForgeEffect, LabelEvent, Note } from "../scripts/factory/forge/model.ts";
 import { main as decisionsSweep } from "../scripts/factory/decisions.ts";
 import { blockedLabel, loadConfig, resolveRole, roleLogin } from "../scripts/factory/config.mjs";
 import { signOwnerMergeNotice } from "../scripts/factory/owner-merge.ts";
@@ -919,9 +919,62 @@ test("the default GitHub runner runs gh with the injected env", (context) => {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-gh-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const log = join(dir, "calls");
-  writeFileSync(join(dir, "gh"), `#!${process.execPath}\nrequire("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");\nprocess.stdout.write("[]");\n`);
+  // getBuiltinModule works whether Node treats the extensionless script as CommonJS or ESM.
+  writeFileSync(join(dir, "gh"), `#!${process.execPath}\nprocess.getBuiltinModule("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");\nprocess.stdout.write("[]");\n`);
   chmodSync(join(dir, "gh"), 0o755);
   const output = decisionsSweep(undefined, ["node", "decisions.ts", "--pick"], { ...sweepEnv, PATH: dir, GITHUB_REPOSITORY: "owner/repo" });
   assert.equal(output, "targets=[]");
   assert.match(readFileSync(log, "utf8"), /"repos\/owner\/repo\/issues\?state=open&labels=/);
+});
+
+// ── Round 11: pins from the fresh tester passes on 0cbd0e9 ────────────────
+
+test("memory forge keeps items independent even when a fixture shares arrays", () => {
+  const notes: Note[] = [];
+  const labelEvents: LabelEvent[] = [];
+  const forge = memoryForge([
+    { number: 1, state: "open", labels: [], isChange: false, notes, labelEvents },
+    { number: 2, state: "open", labels: [], isChange: false, notes, labelEvents },
+  ], { actor: "bot", now: clock(), labels: ["a"] });
+  forge.apply(1, { type: "comment", body: "x" });
+  forge.apply(1, { type: "addLabel", label: "a" });
+  assert.deepEqual([forge.notes(2), forge.labelEvents(2)], [[], []]);
+});
+
+test("memory forge numbers writes from 1 on an empty seed and returns deep copies", () => {
+  const forge = memoryForge([{ number: 1, state: "open", labels: [], isChange: false, notes: [], labelEvents: [] }],
+    { actor: "bot", now: clock(), labels: ["a"] });
+  forge.apply(1, { type: "comment", body: "x" });
+  forge.apply(1, { type: "addLabel", label: "a" });
+  assert.deepEqual([forge.notes(1)[0]!.id, forge.labelEvents(1)[0]!.id], [1, 2]);
+  forge.notes(1)[0]!.body = "leak";
+  forge.labelEvents(1)[0]!.label = "leak";
+  assert.deepEqual([forge.notes(1)[0]!.body, forge.labelEvents(1)[0]!.label], ["x", "a"]);
+});
+
+test("an item already pending is not re-marked by a retry or a targeted resume", () => {
+  const retry = forgeFor({
+    parked: false, labels: [held, "ready-for-agent", pendingLabel], repoLabels: [pendingLabel],
+    notes: [{ id: 2, body: technicalBlockNotice(owner, "Delivery failed."), author: repairerLogin, createdAt: parkedAt }],
+  });
+  sweep(retry);
+  assert.ok(retry.applied.some(entry => entry.effect.type === "comment"), "the retry ran");
+  assert.ok(!retry.applied.some(entry => entry.effect.type === "createLabel" || entry.effect.type === "addLabel"));
+  const resume = forgeFor({ blocker: "closed", labels: [held, "needs-human", pendingLabel], repoLabels: [pendingLabel] });
+  sweep(resume, [], { FACTORY_DECISION_TARGET: "59" });
+  assert.ok(!resume.applied.some(entry => entry.effect.type === "createLabel" || entry.effect.type === "addLabel"));
+});
+
+test("a half-finished unblock on a blocker that reopened stays parked", () => {
+  const ack: Note = { id: 3, body: "<!-- factory:unblocked:44 -->\nBlocker #44 is closed.", author: janitor, createdAt: resumeAt };
+  const reopened = forgeFor({ blocker: "open", blockerLabels: ["ready-for-agent"], labels: [held, pendingLabel], notes: [ack], repoLabels: [pendingLabel] });
+  assert.equal(sweep(reopened, ["--pick"]), "targets=[]");
+  sweep(reopened);
+  assert.equal(reopened.applied.length, 0);
+  const unknown = forgeFor({
+    blocker: "unknown", labels: [held, pendingLabel, "ready-for-agent"], repoLabels: [pendingLabel],
+    notes: [{ id: 2, body: technicalBlockNotice(owner, "Delivery failed."), author: repairerLogin, createdAt: parkedAt }, ack],
+  });
+  sweep(unknown);
+  assert.equal(notesMatching(unknown, "factory:technical-retry").length, 0, "a parked item is never auto-retried");
 });
