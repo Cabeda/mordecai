@@ -930,3 +930,77 @@ exit 0
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("attempt.ts reads a ledger payload larger than Node's default 1 MiB buffer", () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-attempt-big-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const payload = JSON.stringify({
+      comments: [{ body: `<!-- visitor -->${"x".repeat(2 * 1024 * 1024)}`, author: { login: "visitor" } }],
+      labels: [],
+    });
+    writeFileSync(join(bin, "gh"), `#!/bin/sh
+case "$*" in
+  *"pr view"*"--json number"*) echo 1873 ;;
+  *"pr view"*) cat "$PAYLOAD" ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    const payloadPath = join(dir, "payload.json");
+    writeFileSync(payloadPath, payload);
+    const attempt = new URL("../scripts/factory/attempt.ts", import.meta.url).pathname;
+    const repoRoot = new URL("../", import.meta.url).pathname;
+    const result = spawnSync(process.execPath, [attempt, "1873", "review"], {
+      cwd: repoRoot, encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PAYLOAD: payloadPath, GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "99" },
+    });
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    assert.match(result.stdout, /0 of \d+ Attempts used/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("housekeep never update-branches a behind-base Change already held needs-human", () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-housekeep-behind-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const calls = join(dir, "calls");
+    writeFileSync(calls, "");
+    writeFileSync(join(bin, "gh"), `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
+const all = args.join(" ");
+if (args[0] === "issue" && args[1] === "list") { console.log("[]"); process.exit(0); }
+if (args[0] === "api") { console.log("[[]]"); process.exit(0); }
+if (args[0] === "pr" && args[1] === "list") {
+  if (args.includes("all")) { console.log("[]"); process.exit(0); }
+  console.log(JSON.stringify([
+    { number: 10, reviewDecision: "APPROVED", labels: [{ name: "needs-human" }], mergeStateStatus: "BEHIND", headRefName: "factory/10-held" },
+    { number: 11, reviewDecision: "APPROVED", labels: [], mergeStateStatus: "BEHIND", headRefName: "factory/11-live" },
+  ]));
+  process.exit(0);
+}
+if (args[0] === "pr" && args[1] === "view") {
+  console.log(JSON.stringify({ headRefOid: "a".repeat(40), comments: [], reviews: [] }));
+  process.exit(0);
+}
+process.exit(0);
+`, { mode: 0o755 });
+    const housekeep = new URL("../scripts/factory/housekeep.ts", import.meta.url).pathname;
+    const repoRoot = new URL("../", import.meta.url).pathname;
+    const result = spawnSync(process.execPath, [housekeep], {
+      cwd: repoRoot, encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, GITHUB_REPOSITORY: "owner/repo" },
+    });
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    const logged = readFileSync(calls, "utf8");
+    assert.doesNotMatch(logged, /"update-branch","10"/);
+    assert.match(logged, /"update-branch","11"/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

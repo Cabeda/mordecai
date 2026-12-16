@@ -277,11 +277,20 @@ jobs:
           FACTORY_ATTEMPT_REASON: ${{ steps.resolve.outputs.reason }}
         run: |
           set -euo pipefail
-          if ! node scripts/factory/attempt.ts "$PR" review; then
+          set +e
+          check_output="$(node scripts/factory/attempt.ts "$PR" review 2>&1)"
+          check=$?
+          set -e
+          printf '%s\n' "$check_output"
+          if [ "$check" -eq 1 ] && printf '%s' "$check_output" | grep -q "budget spent"; then
             gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body \
               "factory: three fix rounds are spent. The findings that remain are a disagreement for Cabeda, not another round."
             echo "run=false" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          if [ "$check" -ne 0 ]; then
+            echo "::error title=Attempt ledger::the round budget could not be read; refusing to run an unrecorded round"
+            exit "$check"
           fi
           # Exit 1 means this round spent the budget — honest, and the round still
           # runs. Exit 2 means the Attempt could not be written, and the round
@@ -763,7 +772,17 @@ jobs:
           JS
             )"
             refunds="$(node scripts/factory/refund-count.ts)"
-            if [ "$kind" = "technical" ] && [ "$refunds" -lt 3 ] && node scripts/factory/attempt.ts "$PR" review > /dev/null; then
+            if [ "$kind" = "technical" ] && [ "$refunds" -lt 3 ]; then
+              set +e
+              node scripts/factory/attempt.ts "$PR" review > /dev/null
+              attempt_check=$?
+              set -e
+              if [ "$attempt_check" -ge 2 ]; then
+                echo "::error title=Attempt ledger::the round budget could not be read; refusing to escalate a transient ledger failure"
+                exit "$attempt_check"
+              fi
+            fi
+            if [ "$kind" = "technical" ] && [ "$refunds" -lt 3 ] && [ "${attempt_check:-1}" -eq 0 ]; then
               {
                 echo "<!-- factory:retry -->"
                 echo "<!-- factory:attempt-refund -->"

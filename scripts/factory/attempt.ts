@@ -34,7 +34,7 @@ function repository(): string {
 
 function gh(args: string[]): string {
   try {
-    return execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 32 * 1024 * 1024 });
   } catch {
     return "";
   }
