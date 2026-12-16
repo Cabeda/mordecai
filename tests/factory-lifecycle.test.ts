@@ -881,10 +881,18 @@ test("repair bodies preserve cross-repo closing references instead of collapsing
     assert.throws(() => repairBody(dir, { repository: "owner/repo", pr: 11, head: "a".repeat(40) }, run, true));
     assert.equal(calls.length, 1);
     assert.equal(calls[0][1], "view");
-    // Same cross-repo reference in the repair body still publishes.
+    // Same cross-repo reference in the repair body still publishes, and a
+    // same-repo qualified reference normalises to its bare form.
     writeFileSync(join(dir, "pr-body.md"), previous);
     repairBody(dir, { repository: "owner/repo", pr: 11, head: "a".repeat(40) }, run, true);
     assert.equal(calls.length, 3);
+    writeFileSync(join(dir, "pr-body.md"), `${sections}Closes owner/repo#7\n`);
+    const bareRun = (_command: string, args: string[]) => {
+      calls.push(args);
+      return JSON.stringify({ body: `${sections}Closes #7\n`, headRefOid: "a".repeat(40) });
+    };
+    repairBody(dir, { repository: "owner/repo", pr: 11, head: "a".repeat(40) }, bareRun, true);
+    assert.equal(calls.length, 5);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
