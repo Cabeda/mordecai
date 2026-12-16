@@ -37,6 +37,11 @@ export interface AttemptComment {
   user?: { login?: string };
 }
 
+/** The attempt ledger's view of forge-neutral notes (the ledger predates the forge port). */
+export function attemptHistory(notes: ReadonlyArray<{ id?: number; body: string; author: string }>): AttemptComment[] {
+  return notes.map(note => ({ id: note.id ?? 0, body: note.body, user: { login: note.author } }));
+}
+
 export function buildBudgetPin(body?: string): string | undefined {
   return /^<!-- factory:technical-retry:\d+:[a-f0-9]{40}:[a-f0-9]{16} -->\r?\n<!-- factory:budget-build:([a-f0-9]{40}) -->/.exec(body ?? "")?.[1];
 }
