@@ -30,7 +30,7 @@ export function repairBody(dir: string, target: RepairTarget, run: Command = exe
   const body = readFileSync(file, "utf8");
   const previous = JSON.parse(run("gh", ["pr", "view", String(target.pr), "--repo", target.repository, "--json", "body,headRefOid"]));
   if (previous.headRefOid !== target.head) throw new Error("Repair head changed before body publication");
-  const references = (text: string) => [...new Set([...text.matchAll(new RegExp(CLOSING_KEYWORD.source, "gi"))].map(match => match[0].match(/#\d+\b/)![0]))].sort();
+  const references = (text: string) => [...new Set([...text.matchAll(new RegExp(CLOSING_KEYWORD.source, "gi"))].map(match => match[0].match(/((?:[\w.-]+\/[\w.-]+)?#\d+)$/i)![1].toLowerCase()))].sort();
   const before = references(previous.body ?? ""), after = references(body);
   // A Change that closes no Issue is routine factory work (a slice of a
   // larger Issue stays open). It used to fail here, which left PR Links Issue

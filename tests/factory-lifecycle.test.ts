@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import path from "node:path";
+import path, { join } from "node:path";
 import { test } from "node:test";
 import {
   decideAdmission, liveLeaseAt, newestLease, pickReadyIssues, type AdmissionInput, type IssueRef,
@@ -863,5 +863,29 @@ test("the daily workflow stays behind the pause switch and key masks are not cha
   for (const name of ["factory-daily.yml", "factory-fix.yml", "factory-fix-loop.yml", "factory-issue.yml", "factory-janitor.yml", "factory-reviewer.yml", "factory-sweep.yml"]) {
     const workflow = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
     assert.doesNotMatch(workflow, /contains\(format\('\{0\},\{1\}', vars\.FACTORY_MODEL/, name);
+  }
+});
+
+test("repair bodies preserve cross-repo closing references instead of collapsing to bare numbers", async () => {
+  const { repairBody } = await import("../scripts/factory/round-publication.ts");
+  const dir = mkdtempSync(join(tmpdir(), "factory-rp-xrepo-"));
+  try {
+    const sections = "## Summary\ns\n## Evidence\ne\n## Merge Danger\nd\n";
+    const previous = `${sections}Closes other/repo#7\n`;
+    writeFileSync(join(dir, "pr-body.md"), `${sections}Closes #7\n`);
+    const calls: string[][] = [];
+    const run = (_command: string, args: string[]) => {
+      calls.push(args);
+      return JSON.stringify({ body: previous, headRefOid: "a".repeat(40) });
+    };
+    assert.throws(() => repairBody(dir, { repository: "owner/repo", pr: 11, head: "a".repeat(40) }, run, true));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][1], "view");
+    // Same cross-repo reference in the repair body still publishes.
+    writeFileSync(join(dir, "pr-body.md"), previous);
+    repairBody(dir, { repository: "owner/repo", pr: 11, head: "a".repeat(40) }, run, true);
+    assert.equal(calls.length, 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
