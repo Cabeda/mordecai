@@ -88,7 +88,11 @@ export interface DecisionObservation {
   change?: ChangeFacts;
 }
 
-/** Tracker mutations a plan may request. Adapters apply them in order. */
+/**
+ * Tracker mutations a plan may request. Adapters apply them in order.
+ * `createLabel` ensures a repository label exists; an adapter may also update
+ * an existing label's metadata (GitHub's `--force` resets its colour).
+ */
 export type ForgeEffect =
   | { type: "createLabel"; label: string }
   | { type: "addLabel"; label: string }

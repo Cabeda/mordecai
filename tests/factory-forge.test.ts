@@ -616,3 +616,172 @@ for (const { name, scenario, flags, env } of crashScenarios) {
     });
   }
 }
+
+// ── Round 6: pins from the fresh tester passes on 44a42d2 ─────────────────
+
+const at = (minute: number, second = 0) => `2026-01-03T10:${String(minute).padStart(2, "0")}:${String(second).padStart(2, "0")}.000Z`;
+const repairerLogin = resolveRole(sweepConfig, "repairer").login;
+
+test("github adapter keeps a conflicting pull's mergeable=false and lists items in host order", () => {
+  assert.deepEqual(fromGitHubPull({ mergeable: false }), { mergeable: "false" });
+  const forge = gitHubForge("owner/repo", (...args) => {
+    const endpoint = args[1] ?? "";
+    const numbers = endpoint.includes("labels=a&") ? [1, 2] : [3];
+    return JSON.stringify([numbers.map(number => ({ number, state: "open", labels: [] }))]);
+  });
+  assert.deepEqual(forge.listOpenWithAnyLabel(["a", "b"]).map(item => item.number), [1, 2, 3]);
+});
+
+test("a conflicting Change's notice says mergeable=false", () => {
+  const forge = forgeFor({ parked: false, labels: ["needs-human"], change: { head: "abcdef1", base: "main", mergeable: "false" } });
+  sweep(forge);
+  assert.match(notesMatching(forge, "<!-- factory:decision:501 -->")[0]!.body, /mergeable=false/);
+});
+
+test("memory forge: crashes fire on exactly the Nth write, and every landed write is logged", () => {
+  const seed = (): MemoryItem[] => [{ number: 1, state: "open", labels: [], isChange: false, notes: [], labelEvents: [] }];
+  const before = memoryForge(seed(), { actor: "bot", now: clock(), crashBeforeApply: 2 });
+  before.apply(1, { type: "comment", body: "first" });
+  assert.throws(() => before.apply(1, { type: "comment", body: "second" }), MemoryForgeCrash);
+  assert.deepEqual(before.items.get(1)!.notes.map(note => note.body), ["first"]);
+  assert.equal(before.applied.length, 1);
+  before.apply(1, { type: "comment", body: "third" });
+  assert.equal(before.applied.length, 2, "only the Nth write crashes");
+  const after = memoryForge(seed(), { actor: "bot", now: clock(), crashAfterApply: 2 });
+  after.apply(1, { type: "createLabel", label: "x" });
+  assert.throws(() => after.apply(1, { type: "addLabel", label: "x" }), MemoryForgeCrash);
+  assert.deepEqual(after.applied, [
+    { number: 1, effect: { type: "createLabel", label: "x" } },
+    { number: 1, effect: { type: "addLabel", label: "x" } },
+  ]);
+  after.apply(1, { type: "comment", body: "third" });
+  assert.equal(after.applied.length, 3, "a later write does not crash");
+});
+
+test("memory forge: removals take the clock too, and the clock seed is the latest of several", () => {
+  const fixed = memoryForge([{ number: 1, state: "open", labels: ["a"], isChange: false, notes: [], labelEvents: [] }],
+    { actor: "bot", now: () => "2026-01-03T11:00:00.000Z" });
+  fixed.apply(1, { type: "comment", body: "x" });
+  assert.throws(() => fixed.apply(1, { type: "removeLabel", label: "a" }), /not after/);
+  const seeded = memoryForge([{
+    number: 1, state: "open", labels: [], isChange: false,
+    notes: [{ id: 1, body: "x", author: "u", createdAt: "2026-01-03T10:00:00.000Z" }, { id: 2, body: "y", author: "u", createdAt: "2026-01-03T12:00:00.000Z" }],
+    labelEvents: [],
+  }], { actor: "bot", now: clock() });
+  assert.throws(() => seeded.apply(1, { type: "comment", body: "z" }), /not after/);
+});
+
+test("a targeted owner resume logs exactly the writes it made", () => {
+  const forge = forgeFor({ blocker: "open", notes: [ownerResume] });
+  sweep(forge, [], { FACTORY_DECISION_TARGET: "59" });
+  assert.deepEqual(forge.applied.map(entry => [entry.number, entry.effect.type, "label" in entry.effect ? entry.effect.label : ""]), [
+    [59, "createLabel", pendingLabel],
+    [59, "addLabel", pendingLabel],
+    [59, "comment", ""],
+    [59, "removeLabel", held],
+    [59, "removeLabel", "needs-human"],
+  ]);
+});
+
+test("a blocked label equal to needs-human is removed once", () => {
+  const forge = forgeFor({ blocker: "open", hold: "needs-human", labels: ["needs-human"], notes: [ownerResume] });
+  assert.equal(sweep(forge, [], { FACTORY_BLOCKED_LABEL: "needs-human" }), "resumed=true");
+  assert.deepEqual(summary(forge).labels, []);
+});
+
+test("FACTORY_RUNTIME_SHA wins over RUNTIME_SHA", () => {
+  const pin = "1".repeat(40);
+  const forge = forgeFor({
+    parked: false, labels: [held, "ready-for-agent"],
+    notes: [{ id: 2, body: technicalBlockNotice(owner, "Delivery failed.", pin), author: repairerLogin, createdAt: parkedAt }],
+  });
+  sweep(forge, [], { FACTORY_RUNTIME_SHA: pin, RUNTIME_SHA: "2".repeat(40) });
+  assert.equal(notesMatching(forge, `<!-- factory:technical-retry:501:${pin}:`).length, 1);
+});
+
+test("the last hold removal, not the first, fences off old park markers", () => {
+  const items: MemoryItem[] = [
+    {
+      number: 59, state: "open", labels: ["needs-human"], isChange: false,
+      labelEvents: [
+        { id: 501, kind: "added", label: held, at: at(0) },
+        { id: 502, kind: "removed", label: held, at: at(5) },
+        { id: 503, kind: "added", label: held, at: at(10) },
+        { id: 504, kind: "removed", label: held, at: at(15) },
+        { id: 505, kind: "added", label: "needs-human", at: at(20) },
+      ],
+      notes: [{ id: 1, body: "<!-- factory:blocked-by:#44 -->\nParked.", author: janitor, createdAt: at(12) }],
+    },
+    { number: 44, state: "closed", labels: [], isChange: false, labelEvents: [], notes: [] },
+  ];
+  const forge = memoryForge(items, options({}));
+  assert.equal(sweep(forge), "resumed=false");
+  assert.deepEqual(summary(forge).labels, ["needs-human"]);
+});
+
+test("only a writer's unblocked ack names the blocker", () => {
+  const items: MemoryItem[] = [
+    {
+      number: 59, state: "open", labels: ["needs-human"], isChange: false,
+      labelEvents: [
+        { id: 501, kind: "added", label: held, at: at(0) },
+        { id: 502, kind: "added", label: "needs-human", at: at(1) },
+        { id: 503, kind: "removed", label: held, at: at(5) },
+      ],
+      notes: [
+        { id: 1, body: "<!-- factory:blocked-by:#44 -->\nParked.", author: janitor, createdAt: at(0) },
+        { id: 2, body: "<!-- factory:unblocked:44 -->\nBlocker #44 is closed.", author: janitor, createdAt: at(6) },
+        { id: 3, body: "<!-- factory:unblocked:77 -->", author: "stranger", createdAt: at(7) },
+      ],
+    },
+    { number: 44, state: "closed", labels: [], isChange: false, labelEvents: [], notes: [] },
+    { number: 77, state: "open", labels: [], isChange: false, labelEvents: [], notes: [] },
+  ];
+  const forge = memoryForge(items, options({}));
+  assert.equal(sweep(forge), "resumed=true", "the half-finished resume on #44 completes");
+  assert.deepEqual(summary(forge).labels, []);
+});
+
+test("owner-merge eligibility follows the latest hold, not leftover labels", () => {
+  const head = "a".repeat(40);
+  const env = { FACTORY_APP_KEY: "fixture-key", GITHUB_REPOSITORY: "owner/repo" };
+  const marker = signOwnerMergeNotice(head, [], owner, { repo: "owner/repo", number: 59, key: env.FACTORY_APP_KEY });
+  const forge = memoryForge([{
+    number: 59, state: "open", labels: ["needs-human", held], isChange: true, change: { head },
+    labelEvents: [
+      { id: 501, kind: "added", label: "needs-human", at: at(0) },
+      { id: 502, kind: "added", label: held, at: at(5) },
+    ],
+    notes: [{ id: 1, body: `${marker}\nOwner merge required`, author: roleLogin("merger"), createdAt: at(1) }],
+  }], options({}));
+  assert.equal(sweep(forge, ["--pick"], env), "targets=[59]", "the newer blocked-label hold still needs its notice");
+});
+
+test("a technical hold being grilled is not retried", () => {
+  const scenario = (labels: string[]): Scenario => ({
+    parked: false, labels,
+    notes: [{ id: 2, body: technicalBlockNotice(owner, "Delivery failed."), author: repairerLogin, createdAt: parkedAt }],
+  });
+  assert.equal(sweep(forgeFor(scenario([held, "ready-for-agent"]))), "resumed=true");
+  const grilled = forgeFor(scenario([held, "ready-for-agent", "wayfinder:grilling"]), { labels: ["wayfinder:grilling"] });
+  assert.equal(sweep(grilled), "resumed=false");
+  assert.ok(grilled.items.get(59)!.labels.includes(held));
+});
+
+test("the blocker-waiting marker fingerprints the sorted reasons", () => {
+  const forge = forgeFor({ blocker: "open", labels: [held], blockerLabels: ["ready-for-human", held] });
+  sweep(forge);
+  const reasons = ["ready-for-human", held, "missing-ready-label"].sort().join(",");
+  assert.equal(notesMatching(forge, `<!-- factory:blocker-waiting:44:${failureFingerprint(reasons)} -->`).length, 1);
+});
+
+test("a held notice classifies the hold from the current cycle's report", () => {
+  // A Change is never auto-retried, so the technical report only shapes the notice.
+  const forge = forgeFor({
+    parked: false, labels: [held], change: { head: "abc1234" },
+    notes: [{ id: 2, body: technicalBlockNotice(owner, "Delivery failed."), author: repairerLogin, createdAt: parkedAt }],
+  });
+  sweep(forge);
+  const notice = notesMatching(forge, "<!-- factory:decision:501 -->")[0]!.body;
+  assert.match(notice, /<!-- factory:block:technical -->\n\*\*Technical recovery required\.\*\*/);
+});

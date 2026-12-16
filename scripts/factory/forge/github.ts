@@ -143,6 +143,7 @@ export function gitHubForge(repo: string, gh: GhRunner): Forge {
     apply(number, effect: ForgeEffect) {
       switch (effect.type) {
         case "createLabel":
+          // An upsert: `--force` also resets an existing label's colour.
           gh("label", "create", effect.label, "--repo", repo, "--color", "d4c5f9", "--force");
           return;
         case "addLabel":

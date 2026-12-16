@@ -9,8 +9,10 @@ import type { BlockerLookup, ChangeFacts, Forge, ForgeEffect, LabelEvent, Note, 
  *   --add-label` does; GitLab would create it),
  * - removing a label the item does not carry fails (GitHub's DELETE returns
  *   404; GitLab's `remove_labels` ignores it),
- * - every write gets a fresh id and a later timestamp, and label changes
- *   record a label event, as both hosts do.
+ * - every item write that changes something (a note, an added or removed
+ *   label) gets a fresh id and a later timestamp, and label changes record a
+ *   label event, as both hosts do; adding a label the item already carries is
+ *   a no-op, as on GitHub.
  *
  * Crash injection covers both failure orders a real job sees: the write never
  * reached the host (`crashBeforeApply`), or it landed and the client still
