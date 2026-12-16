@@ -3,7 +3,7 @@ import { blockNotice, failureFingerprint, latestBlockedBy, latestBlockReport, re
 import { attemptHistory, attemptWindowStart, buildBudgetPin, issueAttemptsUsed } from "./issue-attempt.ts";
 import { isFactoryCommand, loginKey } from "./verdict-ledger.ts";
 import type {
-  BlockerItem, BlockerLookup, ChangeFacts, ForgeEffect, LabelEvent, Note, WorkItem,
+  ChangeFacts, ForgeEffect, ItemLookup, ItemSummary, LabelEvent, Note, WorkItem,
 } from "./forge/model.ts";
 
 /**
@@ -14,7 +14,8 @@ export interface Observation {
   item: WorkItem;
   notes: Note[];
   labelEvents: LabelEvent[];
-  blocker?: BlockerLookup;
+  /** The tolerant read of the item this one is parked on, when there is one. */
+  blocker?: ItemLookup;
   change?: ChangeFacts;
 }
 
@@ -50,7 +51,7 @@ export interface ObservedDecision {
   decision: boolean;
   unblocked: boolean;
   blocker: number | null;
-  blockerItem?: BlockerItem;
+  blockerItem?: ItemSummary;
   blockerUnreachable: boolean;
   parked: boolean;
   marker: string;

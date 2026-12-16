@@ -1,4 +1,4 @@
-import type { BlockerLookup, ChangeFacts, Forge, ForgeEffect, LabelEvent, Note, WorkItem } from "./model.ts";
+import type { ChangeFacts, Forge, ForgeEffect, ItemLookup, LabelEvent, Note, WorkItem } from "./model.ts";
 
 /**
  * An in-memory forge: the reference semantics host adapters are checked against.
@@ -84,7 +84,7 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
         .map(view);
     },
     item: number => view(find(number)),
-    blocker(number): BlockerLookup {
+    lookup(number): ItemLookup {
       const item = state.get(number);
       if (!item) return { ok: false };
       return { ok: true, item: { state: item.state, labels: [...item.labels] } };

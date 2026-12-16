@@ -4,7 +4,7 @@ import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  fromGitHubBlocker, fromGitHubEvents, fromGitHubIssue, fromGitHubPull, gitHubForge,
+  fromGitHubLookup, fromGitHubEvents, fromGitHubIssue, fromGitHubPull, gitHubForge,
 } from "../scripts/factory/forge/github.ts";
 import {
   memoryForge, MemoryForgeCrash, type MemoryForge, type MemoryForgeOptions, type MemoryItem,
@@ -40,10 +40,10 @@ test("github adapter maps issues, pulls and blockers without inventing facts", (
     { head: "abc", base: "main", mergeable: "true" });
   assert.deepEqual(fromGitHubPull({ mergeable: null }), {});
   assert.deepEqual(fromGitHubPull({ head: { sha: null as unknown as string } }), {});
-  assert.deepEqual(fromGitHubBlocker({ ok: false, issue: { state: "open" } }), { ok: false });
-  assert.deepEqual(fromGitHubBlocker({ ok: true }), { ok: true });
-  assert.deepEqual(fromGitHubBlocker({ ok: true, issue: { state: "closed" } }), { ok: true, item: { state: "closed", labels: [] } });
-  assert.deepEqual(fromGitHubBlocker({ ok: true, issue: { state: "weird", labels: [{ name: "x" }] } }), { ok: true, item: { state: "unknown", labels: ["x"] } });
+  assert.deepEqual(fromGitHubLookup({ ok: false, issue: { state: "open" } }), { ok: false });
+  assert.deepEqual(fromGitHubLookup({ ok: true }), { ok: true });
+  assert.deepEqual(fromGitHubLookup({ ok: true, issue: { state: "closed" } }), { ok: true, item: { state: "closed", labels: [] } });
+  assert.deepEqual(fromGitHubLookup({ ok: true, issue: { state: "weird", labels: [{ name: "x" }] } }), { ok: true, item: { state: "unknown", labels: ["x"] } });
 });
 
 test("github adapter issues exactly the pre-port gh commands", () => {
@@ -61,8 +61,8 @@ test("github adapter issues exactly the pre-port gh commands", () => {
   });
   assert.deepEqual(forge.listOpenWithAnyLabel(["factory:blocked", "needs-human"]).map(item => item.number), [3]);
   assert.equal(forge.item(3).number, 3);
-  assert.deepEqual(forge.blocker(3), { ok: true, item: { state: "open", labels: [] } });
-  assert.deepEqual(forge.blocker(44), { ok: false });
+  assert.deepEqual(forge.lookup(3), { ok: true, item: { state: "open", labels: [] } });
+  assert.deepEqual(forge.lookup(44), { ok: false });
   assert.deepEqual(forge.changeFacts(3), { head: "abc" });
   forge.notes(3);
   forge.labelEvents(3);
@@ -127,10 +127,10 @@ test("memory forge records label events, rejects what either host rejects, and r
   forge.labelEvents(1).push({ id: 0, kind: "added", label: "leak", at: "t" });
   assert.equal(forge.items.get(1)!.notes.length, stored.notes, "notes() returns a copy");
   assert.equal(forge.items.get(1)!.labelEvents.length, stored.events, "labelEvents() returns a copy");
-  assert.deepEqual(forge.blocker(99), { ok: false });
-  assert.deepEqual(forge.blocker(2), { ok: true, item: { state: "closed", labels: ["a"] } });
-  forge.blocker(2).item!.labels.push("leak");
-  assert.deepEqual(forge.items.get(2)!.labels, ["a"], "blocker() returns a copy");
+  assert.deepEqual(forge.lookup(99), { ok: false });
+  assert.deepEqual(forge.lookup(2), { ok: true, item: { state: "closed", labels: ["a"] } });
+  forge.lookup(2).item!.labels.push("leak");
+  assert.deepEqual(forge.items.get(2)!.labels, ["a"], "lookup() returns a copy");
   assert.throws(() => forge.changeFacts(1), /no Change facts/);
   assert.throws(() => forge.changeFacts(3), /no Change facts/, "a Change without recorded facts is unreadable");
   forge.item(1).labels.push("leak");
@@ -475,7 +475,7 @@ function counting(forge: MemoryForge) {
   const spy: Forge = {
     ...forge,
     changeFacts: number => { reads.changeFacts += 1; return forge.changeFacts(number); },
-    blocker: number => { reads.blocker += 1; return forge.blocker(number); },
+    lookup: number => { reads.blocker += 1; return forge.lookup(number); },
   };
   return { spy, reads };
 }

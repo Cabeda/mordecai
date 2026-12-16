@@ -9,7 +9,7 @@ import {
   observeDecision, planDecision,
   type DecisionMode, type Observation, type PlanContext,
 } from "./decision-plan.ts";
-import type { BlockerLookup, ChangeFacts, Forge, WorkItem } from "./forge/model.ts";
+import type { ChangeFacts, Forge, ItemLookup, WorkItem } from "./forge/model.ts";
 import { gitHubForge } from "./forge/github.ts";
 
 interface Comment { body?: string; author?: { login?: string } }
@@ -152,9 +152,9 @@ export function main(injected?: Forge, argv: readonly string[] = process.argv, e
     const labelEvents = forge.labelEvents(item.number);
     const snapshot = (extra: Partial<Observation> = {}): Observation => ({ item, notes, labelEvents, ...extra });
     const base = observeDecision(snapshot(), context);
-    let blocker: BlockerLookup | undefined;
+    let blocker: ItemLookup | undefined;
     if (base.blocker !== null) {
-      blocker = forge.blocker(base.blocker);
+      blocker = forge.lookup(base.blocker);
       if (!blocker.ok) {
         console.error(`decisions: blocker #${base.blocker} for issue #${item.number} unreachable; skipping blocker handling`);
       }

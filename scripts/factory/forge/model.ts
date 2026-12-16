@@ -65,20 +65,20 @@ export interface ChangeFacts {
   mergeable?: string;
 }
 
-/** The Issue another item is parked on. */
-export interface BlockerItem {
+/** The state and labels of a work item, as a tolerant lookup reports them. */
+export interface ItemSummary {
   state: ItemState;
   labels: string[];
 }
 
 /**
- * A blocker read. `ok: false` when the host could not return it (deleted, no
- * access). `ok: true` without an item when the host answered with nothing,
- * which workflows treat like a blocker of unknown state.
+ * A tolerant item read. `ok: false` when the host could not return it
+ * (deleted, no access). `ok: true` without an item when the host answered
+ * with nothing; callers treat that like an item of unknown state.
  */
-export interface BlockerLookup {
+export interface ItemLookup {
   ok: boolean;
-  item?: BlockerItem;
+  item?: ItemSummary;
 }
 
 /**
@@ -101,8 +101,8 @@ export interface Forge {
   listOpenWithAnyLabel(labels: string[]): WorkItem[];
   /** Throws when the host cannot return the item. */
   item(number: number): WorkItem;
-  /** Never throws: an unreadable blocker is `{ ok: false }`. */
-  blocker(number: number): BlockerLookup;
+  /** Never throws: an unreadable item is `{ ok: false }`. */
+  lookup(number: number): ItemLookup;
   notes(number: number): Note[];
   labelEvents(number: number): LabelEvent[];
   /** Throws when the host cannot return the Change. */

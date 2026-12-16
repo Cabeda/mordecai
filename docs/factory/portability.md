@@ -20,7 +20,7 @@ Workflow logic is moving off GitHub payloads one sweep at a time (#123). The
 decisions sweep is the first:
 
 - `scripts/factory/forge/model.ts` is the forge-neutral vocabulary (Work item,
-  Note, Label event, Change facts, Blocker lookup, effects) and the `Forge` port.
+  Note, Label event, Change facts, Item lookup, effects) and the `Forge` port.
   The port holds only operations a caller already uses.
 - `scripts/factory/forge/github.ts` is the only code that reads GitHub REST
   shapes. It issues the same `gh` commands the sweep issued before the port;
@@ -32,7 +32,9 @@ decisions sweep is the first:
 An adapter maps every host state explicitly and reports an unrecognised one
 as `unknown`, never `closed`, because a closed blocker resumes held work. Items
 are still addressed by one number, as on GitHub; a GitLab adapter has to lift
-that, because GitLab numbers Issues and merge requests separately.
+that, because GitLab numbers Issues and merge requests separately. The port
+is also synchronous, because today's adapter shells out to `gh`; an async HTTP
+adapter needs a Promise-based port.
 
 Repair coordination has two parts:
 

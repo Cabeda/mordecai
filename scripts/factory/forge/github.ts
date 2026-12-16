@@ -1,5 +1,5 @@
 import type {
-  BlockerLookup, ChangeFacts, Forge, ForgeEffect, LabelEvent, Note, WorkItem,
+  ItemLookup, ChangeFacts, Forge, ForgeEffect, LabelEvent, Note, WorkItem,
 } from "./model.ts";
 
 /** GitHub REST payload shapes, as `gh api` returns them. Only this adapter reads them. */
@@ -26,7 +26,7 @@ export interface GitHubPull {
   base?: { ref?: string };
   mergeable?: string | boolean | null;
 }
-export interface GitHubBlockerFetch {
+export interface GitHubLookupFetch {
   ok: boolean;
   issue?: { state?: string; labels?: Array<{ name: string }> };
 }
@@ -73,7 +73,7 @@ export function fromGitHubPull(pull: GitHubPull): ChangeFacts {
   };
 }
 
-export function fromGitHubBlocker(fetch: GitHubBlockerFetch): BlockerLookup {
+export function fromGitHubLookup(fetch: GitHubLookupFetch): ItemLookup {
   if (!fetch.ok) return { ok: false };
   if (!fetch.issue) return { ok: true };
   return {
@@ -100,16 +100,16 @@ export function gitHubForge(repo: string, gh: GhRunner): Forge {
     item(number) {
       return fromGitHubIssue(get(`issues/${number}`)[0] as GitHubIssue);
     },
-    blocker(number) {
-      // Same read as `item`, but the planner's tolerant blocker translation:
-      // an unrecognised state stays unknown, missing labels are none.
-      let fetch: GitHubBlockerFetch;
+    lookup(number) {
+      // Same read as `item`, but tolerant: a failed read is `ok: false`, an
+      // unrecognised state stays unknown, missing labels are none.
+      let fetch: GitHubLookupFetch;
       try {
         fetch = { ok: true, issue: get(`issues/${number}`)[0] };
       } catch {
         fetch = { ok: false };
       }
-      return fromGitHubBlocker(fetch);
+      return fromGitHubLookup(fetch);
     },
     notes(number) {
       return (get(`issues/${number}/comments?per_page=100`) as GitHubComment[]).map(fromGitHubComment);
