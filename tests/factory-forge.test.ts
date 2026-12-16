@@ -177,21 +177,52 @@ test("memory forge seeds ids and its clock from label events too", () => {
     number: 1, state: "open", labels: [], isChange: false, notes: [],
     labelEvents: [{ id: 1, kind: "added", label: "q", at: "2026-01-03T12:00:00.000Z" }],
   }], { actor: "bot", now: clock() });
-  assert.throws(() => late.apply(1, { type: "comment", body: "x" }), /not after/);
+  assert.throws(() => late.apply(1, { type: "comment", body: "x" }), /earlier than/);
 });
 
-test("memory forge refuses a clock that repeats a timestamp", () => {
+test("memory forge accepts a tied timestamp but refuses one that goes back", () => {
+  const stamps = ["2026-01-03T11:00:00.000Z", "2026-01-03T11:00:00.000Z", "2026-01-03T10:59:59.000Z"];
   const forge = memoryForge([{ number: 1, state: "open", labels: [], isChange: false, notes: [], labelEvents: [] }],
-    { actor: "bot", now: () => "2026-01-03T11:00:00.000Z" });
+    { actor: "bot", now: () => stamps.shift()! });
   forge.apply(1, { type: "comment", body: "x" });
-  assert.throws(() => forge.apply(1, { type: "comment", body: "y" }), /not after/);
+  forge.apply(1, { type: "comment", body: "y" });
+  assert.throws(() => forge.apply(1, { type: "comment", body: "z" }), /earlier than/);
 });
 
-test("memory forge refuses a clock that does not move past existing data", () => {
+test("memory forge refuses a clock that goes back past existing data", () => {
   const forge = memoryForge([
     { number: 1, state: "open", labels: [], isChange: false, notes: [{ id: 1, body: "x", author: "u", createdAt: "2026-01-03T12:00:00.000Z" }], labelEvents: [] },
   ], { actor: "bot", now: clock() });
-  assert.throws(() => forge.apply(1, { type: "comment", body: "y" }), /not after/);
+  assert.throws(() => forge.apply(1, { type: "comment", body: "y" }), /earlier than/);
+});
+
+test("memory forge rejects blank comments and unknown items, and appends events in order", () => {
+  const forge = memoryForge([{
+    number: 1, state: "open", labels: [], isChange: false, notes: [],
+    labelEvents: [{ id: 5, kind: "added", label: "q", at: "2026-01-03T10:00:00.000Z" }],
+  }], { actor: "bot", now: clock(), labels: ["r"] });
+  assert.throws(() => forge.apply(1, { type: "comment", body: "  \n" }), /blank/);
+  assert.throws(() => forge.item(404), /no item #404/);
+  assert.throws(() => forge.apply(404, { type: "comment", body: "x" }), /no item #404/);
+  forge.apply(1, { type: "addLabel", label: "r" });
+  assert.deepEqual(forge.labelEvents(1).map(event => [event.id, event.kind, event.label]), [[5, "added", "q"], [6, "added", "r"]]);
+});
+
+test("a targeted sweep on a missing item fails loudly", () => {
+  assert.throws(() => sweep(forgeFor({}), [], { FACTORY_DECISION_TARGET: "404" }), /no item #404/);
+});
+
+test("a blocker of unknown state gets the plain held notice, never the open-blocker escalation", () => {
+  for (const labels of [[held, "needs-human"], [held]]) {
+    const unknown = forgeFor({ blocker: "unknown", labels });
+    sweep(unknown);
+    assert.deepEqual(unknown.applied.map(entry => entry.effect.type), ["comment"], labels.join(","));
+    assert.ok(unknown.items.get(59)!.notes.at(-1)!.body.startsWith("<!-- factory:decision:501 -->\n"), labels.join(","));
+    assert.equal(notesMatching(unknown, "factory:blocker-waiting").length, 0, labels.join(","));
+  }
+  const open = forgeFor({ blocker: "open", labels: [held] });
+  sweep(open);
+  assert.deepEqual(open.applied.map(entry => entry.effect.type), ["comment", "addLabel"], "an open blocker escalates instead");
 });
 
 // ── The decisions sweep on the memory forge ───────────────────────────────
@@ -598,22 +629,30 @@ const crashScenarios: Array<{ name: string; scenario: Scenario; flags?: string[]
   { name: "completion", scenario: { labels: [pendingLabel] }, flags: ["--complete"], env: { FACTORY_DECISION_TARGET: "59" } },
 ];
 
+/** A clock that hands out every second twice, as GitHub's second-resolution stamps can. */
+function tyingClock() {
+  let tick = 0;
+  return () => new Date(Date.UTC(2026, 0, 3, 11, 0, Math.floor(tick++ / 2))).toISOString();
+}
+
 for (const { name, scenario, flags, env } of crashScenarios) {
   for (const when of ["crashBeforeApply", "crashAfterApply"] as const) {
-    test(`sweep converges after a crash at every effect (${when}): ${name}`, () => {
-      const clean = forgeFor(scenario);
-      sweep(clean, flags, env);
-      const expected = summary(clean);
-      assert.ok(clean.applied.length > 0, "scenario must plan at least one effect");
-      for (let crashAt = 1; crashAt <= clean.applied.length; crashAt++) {
-        const live = options(scenario, { [when]: crashAt });
-        const forge = memoryForge(world(scenario), live);
-        assert.throws(() => sweep(forge, flags, env), MemoryForgeCrash);
-        delete live[when];
-        sweep(forge, flags, env);
-        assert.deepEqual(summary(forge), expected, `crash on effect ${crashAt}`);
-      }
-    });
+    for (const [clockName, makeClock] of [["strict clock", clock], ["tying clock", tyingClock]] as const) {
+      test(`sweep converges after a crash at every effect (${when}, ${clockName}): ${name}`, () => {
+        const clean = forgeFor(scenario, { now: makeClock() });
+        sweep(clean, flags, env);
+        const expected = summary(clean);
+        assert.ok(clean.applied.length > 0, "scenario must plan at least one effect");
+        for (let crashAt = 1; crashAt <= clean.applied.length; crashAt++) {
+          const live = options(scenario, { [when]: crashAt, now: makeClock() });
+          const forge = memoryForge(world(scenario), live);
+          assert.throws(() => sweep(forge, flags, env), MemoryForgeCrash);
+          delete live[when];
+          sweep(forge, flags, env);
+          assert.deepEqual(summary(forge), expected, `crash on effect ${crashAt}`);
+        }
+      });
+    }
   }
 }
 
@@ -659,16 +698,17 @@ test("memory forge: crashes fire on exactly the Nth write, and every landed writ
 });
 
 test("memory forge: removals take the clock too, and the clock seed is the latest of several", () => {
-  const fixed = memoryForge([{ number: 1, state: "open", labels: ["a"], isChange: false, notes: [], labelEvents: [] }],
-    { actor: "bot", now: () => "2026-01-03T11:00:00.000Z" });
-  fixed.apply(1, { type: "comment", body: "x" });
-  assert.throws(() => fixed.apply(1, { type: "removeLabel", label: "a" }), /not after/);
+  const stamps = ["2026-01-03T11:00:00.000Z", "2026-01-03T10:00:00.000Z"];
+  const backwards = memoryForge([{ number: 1, state: "open", labels: ["a"], isChange: false, notes: [], labelEvents: [] }],
+    { actor: "bot", now: () => stamps.shift()! });
+  backwards.apply(1, { type: "comment", body: "x" });
+  assert.throws(() => backwards.apply(1, { type: "removeLabel", label: "a" }), /earlier than/);
   const seeded = memoryForge([{
     number: 1, state: "open", labels: [], isChange: false,
     notes: [{ id: 1, body: "x", author: "u", createdAt: "2026-01-03T10:00:00.000Z" }, { id: 2, body: "y", author: "u", createdAt: "2026-01-03T12:00:00.000Z" }],
     labelEvents: [],
   }], { actor: "bot", now: clock() });
-  assert.throws(() => seeded.apply(1, { type: "comment", body: "z" }), /not after/);
+  assert.throws(() => seeded.apply(1, { type: "comment", body: "z" }), /earlier than/);
 });
 
 test("a targeted owner resume logs exactly the writes it made", () => {

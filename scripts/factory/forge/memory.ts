@@ -10,9 +10,12 @@ import type { BlockerLookup, ChangeFacts, Forge, ForgeEffect, LabelEvent, Note, 
  * - removing a label the item does not carry fails (GitHub's DELETE returns
  *   404; GitLab's `remove_labels` ignores it),
  * - every item write that changes something (a note, an added or removed
- *   label) gets a fresh id and a later timestamp, and label changes record a
- *   label event, as both hosts do; adding a label the item already carries is
- *   a no-op, as on GitHub.
+ *   label) gets a fresh id and a timestamp no earlier than any before it
+ *   (GitHub ties at one-second resolution), and label changes record a label
+ *   event, as both hosts do; adding a label the item already carries is a
+ *   no-op, as on GitHub,
+ * - a comment needs a non-blank body, and an item that does not exist cannot
+ *   be read or written.
  *
  * Crash injection covers both failure orders a real job sees: the write never
  * reached the host (`crashBeforeApply`), or it landed and the client still
@@ -52,13 +55,14 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
   let nextId = Math.max(0, ...items.flatMap(item => [
     ...item.notes.map(note => note.id ?? 0), ...item.labelEvents.map(event => event.id),
   ])) + 1;
-  // Hosts stamp each write after everything already there; a clock that
-  // does not would silently invert the planners' `createdAt > since` checks.
+  // Hosts stamp each write no earlier than everything already there (GitHub
+  // can tie at one-second resolution); an earlier stamp would silently invert
+  // the planners' `createdAt > since` checks.
   let latest = items.flatMap(item => [...item.notes.map(note => note.createdAt), ...item.labelEvents.map(event => event.at)])
     .reduce((max, at) => (at > max ? at : max), "");
   const stamp = (): string => {
     const at = options.now();
-    if (at <= latest) throw new Error(`memory forge: clock returned ${at}, not after ${latest}`);
+    if (at < latest) throw new Error(`memory forge: clock returned ${at}, earlier than ${latest}`);
     latest = at;
     return at;
   };
@@ -117,6 +121,7 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
           item.labelEvents.push({ id: nextId++, kind: "removed", label: effect.label, at: stamp() });
           break;
         case "comment":
+          if (!effect.body.trim()) throw new Error(`memory forge: #${number} comment body is blank`);
           item.notes.push({ id: nextId++, body: effect.body, author: options.actor, createdAt: stamp() });
           break;
       }
