@@ -8,10 +8,14 @@ import { test } from "node:test";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 import {
-  observeDecision, planDecision,
-  type DecisionComment, type DecisionEffect, type DecisionEvent, type DecisionIssue, type DecisionMode,
-  type PlanContext, type RawObservation,
+  observeDecision as observeNeutral, planDecision,
+  type DecisionEffect, type DecisionMode, type PlanContext,
 } from "../scripts/factory/decision-plan.ts";
+import {
+  fromGitHubSnapshot,
+  type GitHubComment as DecisionComment, type GitHubIssue as DecisionIssue,
+  type GitHubIssueEvent as DecisionEvent, type GitHubSnapshot as RawObservation,
+} from "../scripts/factory/forge/github.ts";
 import { attemptWindowStart, issueAttemptsUsed, issueBudget, parseAttempt } from "../scripts/factory/issue-attempt.ts";
 import { failureFingerprint, technicalBlockNotice } from "../scripts/factory/block-report.ts";
 import { signOwnerMergeNotice } from "../scripts/factory/owner-merge.ts";
@@ -25,6 +29,12 @@ const merger = roleLogin("merger");
 const t0 = "2026-01-03T10:00:00Z";
 const later = "2026-01-03T10:05:00Z";
 const old = "2026-01-03T09:00:00Z";
+
+// Fixtures are GitHub REST payloads, as the sweep reads them. Every planner
+// call goes through the GitHub adapter, so these tests pin the adapter and the
+// forge-neutral planner together.
+const observeDecision = (raw: RawObservation, planContext: PlanContext) =>
+  observeNeutral(fromGitHubSnapshot(raw), planContext);
 
 const context: PlanContext = {
   owner,

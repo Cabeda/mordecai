@@ -7,9 +7,10 @@ import { waitingOnHumanLabels } from "./admission.ts";
 import { isFactoryCommand, loginKey } from "./verdict-ledger.ts";
 import {
   observeDecision, planDecision,
-  type DecisionBlockerFetch, type DecisionComment, type DecisionEffect, type DecisionEvent,
-  type DecisionIssue, type DecisionMode, type DecisionPull, type PlanContext,
+  type DecisionMode, type Observation, type PlanContext,
 } from "./decision-plan.ts";
+import type { BlockerLookup, ChangeFacts, Forge, WorkItem } from "./forge/model.ts";
+import { gitHubForge } from "./forge/github.ts";
 
 interface Comment { body?: string; author?: { login?: string } }
 // The decide job posts the unblock ack as its role identity (janitor → the
@@ -89,24 +90,11 @@ export function refundCount<T extends Comment>(
     .length;
 }
 
-function executeEffect(effect: DecisionEffect, gh: (...args: string[]) => string, repo: string, issue: number): void {
-  switch (effect.type) {
-    case "createLabel":
-      gh("label", "create", effect.label, "--repo", repo, "--color", "d4c5f9", "--force");
-      return;
-    case "addLabel":
-      gh("issue", "edit", String(issue), "--repo", repo, "--add-label", effect.label);
-      return;
-    case "removeLabel":
-      gh("api", "--method", "DELETE", `repos/${repo}/issues/${issue}/labels/${encodeURIComponent(effect.label)}`);
-      return;
-    case "comment":
-      gh("issue", "comment", String(issue), "--repo", repo, "--body", effect.body);
-      return;
-  }
-}
-
-export function main(): void {
+/**
+ * One decisions sweep. The forge defaults to the GitHub adapter; tests and
+ * future hosts pass their own, so the sweep itself never names a host API.
+ */
+export function main(injected?: Forge): string {
   const config = loadConfig();
   const { owner } = config;
   const publishers = [owner, "github-actions[bot]", "convocarados-factory[bot]",
@@ -118,7 +106,7 @@ export function main(): void {
   const gh = (...args: string[]) => execFileSync("gh", args, {
     encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
   }).trim();
-  const get = (endpoint: string) => JSON.parse(gh("api", `repos/${repo}/${endpoint}`, "--paginate", "--slurp")).flat();
+  const forge: Forge = injected ?? gitHubForge(repo, gh);
   const target = process.env.FACTORY_DECISION_TARGET ?? "";
   if (target && !/^[1-9]\d*$/.test(target)) throw new Error("FACTORY_DECISION_TARGET must be a positive issue number");
   const pick = process.argv.includes("--pick");
@@ -137,78 +125,78 @@ export function main(): void {
     appKey: process.env.FACTORY_APP_KEY ?? "", targeted: Boolean(target),
   };
 
-  type RawIssue = DecisionIssue;
-  const blocked = new Map<number, RawIssue>();
+  const blocked = new Map<number, WorkItem>();
   if (target) {
-    const [issue] = get(`issues/${target}`);
-    if (issue.state === "open" && issue.labels.some((label: { name: string }) => trackedLabels.includes(label.name))) {
-      blocked.set(issue.number, issue);
+    const item = forge.item(Number(target));
+    if (item.state === "open" && item.labels.some(label => trackedLabels.includes(label))) {
+      blocked.set(item.number, item);
     }
   } else {
-    for (const label of trackedLabels) {
-      for (const issue of get(`issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`)) blocked.set(issue.number, issue);
-    }
+    for (const item of forge.listOpenWithAnyLabel(trackedLabels)) blocked.set(item.number, item);
   }
 
   const targets: number[] = [];
   let resumed = false;
-  for (const issue of blocked.values()) {
-    // Completion only needs the already-fetched issue labels and one DELETE;
-    // it must not depend on comments/events/blocker/pulls reads.
+  for (const item of blocked.values()) {
+    // Completion only needs the already-fetched item labels and one removal;
+    // it must not depend on notes/events/blocker/change reads.
     if (mode === "complete") {
-      const held = issue.labels.some(label => heldLabels.includes(label.name));
-      const pending = issue.labels.some(label => label.name === pendingLabel);
-      if (pending && !held) gh("api", "--method", "DELETE", `repos/${repo}/issues/${issue.number}/labels/${encodeURIComponent(pendingLabel)}`);
+      const held = item.labels.some(label => heldLabels.includes(label));
+      const pending = item.labels.includes(pendingLabel);
+      if (pending && !held) forge.apply(item.number, { type: "removeLabel", label: pendingLabel });
       continue;
     }
-    const comments = get(`issues/${issue.number}/comments?per_page=100`) as DecisionComment[];
-    const events = get(`issues/${issue.number}/events?per_page=100`) as DecisionEvent[];
-    const base = observeDecision({ issue, comments, events }, context);
-    let blocker: DecisionBlockerFetch | undefined;
+    const notes = forge.notes(item.number);
+    const labelEvents = forge.labelEvents(item.number);
+    const snapshot = (extra: Partial<Observation> = {}): Observation => ({ item, notes, labelEvents, ...extra });
+    const base = observeDecision(snapshot(), context);
+    let blocker: BlockerLookup | undefined;
     if (base.blocker !== null) {
       try {
-        blocker = { ok: true, issue: get(`issues/${base.blocker}`)[0] };
+        const found = forge.item(base.blocker);
+        blocker = { ok: true, item: { state: found.state, labels: found.labels } };
       } catch {
         blocker = { ok: false };
-        console.error(`decisions: blocker #${base.blocker} for issue #${issue.number} unreachable; skipping blocker handling`);
+        console.error(`decisions: blocker #${base.blocker} for issue #${item.number} unreachable; skipping blocker handling`);
       }
     }
-    const withoutPull = observeDecision({ issue, comments, events, blocker }, context);
-    // The blocker resume/escalation branch returns before any pull check.
-    const blockerShortCircuits = Boolean(withoutPull.held && withoutPull.blocker !== null &&
-      (!withoutPull.pending || withoutPull.unblocked || withoutPull.blockerIssue?.state === "closed") &&
-      (withoutPull.blockerIssue?.state === "closed" ||
-        (withoutPull.blockerUnreachable && !withoutPull.decision) ||
-        (withoutPull.blockerIssue?.state === "open" && !withoutPull.decision)));
-    let pull: DecisionPull | undefined;
-    if (issue.pull_request && mode !== "pending" && withoutPull.ownerMergeEligible && !withoutPull.decision && !blockerShortCircuits) {
+    const withoutChange = observeDecision(snapshot({ blocker }), context);
+    // The blocker resume/escalation branch returns before any Change check.
+    const blockerShortCircuits = Boolean(withoutChange.held && withoutChange.blocker !== null &&
+      (!withoutChange.pending || withoutChange.unblocked || withoutChange.blockerItem?.state === "closed") &&
+      (withoutChange.blockerItem?.state === "closed" ||
+        (withoutChange.blockerUnreachable && !withoutChange.decision) ||
+        (withoutChange.blockerItem?.state === "open" && !withoutChange.decision)));
+    let change: ChangeFacts | undefined;
+    if (item.isChange && mode !== "pending" && withoutChange.ownerMergeEligible && !withoutChange.decision && !blockerShortCircuits) {
       try {
-        pull = get(`pulls/${issue.number}`)[0] as DecisionPull;
+        change = forge.changeFacts(item.number);
       } catch {
-        // Unavailable PR metadata must not abort the sweep: treat the notice
+        // Unavailable Change metadata must not abort the sweep: treat the notice
         // as unrecognized and post the facts-free notice/pick target.
       }
     }
-    let observed = observeDecision({ issue, comments, events, blocker, pull }, context);
+    let observed = observeDecision(snapshot({ blocker, change }), context);
     let decision = planDecision(observed, context, mode);
-    // Fetch PR facts lazily, only when the plan actually posts the held notice.
-    if (issue.pull_request &&
+    // Fetch Change facts lazily, only when the plan actually posts the held notice.
+    if (item.isChange &&
         decision.effects.some(effect => effect.type === "comment" && effect.body.startsWith(`${observed.marker}\n`))) {
       try {
-        pull = get(`pulls/${issue.number}`)[0] as DecisionPull;
-        observed = observeDecision({ issue, comments, events, blocker, pull }, context);
+        change = forge.changeFacts(item.number);
+        observed = observeDecision(snapshot({ blocker, change }), context);
         decision = planDecision(observed, context, mode);
       } catch {
         // Facts are optional context; keep the plan without them.
       }
     }
-    for (const effect of decision.effects) executeEffect(effect, gh, repo, issue.number);
+    for (const effect of decision.effects) forge.apply(item.number, effect);
     targets.push(...decision.targets);
     resumed ||= decision.resumed;
   }
   const output = mode === "pick" ? `targets=${JSON.stringify(targets.sort((a, b) => a - b))}` : `resumed=${resumed}`;
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${output}\n`);
   else console.log(output);
+  return output;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();
