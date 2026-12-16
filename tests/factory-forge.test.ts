@@ -825,3 +825,50 @@ test("a held notice classifies the hold from the current cycle's report", () => 
   const notice = notesMatching(forge, "<!-- factory:decision:501 -->")[0]!.body;
   assert.match(notice, /<!-- factory:block:technical -->\n\*\*Technical recovery required\.\*\*/);
 });
+
+// ── Round 8: pins from the fresh tester passes on f4f7c2d ─────────────────
+
+test("memory forge listings are snapshots with only the work-item fields", () => {
+  const forge = memoryForge([{ number: 1, state: "open", labels: ["a"], isChange: false, notes: [], labelEvents: [] }],
+    { actor: "bot", now: clock() });
+  const [listed] = forge.listOpenWithAnyLabel(["a"]);
+  forge.apply(1, { type: "removeLabel", label: "a" });
+  assert.deepEqual(listed!.labels, ["a"]);
+  assert.deepEqual(Object.keys(listed!).sort(), ["isChange", "labels", "number", "state"]);
+});
+
+test("memory forge is as strict on Changes as on Issues", () => {
+  const forge = memoryForge([{ number: 1, state: "open", labels: [], isChange: true, notes: [], labelEvents: [] }],
+    { actor: "bot", now: clock() });
+  assert.throws(() => forge.apply(1, { type: "addLabel", label: "nope" }), /does not exist/);
+  assert.throws(() => forge.apply(1, { type: "removeLabel", label: "nope" }), /lacks nope/);
+  assert.throws(() => forge.apply(1, { type: "comment", body: "" }), /blank/);
+});
+
+test("memory forge leaves the item untouched when it rejects a write's timestamp", () => {
+  const seeded = (): MemoryItem[] => [{
+    number: 1, state: "open", labels: ["a"], isChange: false,
+    notes: [{ id: 1, body: "x", author: "u", createdAt: "2026-01-03T12:00:00.000Z" }], labelEvents: [],
+  }];
+  for (const effect of [{ type: "addLabel", label: "a2" }, { type: "removeLabel", label: "a" }, { type: "comment", body: "y" }] as ForgeEffect[]) {
+    const forge = memoryForge(seeded(), { actor: "bot", now: clock(), labels: ["a2"] });
+    assert.throws(() => forge.apply(1, effect), /earlier than/, effect.type);
+    const item = forge.items.get(1)!;
+    assert.deepEqual([item.labels, item.labelEvents.length, item.notes.length, forge.applied.length], [["a"], 0, 1, 0], effect.type);
+  }
+});
+
+test("a decision-kind hold gets the owner-input notice", () => {
+  const forge = forgeFor({
+    parked: false, labels: [held],
+    notes: [{ id: 2, body: "<!-- factory:block:decision -->\nWhich API?", author: repairerLogin, createdAt: parkedAt }],
+  });
+  sweep(forge);
+  assert.ok(notesMatching(forge, "<!-- factory:decision:501 -->")[0]!.body.startsWith("<!-- factory:decision:501 -->\n<!-- factory:block:decision -->\n"));
+});
+
+test("waiting labels on a blocker are listed comma-separated", () => {
+  const forge = forgeFor({ blocker: "open", labels: [held], blockerLabels: ["ready-for-agent", "needs-human", held] });
+  sweep(forge);
+  assert.match(notesMatching(forge, "factory:blocker-waiting:44")[0]!.body, new RegExp(`now carries \`needs-human\`, \`${held}\`, so the picker`));
+});

@@ -109,3 +109,38 @@ test("an untargeted sweep sees items that carry only the pending label", () => {
     { actor: janitor, now: () => `2026-02-01T00:00:${String(tick++).padStart(2, "0")}Z` });
   assert.equal(decisionsSweep(forge, ["node", "decisions.ts", "--pick"], { GITHUB_OUTPUT: devNull }), "targets=[59]");
 });
+
+test("the escalation names the attempts actually used", () => {
+  const ten = Array.from({ length: 10 }, (_, index) => attempt(index + 1, index + 1));
+  const plan = planDecision(observeDecision({ item, notes: [...ten, report(pin2)], labelEvents: hold }, { ...context, attemptsPerTask: 10 }),
+    { ...context, attemptsPerTask: 10 }, "write");
+  const escalation = plan.effects.find(effect => effect.type === "comment" && effect.body.includes("technical-escalation"));
+  assert.ok(escalation?.type === "comment");
+  assert.match(escalation.body, /, 10\/10 attempts used\./);
+});
+
+test("an owner resume opens a new attempt window for the next technical hold", () => {
+  const limited = { ...context, attemptsPerTask: 10 };
+  const ten = Array.from({ length: 10 }, (_, index) => attempt(index + 1, index + 1));
+  const resume: Note = { id: 20, author: owner, body: "/factory resume", createdAt: at(20) };
+  const observed = observeDecision({ item, notes: [...ten, resume, report(pin2)], labelEvents: hold }, limited);
+  const plan = planDecision(observed, limited, "write");
+  assert.equal(plan.resumed, true);
+  assert.match(plan.effects.find(effect => effect.type === "comment")!.body, / 0\/10 attempts used\./);
+});
+
+test("diagnosis lines are read from CRLF reports and from unknown-build reports", () => {
+  const crlf: Note = { id: 400, author: publisher, createdAt: at(31),
+    body: `<!-- factory:block:technical -->\r\n<!-- factory:diagnosis:${pin}:0123456789abcdef -->\r\n**Technical recovery required.**` };
+  assert.equal(observeDecision({ item, notes: [crlf], labelEvents: hold }, context).fingerprint, "0123456789abcdef");
+  const unknownBuild: Note = { id: 400, author: publisher, createdAt: at(31),
+    body: "<!-- factory:block:technical -->\n<!-- factory:diagnosis:unknown:fedcba9876543210 -->\n**Technical recovery required.**" };
+  assert.equal(observeDecision({ item, notes: [unknownBuild], labelEvents: hold }, context).fingerprint, "fedcba9876543210");
+});
+
+test("a legacy fingerprint stops at the Run line, not at a mid-line 'Run:'", () => {
+  const legacy = (message: string): Note => ({ id: 400, author: publisher, createdAt: at(31), body: `<!-- factory:block:technical -->\n**Blocked.** ${message}\nRun: https://example.test/run` });
+  const first = observeDecision({ item, notes: [legacy("npm Run: x")], labelEvents: hold }, context);
+  const second = observeDecision({ item, notes: [legacy("npm Run: y")], labelEvents: hold }, context);
+  assert.notEqual(first.fingerprint, second.fingerprint);
+});

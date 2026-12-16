@@ -15,9 +15,14 @@
  *   lexicographically. Do not mix formats inside one observation.
  * - Drop host system notes (GitLab's "added ~label" notes and similar).
  *
- * Known GitHub-shaped assumption, to lift with the GitLab adapter: an item is
- * addressed by one number, as GitHub shares numbers between Issues and pull
- * requests. GitLab numbers Issues and merge requests separately.
+ * Known GitHub-shaped assumptions, to lift with the GitLab adapter:
+ * - an item is addressed by one number, as GitHub shares numbers between
+ *   Issues and pull requests; GitLab numbers Issues and merge requests
+ *   separately;
+ * - the port is synchronous, because today's adapter shells out to the `gh`
+ *   CLI. An adapter over an async HTTP client needs a Promise-based port,
+ *   which is cheapest to introduce while the decisions sweep is its only
+ *   caller.
  */
 
 /** A host state the adapter recognised; `unknown` otherwise. */
@@ -74,18 +79,6 @@ export interface BlockerItem {
 export interface BlockerLookup {
   ok: boolean;
   item?: BlockerItem;
-}
-
-/**
- * Everything the decisions planner reads about one held work item, already
- * translated by an adapter. The planner never sees host payloads.
- */
-export interface DecisionObservation {
-  item: WorkItem;
-  notes: Note[];
-  labelEvents: LabelEvent[];
-  blocker?: BlockerLookup;
-  change?: ChangeFacts;
 }
 
 /**

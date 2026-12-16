@@ -30,7 +30,7 @@ export interface MemoryItem extends WorkItem {
 export interface MemoryForgeOptions {
   /** The identity effects are written as (the role the sweep runs under). */
   actor: string;
-  /** Returns increasing ISO-8601 timestamps. */
+  /** Returns non-decreasing ISO-8601 timestamps; ties are allowed, as on GitHub. */
   now: () => string;
   /** Repository labels that exist up front, besides those already on items. */
   labels?: string[];
@@ -111,18 +111,28 @@ export function memoryForge(items: MemoryItem[], options: MemoryForgeOptions): M
         case "addLabel":
           if (!labels.has(effect.label)) throw new Error(`memory forge: label ${effect.label} does not exist`);
           if (!item.labels.includes(effect.label)) {
+            // Stamp first: a rejected clock must leave the item untouched.
+            const event: LabelEvent = { id: nextId, kind: "added", label: effect.label, at: stamp() };
+            nextId += 1;
             item.labels.push(effect.label);
-            item.labelEvents.push({ id: nextId++, kind: "added", label: effect.label, at: stamp() });
+            item.labelEvents.push(event);
           }
           break;
-        case "removeLabel":
+        case "removeLabel": {
           if (!item.labels.includes(effect.label)) throw new Error(`memory forge: #${number} lacks ${effect.label}`);
+          const event: LabelEvent = { id: nextId, kind: "removed", label: effect.label, at: stamp() };
+          nextId += 1;
           item.labels = item.labels.filter(label => label !== effect.label);
-          item.labelEvents.push({ id: nextId++, kind: "removed", label: effect.label, at: stamp() });
+          item.labelEvents.push(event);
           break;
+        }
         case "comment":
           if (!effect.body.trim()) throw new Error(`memory forge: #${number} comment body is blank`);
-          item.notes.push({ id: nextId++, body: effect.body, author: options.actor, createdAt: stamp() });
+          {
+            const createdAt = stamp();
+            item.notes.push({ id: nextId, body: effect.body, author: options.actor, createdAt });
+            nextId += 1;
+          }
           break;
       }
       applied.push({ number, effect });

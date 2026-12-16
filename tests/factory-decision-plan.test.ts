@@ -12,9 +12,9 @@ import {
   type DecisionEffect, type DecisionMode, type PlanContext,
 } from "../scripts/factory/decision-plan.ts";
 import {
-  fromGitHubSnapshot,
-  type GitHubComment, type GitHubIssue, type GitHubIssueEvent, type GitHubSnapshot,
+  type GitHubComment, type GitHubIssue, type GitHubIssueEvent,
 } from "../scripts/factory/forge/github.ts";
+import { fromGitHubSnapshot, type GitHubSnapshot } from "./fixtures/github-snapshot.ts";
 import { attemptWindowStart, issueAttemptsUsed, issueBudget, parseAttempt } from "../scripts/factory/issue-attempt.ts";
 import { failureFingerprint, technicalBlockNotice } from "../scripts/factory/block-report.ts";
 import { signOwnerMergeNotice } from "../scripts/factory/owner-merge.ts";

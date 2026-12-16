@@ -1,5 +1,5 @@
 import type {
-  BlockerLookup, ChangeFacts, DecisionObservation, Forge, ForgeEffect, LabelEvent, Note, WorkItem,
+  BlockerLookup, ChangeFacts, Forge, ForgeEffect, LabelEvent, Note, WorkItem,
 } from "./model.ts";
 
 /** GitHub REST payload shapes, as `gh api` returns them. Only this adapter reads them. */
@@ -83,26 +83,6 @@ export function fromGitHubBlocker(fetch: GitHubBlockerFetch): BlockerLookup {
 }
 
 export type GhRunner = (...args: string[]) => string;
-
-/** One decision-sweep read, as GitHub returned it. Fixtures and replays use this shape. */
-export interface GitHubSnapshot {
-  issue: GitHubIssue;
-  comments: GitHubComment[];
-  events: GitHubIssueEvent[];
-  blocker?: GitHubBlockerFetch;
-  pull?: GitHubPull;
-}
-
-/** The same translation the live adapter applies, over one captured snapshot. */
-export function fromGitHubSnapshot(snapshot: GitHubSnapshot): DecisionObservation {
-  return {
-    item: fromGitHubIssue(snapshot.issue),
-    notes: snapshot.comments.map(fromGitHubComment),
-    labelEvents: fromGitHubEvents(snapshot.events),
-    ...(snapshot.blocker ? { blocker: fromGitHubBlocker(snapshot.blocker) } : {}),
-    ...(snapshot.pull ? { change: fromGitHubPull(snapshot.pull) } : {}),
-  };
-}
 
 /** The GitHub adapter over the `gh` CLI. Command shapes are unchanged from the pre-port sweep. */
 export function gitHubForge(repo: string, gh: GhRunner): Forge {

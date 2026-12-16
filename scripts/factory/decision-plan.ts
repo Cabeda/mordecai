@@ -3,11 +3,20 @@ import { blockNotice, failureFingerprint, latestBlockedBy, latestBlockReport, re
 import { attemptHistory, attemptWindowStart, buildBudgetPin, issueAttemptsUsed } from "./issue-attempt.ts";
 import { isFactoryCommand, loginKey } from "./verdict-ledger.ts";
 import type {
-  BlockerItem, DecisionObservation, ForgeEffect, LabelEvent, Note, WorkItem,
+  BlockerItem, BlockerLookup, ChangeFacts, ForgeEffect, LabelEvent, Note, WorkItem,
 } from "./forge/model.ts";
 
-/** One forge-neutral snapshot of a held work item; see `forge/model.ts`. */
-export type Observation = DecisionObservation;
+/**
+ * Everything the decisions planner reads about one held work item, already
+ * translated by a forge adapter. The planner never sees host payloads.
+ */
+export interface Observation {
+  item: WorkItem;
+  notes: Note[];
+  labelEvents: LabelEvent[];
+  blocker?: BlockerLookup;
+  change?: ChangeFacts;
+}
 
 export interface PlanContext {
   owner: string;
