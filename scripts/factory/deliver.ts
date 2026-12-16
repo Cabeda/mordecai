@@ -11,6 +11,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLOSING_KEYWORD } from "../check-pr-closing-keyword.mjs";
+import { publicationNotice } from "./owner-publication.ts";
 import { blockKind, blockNotice, technicalBlockNotice, type BlockKind } from "./block-report.ts";
 import { changesetMarker } from "./changeset.ts";
 import { blockedLabel, loadConfig } from "./config.mjs";
@@ -193,11 +194,11 @@ function main(): number {
     return result.url ?? null;
   };
 
-  const blocked = (why: string, kind: BlockKind = "technical", defectKind?: ReportKind): number => {
+  const blocked = (why: string, kind: BlockKind = "technical", defectKind?: ReportKind, notice?: string): number => {
     const report = defectKind ? upstream(defectKind) : null;
     comment([
-      kind === "technical" ? technicalBlockNotice(owner, defectKind ?? why) :
-        blockNotice(kind, owner, read(dir, "owner-question.json")),
+      notice ?? (kind === "technical" ? technicalBlockNotice(owner, defectKind ?? why) :
+        blockNotice(kind, owner, read(dir, "owner-question.json"))),
       summary,
       why,
       report ? `Factory feedback: ${report}` : "",
@@ -210,6 +211,15 @@ function main(): number {
     }
     return 0;
   };
+
+  const publicationFile = process.env.OWNER_PUBLICATION_FILE;
+  if (publicationFile && existsSync(publicationFile)) {
+    const { head, protectedPaths } = JSON.parse(readFileSync(publicationFile, "utf8"));
+    const { GITHUB_RUN_ID, HANDOFF_ATTEMPT, BASE_SHA, RUNTIME_SHA } = process.env;
+    const command = `npx --yes --package github:${repo}#${RUNTIME_SHA} mordecai publish-bundle ${repo} ${GITHUB_RUN_ID} ${HANDOFF_ATTEMPT} ${issue} ${BASE_SHA} ${head}`;
+    const notice = `<!-- factory:block:decision -->\n@${owner} the validated head is \`${head}\`.\n\n`;
+    return blocked("", "decision", undefined, notice + publicationNotice(protectedPaths, command));
+  }
 
   // No status and no agent-outcome: the factory job never packaged a handoff
   // (declined re-check, or killed before upload), so this run carries no

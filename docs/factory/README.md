@@ -348,6 +348,13 @@ it runs on a schedule, where secrets are available, and reports what it finds as
 than reviews — but it flags a Change only once it is stuck (red, or untouched for a day), so an
 **active, green fork PR gets no factory attention at all**.
 
+A candidate that passes offline validation and touches a protected publication
+path is held on its Issue. The notice lists the protected paths and the exact
+candidate SHA. Run its `mordecai publish-bundle` command locally with your
+GitHub CLI login to inspect the history and diff. Add `--apply` to push that SHA
+on an owner publication branch and open a draft PR. If the artifact is past its
+30-day retention or the default branch has advanced, request a fresh run.
+
 ### What starts a run, and what the agent action can run
 
 The agent action (`anomalyco/opencode/github`, `opencode github run`) supports exactly six events:

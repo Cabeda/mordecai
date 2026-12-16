@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ownerOffered } from "../scripts/factory/issue-authority.ts";
 import { completedVerdict } from "../scripts/factory/review-publication.ts";
+import { verifyOwnerBundle } from "../scripts/factory/owner-publication.ts";
 import { inspectHandoff, issueBranch, stageHandoff, assertPublishable } from "../scripts/factory/trusted-handoff.ts";
 
 function fixture(context: TestContext) {
@@ -70,9 +71,15 @@ test("protected content in candidate history requires owner publication", (conte
   writeFileSync(join(f.repo, ".github", "settings.yml"), "fixture: true\n");
   f.commit();
   rmSync(join(f.repo, ".github"), { recursive: true });
-  f.commit();
+  const head = f.commit();
   f.bundle();
   assert.throws(() => inspectHandoff(f.handoff, f.repo, "21", f.base), /Owner publication required/);
+  assert.deepEqual(verifyOwnerBundle(f.handoff, f.repo, "21", f.base, head, f.base), {
+    head,
+    protectedPaths: [".github/settings.yml"],
+  });
+  assert.throws(() => verifyOwnerBundle(f.handoff, f.repo, "21", f.base, head, head), /default branch has moved/);
+  assert.throws(() => verifyOwnerBundle(f.handoff, f.repo, "21", f.base, f.base, f.base), /does not match/);
 });
 
 test("a repair range may not publish protected paths or links", (context) => {

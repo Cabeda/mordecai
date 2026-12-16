@@ -39,7 +39,7 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 const ref = "refs/factory/candidate";
-const PROTECTED = /^(\.github\/|\.gitmodules$|\.factory-runtime(?:\/|$))/;
+const PROTECTED = /^(\.github\/|\.gitmodules$|\.factory-runtime(?:\/|$)|scripts\/factory(?:\/|$)|\.opencode(?:\/|$)|AGENTS\.md$|factory\.(?:ya?ml|json)$)/;
 
 function isAncestor(repo: string, ancestor: string, descendant: string): boolean {
   try {
@@ -51,14 +51,15 @@ function isAncestor(repo: string, ancestor: string, descendant: string): boolean
 }
 
 /** Reject protected paths, links and submodules in one computed diff. */
-function assertClean(repo: string, args: string[]): void {
+function inspectPaths(repo: string, args: string[], protectedPaths?: Set<string>): void {
   const entries = git(repo, ...args).split("\0");
   for (let index = 0; index + 1 < entries.length; index += 2) {
     const mode = entries[index].split(" ")[1];
     const file = entries[index + 1];
-    if (PROTECTED.test(file) || mode === "120000" || mode === "160000") {
+    if (mode === "120000" || mode === "160000" || (PROTECTED.test(file) && !protectedPaths)) {
       throw new Error(`Owner publication required for ${JSON.stringify(file)}`);
     }
+    if (PROTECTED.test(file)) protectedPaths?.add(file);
   }
 }
 
@@ -72,6 +73,10 @@ function assertClean(repo: string, args: string[]): void {
  * diff from the main-side parent), not main's own history.
  */
 export function assertPublishable(repo: string, base: string, head: string, trustedBase?: string): void {
+  inspectRange(repo, base, head, trustedBase);
+}
+
+function inspectRange(repo: string, base: string, head: string, trustedBase?: string, protectedPaths?: Set<string>): void {
   const tip = git(repo, "rev-parse", "--verify", `${head}^{commit}`);
   if (!isAncestor(repo, base, tip)) throw new Error("Publish range is not a fast-forward");
   const commits = git(repo, "rev-list", `${base}..${tip}`, ...(trustedBase ? ["--not", trustedBase] : []))
@@ -79,7 +84,7 @@ export function assertPublishable(repo: string, base: string, head: string, trus
   for (const commit of commits) {
     const parents = git(repo, "rev-list", "--parents", "-n", "1", commit).trim().split(/\s+/).slice(1);
     if (parents.length <= 1) {
-      assertClean(repo, ["diff-tree", "--root", "-m", "-r", "--raw", "--no-commit-id", "--no-renames", "-z", commit]);
+      inspectPaths(repo, ["diff-tree", "--root", "-m", "-r", "--raw", "--no-commit-id", "--no-renames", "-z", commit], protectedPaths);
       continue;
     }
     // A merge of main is not a branch-authored change to main. Inspect from
@@ -87,12 +92,12 @@ export function assertPublishable(repo: string, base: string, head: string, trus
     // parent is trusted, fail closed on every parent.
     const trustedParents = trustedBase ? parents.filter((parent) => isAncestor(repo, parent, trustedBase)) : [];
     for (const parent of trustedParents.length ? trustedParents : parents) {
-      assertClean(repo, ["diff", "--raw", "--no-renames", "-z", parent, commit]);
+      inspectPaths(repo, ["diff", "--raw", "--no-renames", "-z", parent, commit], protectedPaths);
     }
   }
 }
 
-export function inspectHandoff(dir: string, repo: string, issue: string, base: string): string {
+function importHandoff(dir: string, repo: string, issue: string, base: string): string {
   const branch = issueBranch(issue);
   if (!SHA.test(base)) throw new Error("Expected an immutable base commit");
   if (readFileSync(join(dir, "status"), "utf8").trim() !== "review" ||
@@ -111,8 +116,20 @@ export function inspectHandoff(dir: string, repo: string, issue: string, base: s
   const commits = git(repo, "rev-list", `${base}..${head}`).split("\n");
   if (head === base || commits.length > 50) throw new Error("Expected 1–50 candidate commits");
 
+  return head;
+}
+
+export function inspectHandoff(dir: string, repo: string, issue: string, base: string): string {
+  const head = importHandoff(dir, repo, issue, base);
   assertPublishable(repo, base, head);
   return head;
+}
+
+export function classifyHandoff(dir: string, repo: string, issue: string, base: string) {
+  const head = importHandoff(dir, repo, issue, base);
+  const protectedPaths = new Set<string>();
+  inspectRange(repo, base, head, undefined, protectedPaths);
+  return { head, protectedPaths: [...protectedPaths].sort() };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
@@ -120,6 +137,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   if (command === "stage" && args.length === 2) stageHandoff(args[0], args[1]);
   else if (command === "branch" && args.length === 1) console.log(issueBranch(args[0]));
   else if (command === "inspect" && args.length === 4) console.log(inspectHandoff(args[0], args[1], args[2], args[3]));
+  else if (command === "classify" && args.length === 4) console.log(JSON.stringify(classifyHandoff(args[0], args[1], args[2], args[3])));
   else if (command === "guard" && (args.length === 2 || args.length === 3)) assertPublishable(".", args[0], args[1], args[2]);
-  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | branch ISSUE | inspect HANDOFF REPO ISSUE BASE | guard BASE HEAD [TRUSTED_BASE]");
+  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | branch ISSUE | inspect|classify HANDOFF REPO ISSUE BASE | guard BASE HEAD [TRUSTED_BASE]");
 }

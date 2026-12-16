@@ -125,6 +125,7 @@ jobs:
       # Admission can pass and the fence still decline (expired or foreign
       # claim), and then no handoff exists to validate.
       worked: ${{ steps.claim.outputs.run }}
+      handoff-attempt: ${{ steps.handoff.outputs.attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -226,6 +227,7 @@ jobs:
             -v "$PWD/runtime:/runtime:ro" -v "$PWD/candidate:/candidate" -v "$PWD/package:/package" \
             -w /candidate "$RUNNER_IMAGE" bash /runtime/scripts/factory/package-issue.sh
       - name: Stage bounded handoff files
+        id: handoff
         if: always() && !cancelled() && steps.claim.outputs.run == 'true'
         env:
           RUN_OUTCOME: ${{ steps.agent.outcome }}
@@ -237,12 +239,13 @@ jobs:
             test ! -f "handoff-package/$file" || mv -- "handoff-package/$file" "handoff/$file"
           done
           if [[ "$RUN_OUTCOME" != "success" ]]; then printf '%s\n' blocked > handoff/status; fi
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && !cancelled() && steps.claim.outputs.run == 'true'
         with:
-          name: factory-handoff
+          name: factory-handoff-${{ github.run_attempt }}
           path: handoff/
-          retention-days: 7
+          retention-days: 30
 
   validate:
     needs: [admit, factory]
@@ -275,12 +278,13 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: factory-handoff
+          name: factory-handoff-${{ needs.factory.outputs.handoff-attempt }}
           path: handoff
       - name: Validate the exact candidate without credentials
         id: gate
         run: |
-          head="$(node runtime/scripts/factory/trusted-handoff.ts inspect "$PWD/handoff" candidate "$ISSUE" "$BASE_SHA")"
+          classification="$(node runtime/scripts/factory/trusted-handoff.ts classify "$PWD/handoff" candidate "$ISSUE" "$BASE_SHA")"
+          head="$(jq -er .head <<< "$classification")"
           git -C candidate -c core.hooksPath=/dev/null checkout --detach "$head"
           marker="$(openssl rand -hex 24)"
           echo "::stop-commands::$marker"
@@ -319,12 +323,12 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         continue-on-error: true
         with:
-          name: factory-handoff
+          name: factory-handoff-${{ needs.factory.outputs.handoff-attempt }}
           path: handoff
       - name: Recheck owner intent and bind publication to the validated head
         env:
           GH_TOKEN: ${{ github.token }}
-          VALIDATED_HEAD: ${{ needs.validate.outputs.head }}
+          VALIDATED_HEAD: ${{ needs.validate.result == 'success' && needs.validate.outputs.head || '' }}
           # The work job's own verdict. A failed artifact download of an
           # existing handoff looks exactly like "no work" on disk, so the
           # decision reads this, not the directory (#57 review 2).
@@ -350,7 +354,13 @@ jobs:
             exit 0
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/$DEFAULT_BRANCH" --jq .commit.sha)" = "$BASE_SHA"
-          test "$(node scripts/factory/trusted-handoff.ts inspect "$PWD/handoff" . "$ISSUE" "$BASE_SHA")" = "$VALIDATED_HEAD"
+          classification="$(node scripts/factory/trusted-handoff.ts classify "$PWD/handoff" . "$ISSUE" "$BASE_SHA")"
+          test "$(jq -er .head <<< "$classification")" = "$VALIDATED_HEAD"
+          if jq -e '.protectedPaths | length > 0' <<< "$classification" >/dev/null; then
+            # This record comes from trusted Git inspection, outside the handoff.
+            printf '%s\n' "$classification" > "$RUNNER_TEMP/owner-publication.json"
+            rm -f handoff/change.bundle
+          fi
       - name: Mint a repository-scoped publication token
         id: app-token
         uses: ./.github/actions/factory-token
@@ -363,6 +373,8 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HANDOFF_DIR: handoff
+          HANDOFF_ATTEMPT: ${{ needs.factory.outputs.handoff-attempt }}
+          OWNER_PUBLICATION_FILE: ${{ runner.temp }}/owner-publication.json
           # `deliver.ts` frees the lease through `admission.ts`, whose queue
           # reads this label and judges liveness with this TTL.
           FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
