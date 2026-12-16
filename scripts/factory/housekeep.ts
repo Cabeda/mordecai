@@ -228,9 +228,9 @@ function main(args: string[]): number {
     if (!roundsSpent(change, loadConfig().limits.attemptsPerTask)) continue;
     attempt(`needs-human #${change.number}`, () => {
       console.log(`needs-human #${change.number}: ${change.attempts} review rounds spent`);
-      gh(["pr", "edit", String(change.number), "--repo", repo, "--add-label", NEEDS_HUMAN]);
       gh(["pr", "comment", String(change.number), "--repo", repo, "--body",
         `**Needs a human.** ${change.attempts} review rounds are spent and the reviewer still refuses. The findings are in its last review; this Change no longer advances on its own.`]);
+      gh(["pr", "edit", String(change.number), "--repo", repo, "--add-label", NEEDS_HUMAN]);
     });
   }
 
