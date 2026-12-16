@@ -416,6 +416,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           MODEL: ${{ vars.FACTORY_MODEL }}
+          FACTORY_MODEL_CHAIN: ${{ vars.FACTORY_MODEL_CHAIN }}
           # All provider keys are exported until #65 moves them behind an
           # egress proxy; a chain-selective mask was chain-blind and broke
           # bare aliases and cross-provider fallbacks.

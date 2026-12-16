@@ -69,3 +69,18 @@ test("the CLI entry point preserves the requested model when the catalog check f
   const run = runEntry(t, null);
   assert.match(run.calls, /"--model","prov\/missing"/);
 });
+
+test("every model workflow binds FACTORY_MODEL_CHAIN from the repo variable", () => {
+  const names = [
+    "factory-daily.yml", "factory-fix.yml", "factory-fix-loop.yml", "factory-issue.yml",
+    "factory-janitor.yml", "factory-reviewer.yml", "factory-sweep.yml",
+  ];
+  for (const name of names) {
+    const workflow = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
+    assert.match(workflow, /FACTORY_MODEL_CHAIN: \$\{\{ vars\.FACTORY_MODEL_CHAIN \}\}/, `${name} must bind FACTORY_MODEL_CHAIN`);
+  }
+  for (const name of ["factory-issue.yml", "factory-reviewer.yml"]) {
+    const workflow = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
+    assert.match(workflow, /-e FACTORY_MODEL_CHAIN/, `${name} must pass FACTORY_MODEL_CHAIN into Docker`);
+  }
+});
