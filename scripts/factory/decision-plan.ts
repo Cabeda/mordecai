@@ -1,46 +1,22 @@
 import { hasOwnerMergeNotice } from "./owner-merge.ts";
 import { blockNotice, failureFingerprint, latestBlockedBy, latestBlockReport, reportedBlockKind } from "./block-report.ts";
-import { attemptWindowStart, buildBudgetPin, issueAttemptsUsed } from "./issue-attempt.ts";
+import { attemptHistory, attemptWindowStart, buildBudgetPin, issueAttemptsUsed } from "./issue-attempt.ts";
 import { isFactoryCommand, loginKey } from "./verdict-ledger.ts";
+import type {
+  ChangeFacts, ForgeEffect, ItemLookup, ItemSummary, LabelEvent, Note, WorkItem,
+} from "./forge/model.ts";
 
-export interface DecisionComment {
-  id?: number;
-  body: string;
-  user: { login: string };
-  created_at: string;
-}
-export interface DecisionEvent {
-  id: number;
-  event: string;
-  label?: { name: string };
-  created_at: string;
-}
-export interface DecisionIssue {
-  number: number;
-  state: string;
-  labels: Array<{ name: string }>;
-  pull_request?: object;
-}
-export interface DecisionPull {
-  head?: { sha?: string };
-  base?: { ref?: string };
-  mergeable?: string;
-}
-export interface DecisionBlockerIssue {
-  state?: string;
-  labels?: Array<{ name: string }>;
-}
-export interface DecisionBlockerFetch {
-  ok: boolean;
-  issue?: DecisionBlockerIssue;
-}
-
-export interface RawObservation {
-  issue: DecisionIssue;
-  comments: DecisionComment[];
-  events: DecisionEvent[];
-  blocker?: DecisionBlockerFetch;
-  pull?: DecisionPull;
+/**
+ * Everything the decisions planner reads about one held work item, already
+ * translated by a forge adapter. The planner never sees host payloads.
+ */
+export interface Observation {
+  item: WorkItem;
+  notes: Note[];
+  labelEvents: LabelEvent[];
+  /** The tolerant read of the item this one is parked on, when there is one. */
+  blocker?: ItemLookup;
+  change?: ChangeFacts;
 }
 
 export interface PlanContext {
@@ -64,24 +40,24 @@ export interface PlanContext {
 export type DecisionMode = "write" | "pick" | "pending" | "complete";
 
 export interface ObservedDecision {
-  raw: RawObservation;
-  issue: DecisionIssue;
-  comments: DecisionComment[];
+  observation: Observation;
+  item: WorkItem;
+  notes: Note[];
   held: boolean;
   pending: boolean;
-  lastBlock?: DecisionEvent;
+  lastBlock?: LabelEvent;
   since: string;
   lastRemoval: string;
   decision: boolean;
   unblocked: boolean;
   blocker: number | null;
-  blockerIssue?: DecisionBlockerIssue;
+  blockerItem?: ItemSummary;
   blockerUnreachable: boolean;
   parked: boolean;
   marker: string;
   notified: boolean;
   ownerMergeEligible: boolean;
-  recoveryComments: Array<DecisionComment & { id?: number }>;
+  recoveryNotes: Note[];
   holdId?: number;
   recoveryPrefix: string;
   alreadyScheduled: boolean;
@@ -101,11 +77,7 @@ export interface ObservedDecision {
   escalate: boolean;
 }
 
-export type DecisionEffect =
-  | { type: "createLabel"; label: string }
-  | { type: "addLabel"; label: string }
-  | { type: "removeLabel"; label: string }
-  | { type: "comment"; body: string };
+export type DecisionEffect = ForgeEffect;
 
 export interface DecisionPlan {
   targets: number[];
@@ -113,84 +85,81 @@ export interface DecisionPlan {
   effects: DecisionEffect[];
 }
 
-/** Pure derivation of the decision state from one observed GitHub snapshot. */
-export function observeDecision(raw: RawObservation, context: PlanContext): ObservedDecision {
-  const { issue, comments, events } = raw;
-  const held = issue.labels.some(label => context.heldLabels.includes(label.name));
-  const pending = issue.labels.some(label => label.name === context.pendingLabel);
-  const lastBlock = events.filter(event =>
-    event.event === "labeled" && context.heldLabels.includes(event.label?.name ?? "")).at(-1);
-  const since = lastBlock?.created_at ?? "";
-  const decision = comments.some(comment =>
-    comment.user.login === context.owner && isFactoryCommand(comment.body, "/factory resume") && comment.created_at > since);
-  const unblocked = comments.some(comment =>
-    context.publishers.includes(comment.user.login) && /<!-- factory:unblocked:\d+ -->/.test(comment.body) && comment.created_at > since);
-  const lastRemoval = events.filter(event =>
-    event.event === "unlabeled" && context.heldLabels.includes(event.label?.name ?? "")).at(-1)?.created_at ?? "";
+/** Pure derivation of the decision state from one forge-neutral snapshot. */
+export function observeDecision(observation: Observation, context: PlanContext): ObservedDecision {
+  const { item, notes, labelEvents } = observation;
+  const held = item.labels.some(label => context.heldLabels.includes(label));
+  const pending = item.labels.includes(context.pendingLabel);
+  const lastBlock = labelEvents.filter(event =>
+    event.kind === "added" && context.heldLabels.includes(event.label)).at(-1);
+  const since = lastBlock?.at ?? "";
+  const decision = notes.some(note =>
+    note.author === context.owner && isFactoryCommand(note.body, "/factory resume") && note.createdAt > since);
+  const unblocked = notes.some(note =>
+    context.publishers.includes(note.author) && /<!-- factory:unblocked:\d+ -->/.test(note.body) && note.createdAt > since);
+  const lastRemoval = labelEvents.filter(event =>
+    event.kind === "removed" && context.heldLabels.includes(event.label)).at(-1)?.at ?? "";
 
   let blocker = held ? latestBlockedBy(
-    comments
-      .filter(comment => !lastRemoval || comment.created_at > lastRemoval)
-      .map(comment => ({ body: comment.body, author: comment.user.login })),
+    notes.filter(note => !lastRemoval || note.createdAt > lastRemoval),
     new Set(context.writers),
   ) : null;
   if (!blocker && held && unblocked) {
-    const acks = comments
-      .filter(comment => context.writers.has(comment.user.login) && comment.created_at > since)
-      .flatMap(comment => [...comment.body.matchAll(/<!-- factory:unblocked:(\d+) -->/g)].map(match => Number(match[1])));
+    const acks = notes
+      .filter(note => context.writers.has(note.author) && note.createdAt > since)
+      .flatMap(note => [...note.body.matchAll(/<!-- factory:unblocked:(\d+) -->/g)].map(match => Number(match[1])));
     blocker = acks.at(-1) ?? null;
   }
-  const blockerUnreachable = Boolean(blocker && raw.blocker && !raw.blocker.ok);
-  const blockerIssue = blocker && raw.blocker?.ok ? raw.blocker.issue : undefined;
-  const parked = Boolean(held && blocker && (!pending || unblocked || blockerIssue?.state === "closed"));
+  const blockerUnreachable = Boolean(blocker && observation.blocker && !observation.blocker.ok);
+  const blockerItem = blocker && observation.blocker?.ok ? observation.blocker.item : undefined;
+  const parked = Boolean(held && blocker && (!pending || unblocked || blockerItem?.state === "closed"));
 
-  const marker = `<!-- factory:decision:${lastBlock?.id ?? issue.number} -->`;
-  let notified = comments.some(comment =>
-    context.writers.has(comment.user.login) && comment.body.includes(marker));
-  const ownerMergeEligible = !notified && Boolean(issue.pull_request) && lastBlock?.label?.name === "needs-human";
-  if (ownerMergeEligible && raw.pull) {
-    notified = hasOwnerMergeNotice(String(raw.pull.head?.sha ?? ""),
-      comments.map(comment => ({ author: comment.user.login, body: comment.body, createdAt: comment.created_at })),
-      context.owner, { repo: context.repo, number: issue.number, key: context.appKey });
+  const marker = `<!-- factory:decision:${lastBlock?.id ?? item.number} -->`;
+  let notified = notes.some(note =>
+    context.writers.has(note.author) && note.body.includes(marker));
+  const ownerMergeEligible = !notified && item.isChange && lastBlock?.label === "needs-human";
+  if (ownerMergeEligible && observation.change) {
+    notified = hasOwnerMergeNotice(observation.change.head ?? "", notes,
+      context.owner, { repo: context.repo, number: item.number, key: context.appKey });
   }
 
-  const recoveryComments = comments.filter(comment => loginKey(comment.user.login) === loginKey(context.recoveryWriter));
+  const recoveryNotes = notes.filter(note => loginKey(note.author) === loginKey(context.recoveryWriter));
   const holdId = lastBlock?.id;
   const recoveryPrefix = `<!-- factory:technical-retry:${holdId}:`;
-  const alreadyScheduled = Boolean(holdId && recoveryComments.some(comment =>
-    comment.created_at >= since && comment.body.startsWith(recoveryPrefix)));
+  const alreadyScheduled = Boolean(holdId && recoveryNotes.some(note =>
+    note.createdAt >= since && note.body.startsWith(recoveryPrefix)));
 
-  const reports = comments.map(comment => ({ body: comment.body, author: comment.user.login, createdAt: comment.created_at }));
-  const retryReport = holdId && held && !parked && !issue.pull_request &&
-    !issue.labels.some(label => ["needs-human", "ready-for-human", "wayfinder:grilling"].includes(label.name)) &&
-    issue.labels.some(label => label.name === context.readyLabel)
+  const reports = notes;
+  const retryReport = holdId && held && !parked && !item.isChange &&
+    !item.labels.some(label => ["needs-human", "ready-for-human", "wayfinder:grilling"].includes(label)) &&
+    item.labels.includes(context.readyLabel)
     ? latestBlockReport(reports, since, context.publishers) : undefined;
   const technical = Boolean(retryReport?.body.startsWith("<!-- factory:block:technical -->"));
   const diagnosis = technical && retryReport?.body
     ? /^<!-- factory:block:technical -->\r?\n<!-- factory:diagnosis:(unknown|[a-f0-9]{40}):([a-f0-9]{16}) -->/.exec(retryReport.body)
     : null;
   const fingerprint = diagnosis?.[2] ?? failureFingerprint(retryReport?.body.split("**Blocked.**").at(-1)?.split("\nRun:")[0] ?? "");
-  const attemptComments = comments.map(comment => ({ id: comment.id ?? 0, body: comment.body, user: comment.user }));
+  const attemptComments = attemptHistory(notes);
   const windowStart = technical ? attemptWindowStart(attemptComments, context.owner, context.recoveryWriter) : 0;
-  const priorRetries = recoveryComments
-    .filter(comment => typeof comment.id === "number" && comment.id >= windowStart && /^<!-- factory:technical-retry:\d+:/.test(comment.body))
-    .map(comment => ({ id: comment.id as number, body: comment.body }));
-  const scheduled = priorRetries.filter(comment => comment.id > windowStart).length;
-  const used = Math.max(issueAttemptsUsed(String(issue.number), attemptComments, windowStart), scheduled);
-  const repeated = priorRetries.some(comment =>
-    comment.body.split("\n")[0]?.endsWith(`:${context.revision}:${fingerprint} -->`));
+  const priorRetries = recoveryNotes
+    .filter(note => typeof note.id === "number" && note.id >= windowStart && /^<!-- factory:technical-retry:\d+:/.test(note.body))
+    .map(note => ({ id: note.id as number, body: note.body }));
+  const scheduled = priorRetries.filter(note => note.id > windowStart).length;
+  const used = Math.max(issueAttemptsUsed(String(item.number), attemptComments, windowStart), scheduled);
+  const repeated = priorRetries.some(note =>
+    note.body.split("\n")[0]?.endsWith(`:${context.revision}:${fingerprint} -->`));
   const buildChanged = Boolean(diagnosis && diagnosis[1] !== "unknown" && context.revision !== "unknown" && diagnosis[1] !== context.revision);
   const renew = buildChanged && used >= context.attemptsPerTask &&
-    !recoveryComments.some(comment => buildBudgetPin(comment.body) === context.revision);
+    !recoveryNotes.some(note => buildBudgetPin(note.body) === context.revision);
   const retry = technical && (alreadyScheduled || renew || (used < context.attemptsPerTask && !repeated));
   const escalation = `<!-- factory:technical-escalation:${holdId}:${context.revision} -->`;
   const escalate = technical && !pending && !retry &&
-    !recoveryComments.some(comment => comment.body.startsWith(escalation));
+    !recoveryNotes.some(note => note.body.startsWith(escalation));
 
   return {
-    raw, issue, comments, held, pending, lastBlock, since, lastRemoval, decision, unblocked,
-    blocker, blockerIssue, blockerUnreachable, parked, marker, notified, ownerMergeEligible,
-    recoveryComments, holdId, recoveryPrefix, alreadyScheduled, technical, retryReport, diagnosis,
+    observation, item, notes, held, pending, lastBlock, since, lastRemoval, decision, unblocked,
+    blocker, blockerItem, blockerUnreachable, parked, marker, notified, ownerMergeEligible,
+    recoveryNotes, holdId, recoveryPrefix, alreadyScheduled, technical, retryReport, diagnosis,
     fingerprint, windowStart, priorRetries, scheduled, used, repeated, buildChanged, renew, retry,
     escalation, escalate,
   };
@@ -201,12 +170,12 @@ const pendingLabelEffect = (label: string): DecisionEffect[] => [
   { type: "addLabel", label },
 ];
 
-/** Pure transition: turn an observed state into a plan of GitHub effects. */
+/** Pure transition: turn an observed state into a plan of forge effects. */
 export function planDecision(observed: ObservedDecision, context: PlanContext, mode: DecisionMode): DecisionPlan {
   const effects: DecisionEffect[] = [];
   const targets: number[] = [];
   let resumed = false;
-  const issue = observed.issue;
+  const item = observed.item;
   const pick = mode === "pick";
   const pendingOnly = mode === "pending";
   const complete = mode === "complete";
@@ -217,44 +186,44 @@ export function planDecision(observed: ObservedDecision, context: PlanContext, m
   }
 
   if (observed.held && observed.blocker !== null &&
-      (!observed.pending || observed.unblocked || observed.blockerIssue?.state === "closed")) {
-    if (observed.blockerIssue?.state === "closed") {
+      (!observed.pending || observed.unblocked || observed.blockerItem?.state === "closed")) {
+    if (observed.blockerItem?.state === "closed") {
       if (pick) {
-        targets.push(issue.number);
+        targets.push(item.number);
         return { targets, resumed, effects };
       }
       if (!pendingOnly) {
         if (context.targeted && !observed.pending) effects.push(...pendingLabelEffect(context.pendingLabel));
         const ack = `<!-- factory:unblocked:${observed.blocker} -->`;
-        if (!observed.comments.some(comment =>
-          context.writers.has(comment.user.login) && comment.body.includes(ack) && comment.created_at > observed.since)) {
+        if (!observed.notes.some(note =>
+          context.writers.has(note.author) && note.body.includes(ack) && note.createdAt > observed.since)) {
           effects.push({
             type: "comment",
             body: `${ack}\nBlocker #${observed.blocker} is closed. Resuming this work with a renewed attempt budget.`,
           });
         }
         for (const label of context.heldLabels) {
-          if (issue.labels.some(current => current.name === label)) effects.push({ type: "removeLabel", label });
+          if (item.labels.includes(label)) effects.push({ type: "removeLabel", label });
         }
         resumed = true;
       }
       return { targets, resumed, effects };
     }
     if (observed.blockerUnreachable && !observed.decision) return { targets, resumed, effects };
-    if (observed.blockerIssue?.state === "open" && !observed.decision) {
-      const blockerLabels = (observed.blockerIssue.labels ?? []).map(current => current.name);
+    if (observed.blockerItem?.state === "open" && !observed.decision) {
+      const blockerLabels = observed.blockerItem.labels;
       const waiting = context.waitingLabels.filter(label => blockerLabels.includes(label));
       const reasons = [...waiting];
       if (!blockerLabels.includes(context.readyLabel)) reasons.push("missing-ready-label");
-      if (reasons.length > 0 && !issue.labels.some(label => label.name === "needs-human")) {
+      if (reasons.length > 0 && !item.labels.includes("needs-human")) {
         if (pick) {
-          targets.push(issue.number);
+          targets.push(item.number);
           return { targets, resumed, effects };
         }
         if (!pendingOnly) {
           const marker = `<!-- factory:blocker-waiting:${observed.blocker}:${failureFingerprint(reasons.slice().sort().join(","))} -->`;
-          if (!observed.comments.some(comment =>
-            context.writers.has(comment.user.login) && comment.body.includes(marker))) {
+          if (!observed.notes.some(note =>
+            context.writers.has(note.author) && note.body.includes(marker))) {
             const why = waiting.length > 0
               ? `now carries ${waiting.map(label => `\`${label}\``).join(", ")}, so the picker will not take it even though it is offered`
               : `no longer carries \`${context.readyLabel}\`, so the picker will not offer it`;
@@ -278,23 +247,23 @@ export function planDecision(observed: ObservedDecision, context: PlanContext, m
 
   if (pick) {
     if (observed.decision || observed.pending || (observed.held && !observed.notified) || observed.retry || observed.escalate) {
-      targets.push(issue.number);
+      targets.push(item.number);
     }
     return { targets, resumed, effects };
   }
 
   if (observed.decision) {
     if (context.targeted && !observed.pending) effects.push(...pendingLabelEffect(context.pendingLabel));
-    const ack = `<!-- factory:resuming:${observed.lastBlock?.id ?? issue.number} -->`;
-    if (!observed.comments.some(comment =>
-      context.writers.has(comment.user.login) && comment.body.includes(ack))) {
+    const ack = `<!-- factory:resuming:${observed.lastBlock?.id ?? item.number} -->`;
+    if (!observed.notes.some(note =>
+      context.writers.has(note.author) && note.body.includes(ack))) {
       effects.push({
         type: "comment",
         body: `${ack}\nOwner decision received. Resuming this work with a renewed attempt budget.`,
       });
     }
     for (const label of context.heldLabels) {
-      if (issue.labels.some(current => current.name === label)) effects.push({ type: "removeLabel", label });
+      if (item.labels.includes(label)) effects.push({ type: "removeLabel", label });
     }
     resumed = true;
     return { targets, resumed, effects };
@@ -327,13 +296,11 @@ export function planDecision(observed: ObservedDecision, context: PlanContext, m
     });
   }
   if (observed.held && !observed.notified) {
-    const kind = reportedBlockKind(
-      observed.comments.map(comment => ({ body: comment.body, author: comment.user.login, createdAt: comment.created_at })),
-      observed.since, context.publishers);
+    const kind = reportedBlockKind(observed.notes, observed.since, context.publishers);
     let facts = "";
-    if (issue.pull_request && observed.raw.pull) {
-      const pull = observed.raw.pull;
-      facts = `head ${String(pull.head?.sha ?? "?").slice(0, 7)} into ${pull.base?.ref ?? "?"}, mergeable=${pull.mergeable ?? "unknown"}`;
+    if (item.isChange && observed.observation.change) {
+      const change = observed.observation.change;
+      facts = `head ${(change.head ?? "?").slice(0, 7)} into ${change.base ?? "?"}, mergeable=${change.mergeable ?? "unknown"}`;
     }
     effects.push({ type: "comment", body: `${observed.marker}\n${blockNotice(kind, context.owner, undefined, facts)}` });
   }
