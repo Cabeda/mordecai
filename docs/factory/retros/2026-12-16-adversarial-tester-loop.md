@@ -1,5 +1,8 @@
 # Lessons from the adversarial tester loop, 16 December 2026
 
+> This is a dated record of one consumer's loop. The generic method it led to, for any
+> repository, is [`docs/factory/tester-loop.md`](../tester-loop.md).
+
 Snapshot from the repeated Tester/Reviewer loop hardening the Convocados consumer
 integration (PR [#2422](https://github.com/Cabeda/Convocados/pull/2422)) against the
 Mordecai **v1.22.0** runtime pin (`cc43ddd3824ac23393cd87a6624848fead448921`). The loop
