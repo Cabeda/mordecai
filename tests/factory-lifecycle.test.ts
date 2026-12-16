@@ -1023,7 +1023,7 @@ function stepRun(text: string, name: string): string {
   return out.join("\n");
 }
 
-test("the round-budget workflow step distinguishes spent (exit 1 + signal) from ledger failures", () => {
+test("the round-budget workflow step treats exit 1 with the `budget spent` output as spent and fails on ledger errors", () => {
   const workflow = readFileSync(new URL("../.github/workflows/factory-fix-loop.yml", import.meta.url), "utf8");
   const run = stepRun(workflow, "Check the round budget");
   const dir = mkdtempSync(join(tmpdir(), "factory-budget-step-"));
