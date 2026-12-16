@@ -189,7 +189,9 @@ jobs:
 
   publish:
     needs: [pick, reviewer]
-    if: always() && !cancelled() && vars.FACTORY_PAUSED == 'false'
+    if: >-
+      always() && !cancelled() && vars.FACTORY_PAUSED == 'false' &&
+      needs.pick.outputs.prs != '' && needs.pick.outputs.prs != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: factory-publish
