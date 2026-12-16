@@ -9,7 +9,8 @@ import {
 } from "../scripts/factory/forge/memory.ts";
 import type { Forge, ForgeEffect } from "../scripts/factory/forge/model.ts";
 import { main as decisionsSweep } from "../scripts/factory/decisions.ts";
-import { blockedLabel, loadConfig, roleLogin } from "../scripts/factory/config.mjs";
+import { blockedLabel, loadConfig, resolveRole, roleLogin } from "../scripts/factory/config.mjs";
+import { signOwnerMergeNotice } from "../scripts/factory/owner-merge.ts";
 
 // ── GitHub adapter: REST payloads → forge-neutral model ────────────────────
 
@@ -139,10 +140,12 @@ test("memory forge refuses a clock that does not move past existing data", () =>
 // ── The decisions sweep on the memory forge ───────────────────────────────
 
 // The sweep sees only this env, so config, labels and roles come from the
-// committed factory.yaml rather than the developer's shell.
+// committed factory.yaml rather than the developer's shell. (Role logins
+// inside owner-merge.ts still resolve from the process; see decisions.ts.)
 const sweepEnv: Record<string, string> = { GITHUB_OUTPUT: devNull };
-const owner = loadConfig(undefined, sweepEnv).owner;
-const janitor = roleLogin("janitor");
+const sweepConfig = loadConfig(undefined, sweepEnv);
+const owner = sweepConfig.owner;
+const janitor = resolveRole(sweepConfig, "janitor").login;
 const held = blockedLabel(sweepEnv);
 const pendingLabel = "factory:resume-pending";
 const parkedAt = "2026-01-03T10:00:00.000Z";
@@ -297,6 +300,54 @@ test("pending mode reads no Change facts", () => {
   const spy: Forge = { ...forge, changeFacts: (number) => { reads += 1; return forge.changeFacts(number); } };
   sweep(spy, ["--pending"]);
   assert.equal(reads, 0);
+});
+
+test("a Change whose owner-merge notice is already signed is neither picked nor re-notified", () => {
+  // The eager facts read is what recognises the notice: pick mode never takes the lazy one.
+  const head = "a".repeat(40);
+  const env = { FACTORY_APP_KEY: "fixture-key", GITHUB_REPOSITORY: "owner/repo" };
+  const marker = signOwnerMergeNotice(head, [], owner, { repo: "owner/repo", number: 59, key: env.FACTORY_APP_KEY });
+  assert.ok(marker);
+  const scenario: Scenario = {
+    parked: false, labels: ["needs-human"], change: { head },
+    // owner-merge.ts resolves the merger from the process, not the injected env.
+    notes: [{ id: 2, body: `${marker}\nOwner merge required`, author: roleLogin("merger"), createdAt: resumeAt }],
+  };
+  const picked = forgeFor(scenario);
+  assert.equal(sweep(picked, ["--pick"], env), "targets=[]");
+  const written = forgeFor(scenario);
+  sweep(written, [], env);
+  assert.equal(written.applied.length, 0);
+  const otherKey = forgeFor(scenario);
+  assert.equal(sweep(otherKey, ["--pick"], { ...env, FACTORY_APP_KEY: "another-key" }), "targets=[59]",
+    "a notice signed with another key is not recognised");
+});
+
+test("the sweep validates its target and completion arguments", () => {
+  for (const target of ["0", "abc", "-1"]) {
+    assert.throws(() => sweep(forgeFor({}), [], { FACTORY_DECISION_TARGET: target }), /positive issue number/, target);
+  }
+  assert.throws(() => sweep(forgeFor({}), ["--complete"]), /requires FACTORY_DECISION_TARGET/);
+});
+
+test("a custom ready label and a custom blocked label on the blocker reach the plan", () => {
+  const env = { FACTORY_READY_LABEL: "agent:go", FACTORY_BLOCKED_LABEL: "custom:held" };
+  // The blocker carries the custom ready label, so only the custom hold makes it wait.
+  const forge = forgeFor({ blocker: "open", hold: "custom:held", labels: ["custom:held"], blockerLabels: ["agent:go", "custom:held"] });
+  sweep(forge, [], env);
+  const waiting = notesMatching(forge, "factory:blocker-waiting:44");
+  assert.equal(waiting.length, 1);
+  assert.match(waiting[0]!.body, /now carries `custom:held`/);
+  assert.doesNotMatch(waiting[0]!.body, /no longer carries/);
+});
+
+test("a write sweep reports a resume even when a later item does not resume", () => {
+  const items = [
+    ...world({ blocker: "closed" }),
+    { ...world({ parked: false, labels: [held] })[0]!, number: 70 },
+  ];
+  const forge = memoryForge(items, options({}));
+  assert.equal(sweep(forge), "resumed=true");
 });
 
 const crashScenarios: Array<{ name: string; scenario: Scenario; flags?: string[]; env?: Record<string, string> }> = [

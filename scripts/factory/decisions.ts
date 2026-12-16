@@ -94,8 +94,8 @@ export function refundCount<T extends Comment>(
  * One decisions sweep. The forge defaults to the GitHub adapter; tests and
  * future hosts pass their own, so the sweep itself never names a host API.
  * `argv` and `env` default to the process's and carry the mode flags, target,
- * repository, labels and config overrides; nothing else in the sweep reads
- * the process environment.
+ * repository, labels and config overrides. One gap remains: the owner-merge
+ * check in owner-merge.ts resolves the merger's login from the process.
  */
 export function main(injected?: Forge, argv: readonly string[] = process.argv, env: NodeJS.ProcessEnv = process.env): string {
   const config = loadConfig(undefined, env);
