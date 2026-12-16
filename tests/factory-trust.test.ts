@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { ownerOffered } from "../scripts/factory/issue-authority.ts";
 import { completedVerdict } from "../scripts/factory/review-publication.ts";
 import { verifyOwnerBundle } from "../scripts/factory/owner-publication.ts";
-import { inspectHandoff, issueBranch, stageHandoff, assertPublishable } from "../scripts/factory/trusted-handoff.ts";
+import { guardRetainedHandoff, inspectHandoff, issueBranch, stageHandoff, assertPublishable } from "../scripts/factory/trusted-handoff.ts";
 
 function fixture(context: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-trust-"));
@@ -80,6 +80,14 @@ test("protected content in candidate history requires owner publication", (conte
   });
   assert.throws(() => verifyOwnerBundle(f.handoff, f.repo, "21", f.base, head, head), /default branch has moved/);
   assert.throws(() => verifyOwnerBundle(f.handoff, f.repo, "21", f.base, f.base, f.base), /does not match/);
+  f.file("status", "blocked");
+  f.file("pr-body.md", "");
+  assert.throws(() => guardRetainedHandoff(f.handoff, f.repo, "21", f.base), /Owner publication required/);
+  f.git("reset", "--hard", f.base);
+  writeFileSync(join(f.repo, "README.md"), "# Safe retained work");
+  f.commit();
+  f.bundle();
+  assert.doesNotThrow(() => guardRetainedHandoff(f.handoff, f.repo, "21", f.base));
 });
 
 test("a repair range may not publish protected paths or links", (context) => {

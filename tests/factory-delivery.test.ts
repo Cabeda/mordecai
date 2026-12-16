@@ -125,15 +125,40 @@ test("a validated protected handoff posts an owner decision and bypasses slice p
   writeFileSync(manifest, JSON.stringify({ head, protectedPaths: [".github/workflows/trusted.yml"] }));
   const result = fixture.deploy({
     OWNER_PUBLICATION_FILE: manifest, GITHUB_RUN_ID: "40", HANDOFF_ATTEMPT: "2",
-    BASE_SHA: base, RUNTIME_SHA: "c".repeat(40),
+    BASE_SHA: base, RUNTIME_SHA: "c".repeat(40), MORDECAI_RUNTIME_REPOSITORY: "runtime/mordecai",
   });
   assert.equal(result.status, 0, result.stderr);
   const state = fixture.state();
   assert.match(state.issueComment, /^<!-- factory:block:decision -->\n/);
   assert.match(state.issueComment, /\.github\/workflows\/trusted\.yml/);
+  assert.ok(state.issueComment.includes("github:runtime/mordecai#"));
   assert.ok(state.issueComment.includes(`publish-bundle fixture/factory 40 2 21 ${base} ${head}`));
   assert.equal(state.issueLabel, "factory:blocked");
   assert.equal(state.pull, undefined);
+});
+
+test("owner publication rejects malformed runtime repositories and pins", (context) => {
+  const validPin = "c".repeat(40);
+  for (const [repository, pin] of [
+    ["runtime/mordecai; echo unexpected", validPin],
+    ["runtime/mordecai", "short-pin"],
+  ]) {
+    const fixture = sliceFixture(context, ["ready-for-agent", "no-issue"]);
+    const manifest = join(fixture.temp, "owner-publication.json");
+    writeFileSync(manifest, JSON.stringify({
+      head: "b".repeat(40), protectedPaths: [".github/workflows/trusted.yml"],
+    }));
+    const result = fixture.deploy({
+      OWNER_PUBLICATION_FILE: manifest, GITHUB_RUN_ID: "40", HANDOFF_ATTEMPT: "2",
+      BASE_SHA: "a".repeat(40), RUNTIME_SHA: pin, MORDECAI_RUNTIME_REPOSITORY: repository,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const state = fixture.state();
+    assert.match(state.issueComment, /^<!-- factory:block:technical -->/);
+    assert.doesNotMatch(state.issueComment, /publish-bundle/);
+    assert.equal(state.issueLabel, "factory:blocked");
+    assert.equal(state.pull, undefined);
+  }
 });
 
 test("a no-issue labelled blocked slice opens a Change with a stripped body; unlabelled stays preserved", (context) => {

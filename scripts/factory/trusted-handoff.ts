@@ -98,11 +98,17 @@ function inspectRange(repo: string, base: string, head: string, trustedBase?: st
 }
 
 function importHandoff(dir: string, repo: string, issue: string, base: string): string {
+  if (readFileSync(join(dir, "status"), "utf8").trim() !== "review" ||
+      !readFileSync(join(dir, "pr-body.md"), "utf8").trim()) {
+    throw new Error("Handoff failed the delivery contract");
+  }
+  return importCandidateBundle(dir, repo, issue, base);
+}
+
+function importCandidateBundle(dir: string, repo: string, issue: string, base: string): string {
   const branch = issueBranch(issue);
   if (!SHA.test(base)) throw new Error("Expected an immutable base commit");
-  if (readFileSync(join(dir, "status"), "utf8").trim() !== "review" ||
-      readFileSync(join(dir, "branch"), "utf8").trim() !== branch ||
-      !readFileSync(join(dir, "pr-body.md"), "utf8").trim()) {
+  if (readFileSync(join(dir, "branch"), "utf8").trim() !== branch) {
     throw new Error("Handoff failed the delivery contract");
   }
   const bundle = join(dir, "change.bundle");
@@ -125,6 +131,12 @@ export function inspectHandoff(dir: string, repo: string, issue: string, base: s
   return head;
 }
 
+/** Retained work may have no review body. Apply the same App publication guard. */
+export function guardRetainedHandoff(dir: string, repo: string, issue: string, base: string): void {
+  const head = importCandidateBundle(dir, repo, issue, base);
+  assertPublishable(repo, base, head);
+}
+
 export function classifyHandoff(dir: string, repo: string, issue: string, base: string) {
   const head = importHandoff(dir, repo, issue, base);
   const protectedPaths = new Set<string>();
@@ -138,6 +150,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   else if (command === "branch" && args.length === 1) console.log(issueBranch(args[0]));
   else if (command === "inspect" && args.length === 4) console.log(inspectHandoff(args[0], args[1], args[2], args[3]));
   else if (command === "classify" && args.length === 4) console.log(JSON.stringify(classifyHandoff(args[0], args[1], args[2], args[3])));
+  else if (command === "guard-retained" && args.length === 4) guardRetainedHandoff(args[0], args[1], args[2], args[3]);
   else if (command === "guard" && (args.length === 2 || args.length === 3)) assertPublishable(".", args[0], args[1], args[2]);
-  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | branch ISSUE | inspect|classify HANDOFF REPO ISSUE BASE | guard BASE HEAD [TRUSTED_BASE]");
+  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | branch ISSUE | inspect|classify|guard-retained HANDOFF REPO ISSUE BASE | guard BASE HEAD [TRUSTED_BASE]");
 }
