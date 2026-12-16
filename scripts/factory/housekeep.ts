@@ -218,7 +218,7 @@ function main(args: string[]): number {
   }
 
   for (const change of changes) {
-    if (behindBase(change)) {
+    if (behindBase(change) && !change.labels.includes(NEEDS_HUMAN)) {
       attempt(`update #${change.number}`, () => {
         console.log(`update #${change.number}: behind the base branch`);
         gh(["pr", "update-branch", String(change.number), "--repo", repo]);

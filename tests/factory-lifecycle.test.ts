@@ -897,3 +897,36 @@ test("repair bodies preserve cross-repo closing references instead of collapsing
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("attempt.ts exits 2 when the ledger comments view fails after a successful probe", () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-attempt-view-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const calls = join(dir, "calls");
+    writeFileSync(calls, "");
+    writeFileSync(join(bin, "gh"), `#!/bin/sh
+printf '%s\\n' "$*" >> "$CALLS"
+case "$*" in
+  *"pr view"*"--json number"*) echo 1873 ;;
+  *"pr view"*) echo "HTTP 502" >&2; exit 1 ;;
+  *"pr comment"*) exit 0 ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    const attempt = new URL("../scripts/factory/attempt.ts", import.meta.url).pathname;
+    const repoRoot = new URL("../", import.meta.url).pathname;
+    for (const args of [["1873", "review"], ["1873", "review", "--set"]]) {
+      writeFileSync(calls, "");
+      const result = spawnSync(process.execPath, [attempt, ...args], {
+        cwd: repoRoot, encoding: "utf8",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "99" },
+      });
+      assert.equal(result.status, 2, `${args.join(" ")}: ${result.stdout}${result.stderr}`);
+      assert.match(result.stderr, /cannot read the Attempt ledger/);
+      assert.doesNotMatch(readFileSync(calls, "utf8"), /pr comment/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
