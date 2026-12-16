@@ -146,7 +146,7 @@ test("config PR staging refuses links and submodule paths in the target checkout
   assert.equal(safeDestination(consumer, "factory.yaml"), join(consumer, "factory.yaml"));
 });
 
-test("bootstrap accepts the owner-approved change cap but never auto-merges a one-way door", async () => {
+test("bootstrap accepts the owner-approved change cap and steady-state two-way-door merges", async () => {
   const { setupProblems } = await import("../scripts/factory/doctor.mjs");
   const { loadConfig } = await import("../scripts/factory/config.mjs");
   const base = loadConfig();

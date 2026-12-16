@@ -1004,3 +1004,154 @@ process.exit(0);
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/** Slice a workflow step's `run: |` block by indentation. */
+function stepRun(text: string, name: string): string {
+  const at = text.indexOf(`- name: ${name}`);
+  assert.ok(at >= 0, `missing step: ${name}`);
+  const runAt = text.indexOf("run: |", at);
+  assert.ok(runAt >= 0, `step has no run block: ${name}`);
+  const rest = text.slice(runAt + "run: |\n".length);
+  const lines = rest.split("\n");
+  const indent = (lines[0].match(/^ */) ?? [""])[0].length;
+  const out: string[] = [];
+  for (const line of lines) {
+    const own = (line.match(/^ */) ?? [""])[0].length;
+    if (line.trim() !== "" && own < indent) break;
+    out.push(line.slice(indent));
+  }
+  return out.join("\n");
+}
+
+test("the round-budget workflow step distinguishes spent (exit 1 + signal) from ledger failures", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/factory-fix-loop.yml", import.meta.url), "utf8");
+  const run = stepRun(workflow, "Check the round budget");
+  const dir = mkdtempSync(join(tmpdir(), "factory-budget-step-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const calls = join(dir, "calls");
+    writeFileSync(join(bin, "node"), `#!/bin/sh
+printf '%s\\n' "node $*" >> "$CALLS"
+case "$*" in
+  *"--set"*)
+    printf '%s' "$SET_TEXT"
+    exit "$SET_EXIT" ;;
+  *)
+    printf '%s' "$CHECK_TEXT"
+    exit "$CHECK_EXIT" ;;
+esac
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "gh"), `#!/bin/sh
+printf '%s\\n' "gh $*" >> "$CALLS"
+exit 0
+`, { mode: 0o755 });
+    const execute = (env: Record<string, string>) => {
+      writeFileSync(calls, "");
+      const output = join(dir, "out");
+      writeFileSync(output, "");
+      const result = spawnSync("bash", ["-euc", run], {
+        cwd: dir, encoding: "utf8",
+        env: {
+          ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, GITHUB_OUTPUT: output,
+          GITHUB_REPOSITORY: "owner/repo", PR: "11", CHECK_EXIT: "0", CHECK_TEXT: "", SET_EXIT: "0", SET_TEXT: "",
+          ...env,
+        },
+      });
+      return { result, calls: readFileSync(calls, "utf8"), output: readFileSync(output, "utf8") };
+    };
+    const spent = execute({ CHECK_EXIT: "1", CHECK_TEXT: "Change 11: 3 of 3 Attempts used — budget spent" });
+    assert.equal(spent.result.status, 0, spent.result.stderr);
+    assert.match(spent.calls, /gh pr comment 11 --repo owner\/repo/);
+    assert.match(spent.calls, /three fix rounds are spent/);
+    assert.equal(spent.output, "run=false\n");
+    assert.doesNotMatch(spent.calls, /--set/);
+
+    const crash = execute({ CHECK_EXIT: "2", CHECK_TEXT: "HTTP 502" });
+    assert.equal(crash.result.status, 2, crash.result.stderr);
+    assert.doesNotMatch(crash.calls, /pr comment/);
+    assert.equal(crash.output, "");
+
+    const falseSpent = execute({ CHECK_EXIT: "1", CHECK_TEXT: "Change 11: 1 of 3 Attempts used" });
+    assert.notEqual(falseSpent.result.status, 0);
+    assert.doesNotMatch(falseSpent.calls, /pr comment/);
+    assert.equal(falseSpent.output, "");
+
+    const open = execute({ CHECK_EXIT: "0", CHECK_TEXT: "Change 11: 1 of 3 Attempts used" });
+    assert.equal(open.result.status, 0, open.result.stderr);
+    assert.equal(open.output, "run=true\n");
+    assert.match(open.calls, /attempt\.ts 11 review --set/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the technical-retry workflow path fails loudly on ledger exit >= 2 and retries only on exit 0", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/factory-fix-loop.yml", import.meta.url), "utf8");
+  const start = workflow.indexOf('kind="$(HANDOFF_DIR="$HANDOFF_DIR" node --input-type=module');
+  const end = workflow.indexOf('if [ ! -f "$HANDOFF_DIR/reply.md" ]; then', start + 1);
+  assert.ok(start > 0 && end > start);
+  const lineStart = workflow.lastIndexOf("\n", start) + 1;
+  const rawSlice = workflow.slice(lineStart, end);
+  const lines = rawSlice.split("\n");
+  const baseIndent = Math.min(...lines.filter((line) => line.trim() !== "").map((line) => (line.match(/^ */) ?? [""])[0].length));
+  const snippet = lines.map((line) => line.slice(baseIndent)).join("\n");
+  const dir = mkdtempSync(join(tmpdir(), "factory-retry-path-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const handoff = join(dir, ".factory-handoff");
+    mkdirSync(handoff, { recursive: true });
+    writeFileSync(join(handoff, "status"), "blocked\n");
+    const calls = join(dir, "calls");
+    writeFileSync(join(bin, "node"), `#!/bin/sh
+printf '%s\\n' "node $*" >> "$CALLS"
+case "$*" in
+  *attempt.ts*) exit "$ATTEMPT_EXIT" ;;
+  *refund-count.ts*) echo 0; exit 0 ;;
+  *--input-type=module*)
+    code="$(cat)"
+    case "$code" in
+      *writeFileSync*) printf '<!-- factory:block:technical -->\\nblocked\\n' > "$HANDOFF_DIR/decision.md" ;;
+      *) printf '%s\\n' "$KIND" ;;
+    esac ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "gh"), `#!/bin/sh
+printf '%s\\n' "gh $*" >> "$CALLS"
+case "$*" in
+  *"pr view"*) echo "head abc1234, mergeable=true" ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    const execute = (env: Record<string, string>) => {
+      writeFileSync(calls, "");
+      const result = spawnSync("bash", ["-euc", `set -euo pipefail\nif true; then\n${snippet}`], {
+        cwd: dir, encoding: "utf8",
+        env: {
+          ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, HANDOFF_DIR: handoff,
+          GITHUB_REPOSITORY: "owner/repo", GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "1",
+          PR: "11", KIND: "technical", ATTEMPT_EXIT: "0", ...env,
+        },
+      });
+      return { result, calls: readFileSync(calls, "utf8") };
+    };
+    const retry = execute({ ATTEMPT_EXIT: "0" });
+    assert.equal(retry.result.status, 0, retry.result.stderr);
+    assert.match(retry.calls, /gh pr comment 11 --repo owner\/repo --body-file/);
+    assert.doesNotMatch(retry.calls, /--add-label/);
+    assert.match(readFileSync(join(handoff, "decision.md"), "utf8"), /factory:retry/);
+
+    const fallthrough = execute({ ATTEMPT_EXIT: "1" });
+    assert.equal(fallthrough.result.status, 0, fallthrough.result.stderr);
+    assert.match(fallthrough.calls, /--add-label needs-human/);
+
+    const ledgerDown = execute({ ATTEMPT_EXIT: "2" });
+    assert.equal(ledgerDown.result.status, 2, ledgerDown.result.stderr);
+    assert.doesNotMatch(ledgerDown.calls, /pr comment/);
+    assert.doesNotMatch(ledgerDown.calls, /--add-label/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
