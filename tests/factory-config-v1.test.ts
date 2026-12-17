@@ -695,7 +695,7 @@ test("`version:` with no value and `version: \"0\"` load as legacy, like a missi
 test("a legacy file with a top-level modules: key says to switch to version 1", (context) => {
   const dir = mkdtempSync(join(tmpdir(), "factory-legacy-modules-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
-  const message = "modules: requires version: 1 at the top of factory.yaml; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file.";
+  const message = "modules: requires a version: 1 line in factory.yaml; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file.";
   for (const prefix of ["", "version:\n", "version: 0\n", 'version: "0"\n']) {
     writeFileSync(join(dir, "factory.yaml"), `${prefix}modules:\n  pullRequestReview: {}\n${legacyBody()}`);
     assert.throws(() => load(join(dir, "factory.yaml")), (error: Error) => error.message === message, JSON.stringify(prefix));

@@ -34,6 +34,13 @@ const exampleEnv = (example: string) => slugEnv(loadConfig(join(ROOT, example), 
 /** The converted file as the runtime loads it: normalized, then the environment applied. */
 const convertedFrom = (yaml: string, env: Record<string, string> = DOTFILES_ENV) => applyFactoryEnvOverrides(normalizeConfig(parseSimpleYaml(yaml)), env);
 
+/** The refusal when FACTORY_APP_SLUG is set to something other than the login the file declares. */
+const mismatch = (set: string, login: string, identity = "master") => {
+  const slug = login.replace(/\[bot\]$/, "");
+  return `FACTORY_APP_SLUG=${set} does not match identities.${identity}.login ${login}. Version 1 takes the login from FACTORY_APP_SLUG. ` +
+    `Run again with FACTORY_APP_SLUG=${slug} (and set the repository variable: gh variable set FACTORY_APP_SLUG --body ${slug})`;
+};
+
 function scratch(context: Context): string {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-convert-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -535,7 +542,8 @@ test("the plain conversion warns about nothing when the legacy file is already m
   assert.deepEqual(warnings, []);
   // The file states no runtime: version 1 writes the release's, and each value is a default (not a difference) the maintainer accepts.
   const report = equivalenceReport(loadFrom(minimal, {}), normalizeConfig(parseSimpleYaml(yaml)));
-  assert.deepEqual(report.differences, []);
+  // A role whose identity declares no login resolves none; the converted file acts as the release's bot.
+  assert.deepEqual(report.differences, ['roles.reviewer.login: legacy none, converted "mordecai-factory[bot]"']);
   assert.deepEqual(report.defaults, [
     "runtime.opencode: legacy none, converted \"2.4.5\"",
     "runtime.browser: legacy none, converted \"0.45.0\"",
@@ -659,7 +667,7 @@ test("Convocados without FACTORY_APP_SLUG is refused naming the login and the fi
   // someone-else, which is exactly the change of identity the gate exists to catch.
   const other = await run(dir, ["--migrate"], realMain, { FACTORY_APP_SLUG: "someone-else" });
   assert.equal(other.status, 2, other.out);
-  assert.ok(other.out.includes(`              ${message}\n`), other.out);
+  assert.ok(other.out.includes(`              ${mismatch("someone-else", "convocados-master[bot]")}\n`), other.out);
   assert.equal((await run(dir, ["--migrate", "--apply"], realMain, { FACTORY_APP_SLUG: "someone-else" })).status, 2);
   assert.equal(files(dir).config, read("examples/convocados.factory.yaml"), "nothing was written");
 
@@ -673,7 +681,7 @@ test("Convocados without FACTORY_APP_SLUG is refused naming the login and the fi
   const converted = convertedFrom(convertLegacy(raw).yaml, {});
   assert.equal(loginRefusal(raw, converted), message);
   assert.equal(loginRefusal(raw, convertedFrom(convertLegacy(raw).yaml, slugEnv("convocados-master[bot]"))), null);
-  assert.equal(loginRefusal(raw, convertedFrom(convertLegacy(raw).yaml, { FACTORY_APP_SLUG: "someone-else" })), message, "a wrong slug is refused");
+  assert.equal(loginRefusal(raw, convertedFrom(convertLegacy(raw).yaml, { FACTORY_APP_SLUG: "someone-else" })), mismatch("someone-else", "convocados-master[bot]"), "a wrong slug is refused");
   assert.ok(equivalenceDifferences(legacy, converted).some((line) => line.startsWith("roles.reviewer.login: legacy")));
 });
 
@@ -755,26 +763,31 @@ test("the login gate reads the login the file declares, for the roles it defines
   const message = "identities.master.login is acme-bot[bot]; version 1 takes the login from FACTORY_APP_SLUG. " +
     "Run again with FACTORY_APP_SLUG=acme-bot (and set the repository variable: gh variable set FACTORY_APP_SLUG --body acme-bot)";
   assert.equal(loginRefusal(raw, convertedFrom(yaml, slugEnv("acme-bot"))), null, "a matching slug converts although the file defines one role of nine");
-  assert.equal(loginRefusal(raw, convertedFrom(yaml, slugEnv("other-bot"))), message, "a wrong slug refuses, quoting the file's login and the slug to set");
+  assert.equal(loginRefusal(raw, convertedFrom(yaml, slugEnv("other-bot"))), mismatch("other-bot", "acme-bot[bot]"), "a wrong slug refuses, quoting the slug it was given, the file's login and the slug to set");
   assert.equal(loginRefusal(raw, convertedFrom(yaml, {})), message, "no slug: the release's own login is not the file's");
-  // A file that declares no login says nothing to compare.
-  assert.equal(loginRefusal({ identity: "master", roles: { reviewer: { permissions: REVIEWER } } }, convertedFrom(yaml, slugEnv("other-bot"))), null);
+  // A file that defines roles but declares no login for their identity cannot say who it is: it refuses, whatever the slug.
+  const undeclared = "identities.master.login is not declared; version 1 takes the login from FACTORY_APP_SLUG. Set FACTORY_APP_SLUG to your App slug and run again";
+  for (const env of [{}, slugEnv("other-bot")]) {
+    assert.equal(loginRefusal({ identity: "master", roles: { reviewer: { permissions: REVIEWER } } }, convertedFrom(yaml, env)), undeclared);
+  }
+  assert.equal(loginRefusal({ roles: { reviewer: { permissions: REVIEWER } }, identities: { master: {} } }, convertedFrom(yaml, {})), undeclared, "an identity without a login declares none");
+  assert.equal(loginRefusal({ identity: "ops", roles: { reviewer: { permissions: REVIEWER } } }, convertedFrom(yaml, {})), undeclared.replace("identities.master", "identities.ops"), "the refusal names the identity the role holds");
   // A file with no roles still declares its default identity's login (identities[raw.identity ?? "master"]): that is compared.
   for (const noRoles of [{ identities: { master: { login: "acme-bot[bot]" } }, roles: {} }, { identities: { master: { login: "acme-bot[bot]" } } }, { identity: "master", identities: { master: { login: "acme-bot[bot]" } }, roles: { notARole: {} } }]) {
-    assert.equal(loginRefusal(noRoles, convertedFrom(yaml, slugEnv("other-bot"))), message, JSON.stringify(noRoles));
+    assert.equal(loginRefusal(noRoles, convertedFrom(yaml, slugEnv("other-bot"))), mismatch("other-bot", "acme-bot[bot]"), JSON.stringify(noRoles));
     assert.equal(loginRefusal(noRoles, convertedFrom(yaml, slugEnv("acme-bot"))), null);
     assert.equal(loginRefusal(noRoles, convertedFrom(yaml, {})), message, "no slug: the release's own login is not the file's");
   }
-  assert.equal(loginRefusal({ roles: {} }, convertedFrom(yaml, slugEnv("other-bot"))), null, "no declared login, nothing to compare");
+  assert.equal(loginRefusal({ roles: {} }, convertedFrom(yaml, slugEnv("other-bot"))), null, "no roles and no declared login: nothing to compare");
 
   const dir = scratch(context);
   writeFileSync(join(dir, "factory.json"), JSON.stringify(raw));
   const matching = await run(dir, ["--migrate", "--accept-defaults"], realMain, slugEnv("acme-bot"));
   assert.equal(matching.status, 0, matching.err + matching.out);
-  for (const env of [{}, slugEnv("other-bot")]) {
+  for (const [env, text] of [[{}, message], [slugEnv("other-bot"), mismatch("other-bot", "acme-bot[bot]")]] as const) {
     const refused = await run(dir, ["--migrate", "--accept-defaults"], realMain, env);
     assert.equal(refused.status, 2, refused.out);
-    assert.ok(refused.out.includes(`              ${message}\n`), refused.out);
+    assert.ok(refused.out.includes(`              ${text}\n`), refused.out);
   }
 });
 
@@ -785,8 +798,8 @@ test("when only some of the roles a file defines would log in as someone else, t
   // Converted under acme-bot: the reviewer agrees, the implementer (declared as second-bot) does not.
   const converted = convertedFrom(convertLegacy(partialLegacy("acme-bot[bot]")).yaml, slugEnv("acme-bot"));
   const refusal = loginRefusal(raw, converted);
-  assert.ok(refusal?.startsWith("identities.second.login is second-bot[bot]; version 1 takes the login from FACTORY_APP_SLUG."), String(refusal));
-  assert.match(String(refusal), /FACTORY_APP_SLUG=second-bot \(/);
+  assert.equal(refusal, mismatch("acme-bot", "second-bot[bot]", "second"));
+  assert.match(String(refusal), /Run again with FACTORY_APP_SLUG=second-bot \(/);
   // And when every defined role agrees, nothing is refused.
   raw.roles.implementer = { permissions: { contents: "write" } };
   assert.equal(loginRefusal(raw, converted), null);
@@ -948,12 +961,13 @@ test("the login a file declares falls back to the file's default identity, raw.i
   const raw: any = { identity: "other", identities: { other: { login: "other-bot[bot]" }, master: { login: "master-bot[bot]" } }, roles: { reviewer: { permissions: REVIEWER } } };
   const yaml = convertLegacy({ ...partialLegacy("acme-bot[bot]") }).yaml;
   const refusal = loginRefusal(raw, convertedFrom(yaml, slugEnv("master-bot")));
-  assert.ok(refusal?.startsWith("identities.other.login is other-bot[bot];"), String(refusal));
-  assert.match(String(refusal), /FACTORY_APP_SLUG=other-bot \(/);
+  assert.equal(refusal, mismatch("master-bot", "other-bot[bot]", "other"));
+  assert.match(String(refusal), /Run again with FACTORY_APP_SLUG=other-bot \(/);
   assert.equal(loginRefusal(raw, convertedFrom(yaml, slugEnv("other-bot"))), null);
   // No identity key: master.
   delete raw.identity;
-  assert.ok(loginRefusal(raw, convertedFrom(yaml, slugEnv("other-bot")))?.startsWith("identities.master.login is master-bot[bot];"));
+  assert.equal(loginRefusal(raw, convertedFrom(yaml, slugEnv("other-bot"))), mismatch("other-bot", "master-bot[bot]"));
+  assert.ok(loginRefusal(raw, convertedFrom(yaml, {}))?.startsWith("identities.master.login is master-bot[bot];"), "no slug set: the declared login is stated first");
 });
 
 // ---- a file with no roles: its declared login is still the login ----
@@ -967,10 +981,10 @@ test("a legacy file that defines no role converts only under the slug of the log
   assert.match(matching.err, /no module is enabled/);
   const message = "identities.master.login is acme-bot[bot]; version 1 takes the login from FACTORY_APP_SLUG. " +
     "Run again with FACTORY_APP_SLUG=acme-bot (and set the repository variable: gh variable set FACTORY_APP_SLUG --body acme-bot)";
-  for (const env of [{}, slugEnv("other-bot")]) {
+  for (const [env, text] of [[{}, message], [slugEnv("other-bot"), mismatch("other-bot", "acme-bot[bot]")]] as const) {
     const refused = await run(dir, ["--migrate"], realMain, env);
     assert.equal(refused.status, 2, refused.out);
-    assert.ok(refused.out.includes(`              ${message}\n`), refused.out);
+    assert.ok(refused.out.includes(`              ${text}\n`), refused.out);
   }
 });
 
@@ -1026,4 +1040,117 @@ test("--migrate --apply prints the FACTORY_APP_SLUG variable to set when the leg
   assert.equal(applied.status, 0, applied.out + applied.err);
   assert.match(applied.out, /Nothing was committed\.\n$/);
   assert.doesNotMatch(applied.out, /Set the repository variable/);
+});
+
+// ---- the converter's refusals about the login (review round 10) ----
+
+test("a legacy file that defines roles but declares no login for its identity refuses with the fix, and the gate reports that legacy resolves none", async (context) => {
+  const raw = { owner: "acme", roles: { reviewer: { permissions: REVIEWER } } };
+  const message = "identities.master.login is not declared; version 1 takes the login from FACTORY_APP_SLUG. Set FACTORY_APP_SLUG to your App slug and run again";
+  const dir = scratch(context);
+  writeFileSync(join(dir, "factory.json"), JSON.stringify(raw));
+  for (const env of [{}, slugEnv("acme-bot")]) {
+    const refused = await run(dir, ["--migrate", "--accept-defaults"], realMain, env);
+    assert.equal(refused.status, 2, refused.out);
+    assert.ok(refused.out.includes(`              ${message}\n`), refused.out);
+    assert.doesNotMatch(refused.err, /TypeError|Cannot read/, "a missing identities map is a refusal, not a crash");
+    assert.equal((await run(dir, ["--migrate", "--apply", "--accept-defaults"], realMain, env)).status, 2);
+  }
+  assert.equal(readFileSync(join(dir, "factory.json"), "utf8"), JSON.stringify(raw), "nothing was written");
+  // The equivalence gate on its own: a role the legacy file defines resolves no login; the converted file does. A role it does not define is not compared.
+  const report = equivalenceReport(loadFrom(raw, {}), normalizeConfig(parseSimpleYaml(convertLegacy(raw).yaml)));
+  assert.ok(report.differences.includes('roles.reviewer.login: legacy none, converted "mordecai-factory[bot]"'), report.differences.join("\n"));
+  assert.ok(!report.differences.some((line) => line.startsWith("roles.implementer.login")), report.differences.join("\n"));
+});
+
+test("the example placeholder login your-app[bot] is refused without a runnable FACTORY_APP_SLUG command", async (context) => {
+  const message = "identities.master.login is the example placeholder your-app[bot]; replace it with your App's login first";
+  const raw = partialLegacy("your-app[bot]");
+  const yaml = convertLegacy(raw).yaml;
+  for (const env of [{}, slugEnv("other-bot")]) {
+    const refusal = loginRefusal(raw, convertedFrom(yaml, env));
+    assert.equal(refusal, message);
+    assert.doesNotMatch(String(refusal), /FACTORY_APP_SLUG=your-app/);
+  }
+  const dir = scratch(context);
+  writeFileSync(join(dir, "factory.yaml"), read("examples/dotfiles.factory.yaml"));
+  const refused = await run(dir, ["--migrate"], realMain, {});
+  assert.equal(refused.status, 2, refused.out);
+  assert.ok(refused.out.includes(`              ${message}\n`), refused.out);
+  assert.doesNotMatch(refused.out + refused.err, /FACTORY_APP_SLUG=your-app/);
+});
+
+test("a FACTORY_APP_SLUG that does not match says which slug it was and which login the file declares", () => {
+  const raw = partialLegacy("acme-bot[bot]");
+  const refusal = loginRefusal(raw, convertedFrom(convertLegacy(raw).yaml, slugEnv("other-bot")));
+  assert.ok(String(refusal).startsWith("FACTORY_APP_SLUG=other-bot does not match identities.master.login acme-bot[bot]."), String(refusal));
+  assert.ok(String(loginRefusal(raw, convertedFrom(convertLegacy(raw).yaml, {}))).startsWith("identities.master.login is acme-bot[bot];"), "no slug set: nothing to quote");
+});
+
+test("a legacy file with `identity:` null converts as master", () => {
+  const raw: any = { ...partialLegacy("acme-bot[bot]"), identity: null };
+  const { yaml } = convertLegacy(raw);
+  assert.equal(parseSimpleYaml(yaml).modules.pullRequestReview !== undefined, true);
+  const converted = convertedFrom(yaml, slugEnv("acme-bot"));
+  assert.equal(loginRefusal(raw, converted), null);
+  assert.equal(resolveRole(converted, "reviewer").identity, "master");
+});
+
+/** The converter of a copy of scripts/factory with one source line changed. */
+async function mutantConvert(context: Context, from: string, to: string): Promise<typeof import("../scripts/factory/sync/convert.mjs")> {
+  const copy = scratch(context);
+  cpSync(join(ROOT, "scripts/factory"), join(copy, "factory"), { recursive: true });
+  const path = join(copy, "factory/sync/convert.mjs");
+  const source = readFileSync(path, "utf8");
+  assert.ok(source.includes(from), `the line this mutant changes is still in convert.mjs: ${from}`);
+  writeFileSync(path, source.replace(from, to));
+  return (await import(pathToFileURL(path).href)) as any;
+}
+
+test("mutants: the undeclared-login refusal and the `legacy none` report each have a test that fails without them", async (context) => {
+  const raw = { owner: "acme", roles: { reviewer: { permissions: REVIEWER } } };
+  const yaml = convertLegacy(raw).yaml;
+  const undeclared = "identities.master.login is not declared; version 1 takes the login from FACTORY_APP_SLUG. Set FACTORY_APP_SLUG to your App slug and run again";
+  const refuses = (convert: { loginRefusal: typeof loginRefusal }) => convert.loginRefusal(raw, convertedFrom(yaml, {})) === undeclared;
+  const reports = (convert: { equivalenceReport: typeof equivalenceReport }) =>
+    convert.equivalenceReport(loadFrom(raw, {}), normalizeConfig(parseSimpleYaml(yaml))).differences.includes('roles.reviewer.login: legacy none, converted "mordecai-factory[bot]"');
+  const real = await import("../scripts/factory/sync/convert.mjs");
+  assert.equal(refuses(real), true);
+  assert.equal(reports(real), true);
+  // skip-undeclared: a role whose identity declares no login is passed over, as before.
+  assert.equal(refuses(await mutantConvert(context, "      if (roles.length > 0) {", "      if (false) {")), false);
+  // the `was !== undefined` guard: no login line for a role whose legacy login cannot be resolved.
+  assert.equal(reports(await mutantConvert(context, "if (was !== undefined || Object.hasOwn(legacy.roles ?? {}, role)) compare(", "if (was !== undefined) compare(")), false);
+  // the placeholder and the slug-set prefix.
+  const placeholder = partialLegacy("your-app[bot]");
+  const placeholderYaml = convertLegacy(placeholder).yaml;
+  const mutant = await mutantConvert(context, "if (declared.login === EXAMPLE_LOGIN) {", "if (false) {");
+  assert.doesNotMatch(String(mutant.loginRefusal(placeholder, convertedFrom(placeholderYaml, {}))), /example placeholder/);
+  const prefixed = await mutantConvert(context, "const slugSet = converted?.sources?.[\"identities.master.login\"] === \"env\";", "const slugSet = false;");
+  const acme = partialLegacy("acme-bot[bot]");
+  assert.doesNotMatch(String(prefixed.loginRefusal(acme, convertedFrom(convertLegacy(acme).yaml, slugEnv("other-bot")))), /^FACTORY_APP_SLUG=other-bot does not match/);
+});
+
+test("--migrate --apply prints the lines of what it did, the notes and the git status hint, not the plan block", async (context) => {
+  const dir = scratch(context);
+  writeFileSync(join(dir, "factory.yaml"), read("examples/convocados.factory.yaml"));
+  const plan = await run(dir, ["--migrate"]);
+  assert.match(plan.out, /^Migration plan \(nothing is committed\):$/m, "a plan still prints the plan block");
+  const apply = await run(dir, ["--migrate", "--apply"]);
+  assert.equal(apply.status, 0, apply.err);
+  assert.doesNotMatch(apply.out, /Migration plan|^-----$|Converted factory\.yaml:|^ {2}(convert|add) /m, apply.out);
+  const lines = apply.out.split("\n");
+  assert.ok(lines.includes("converted factory.yaml to version 1"), apply.out);
+  assert.ok(lines.includes("wrote .github/workflows/mordecai.yml"), apply.out);
+  assert.ok(lines.some((line) => line.startsWith("Copies compared against ")), "the pin note stays");
+  assert.ok(lines.includes("Conversion notes:") && lines.some((line) => /^ {2}- identities\.master\.login convocados-master\[bot\] is dropped/.test(line)), "the conversion notes stay");
+  assert.ok(lines.includes("Review `git status`, then commit. Nothing was committed."), apply.out);
+  assert.ok(lines.some((line) => line.startsWith("Set the repository variable so the bot login stays convocados-master[bot]")));
+  assert.ok(lines.indexOf("converted factory.yaml to version 1") > lines.findIndex((line) => line.startsWith("Copies compared against ")), "notes first, then the actions");
+  // A blocked plan with --apply still says why.
+  const blocked = scratch(context);
+  writeFileSync(join(blocked, "factory.yaml"), read("examples/dotfiles.factory.yaml"));
+  const refused = await run(blocked, ["--migrate", "--apply"], realMain, {});
+  assert.equal(refused.status, 2);
+  assert.match(refused.out, /^Migration plan/m);
 });

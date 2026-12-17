@@ -459,7 +459,7 @@ test("with no factory.yaml here, sync fails with exit 2 and never reads Mordecai
     const env = cleanEnv({ FACTORY_CONFIG: undefined });
     const result = spawnSync(process.execPath, [join(root, "bin/mordecai.mjs"), "sync", "--forge", "github", "--sha", SHA], { cwd: dir, env, encoding: "utf8" });
     assert.equal(result.status, 2);
-    assert.match(result.stderr, /No factory\.yaml in .+\. Run `mordecai init --module pullRequestReview --sha <commit> --runtime PATH` to start, or set FACTORY_CONFIG\./);
+    assert.match(result.stderr, /No factory\.yaml in .+\. Run `mordecai init --module pullRequestReview --sha <commit> --runtime PATH` \(PATH is a local clone of Cabeda\/mordecai; see docs\/tutorials\/review-your-first-pull-request\.md#pin-a-commit\) to start, or set FACTORY_CONFIG\./);
     assert.doesNotMatch(result.stderr, /ENOENT|Usage:/);
     assert.equal(existsSync(join(dir, ".github")), false);
   } finally {
@@ -493,7 +493,7 @@ test("copied factory-*.yml workflows block a plain sync unless --force; --check 
     writeFileSync(join(dir, ".github/workflows/factory-daily.yml"), "name: copy\n");
     writeFileSync(join(dir, ".github/workflows/ci.yml"), "name: CI\n");
     // factory-daily.yml belongs to dailyReview, which is not enabled: it is not a duplicate, so it is not in the message.
-    const message = "Found copied Mordecai workflows (factory-reviewer.yml). Writing mordecai.yml next to them would run reviews and delivery twice. Run `mordecai sync --migrate` to replace them, or pass --force.";
+    const message = "Found copied Mordecai workflows (factory-reviewer.yml). Writing mordecai.yml next to them would run pullRequestReview twice. Run `mordecai sync --migrate` to replace them, or pass --force.";
 
     const blocked = harnessNet(dir, ["pullRequestReview"]);
     assert.equal(await main(["--forge", "github", "--sha", SHA], blocked.io), 2);
@@ -540,7 +540,7 @@ test("--check exits 1 when copies of an enabled module's workflow exist, even wh
     assert.equal(await main(["--check", "--forge", "github"], idle.io), 0, "a copy of a module that is not enabled is the only thing running it");
 
     writeFileSync(join(dir, ".github/workflows/factory-reviewer.yml"), "name: copy\n");
-    const message = "Found copied Mordecai workflows (factory-reviewer.yml). Writing mordecai.yml next to them would run reviews and delivery twice. Run `mordecai sync --migrate` to replace them, or pass --force.";
+    const message = "Found copied Mordecai workflows (factory-reviewer.yml). Writing mordecai.yml next to them would run pullRequestReview twice. Run `mordecai sync --migrate` to replace them, or pass --force.";
     const dupes = harnessNet(dir, ["pullRequestReview"]);
     assert.equal(await main(["--check", "--forge", "github"], dupes.io), 1, dupes.err());
     assert.match(dupes.out(), /mordecai\.yml is up to date\./);
@@ -1027,4 +1027,73 @@ test("delivery always brings the review job its merge gate and repair loop dispa
   assert.match(text, /^  pull-request-review:$/m);
   assert.match(text, /^  delivery-fix-loop:$/m);
   assert.equal(githubWorkflow(modules(["delivery"]), pin), githubWorkflow(modules(["pullRequestReview", "delivery"]), pin));
+});
+
+// ---- review round 10: the copy refusal, the usage errors and --help ----
+
+test("a locally modified duplicate is not told to run --migrate: the refusal says to move the change into factory.yaml and delete the copy", async () => {
+  const dir = scratch();
+  try {
+    mkdirSync(join(dir, ".github/workflows"), { recursive: true });
+    writeFileSync(join(dir, ".github/workflows/factory-reviewer.yml"), "name: mine\n");
+    writeFileSync(join(dir, ".github/workflows/factory-issue.yml"), "name: upstream\n");
+    // delivery's copy matches the compared commit, the reviewer's does not.
+    const migrateSource = { read: async () => "name: upstream\n" };
+    const run = harnessNet(dir, ["pullRequestReview", "delivery"], { migrateSource });
+    assert.equal(await main(["--forge", "github", "--sha", SHA], run.io), 2);
+    const message = run.err().split("\n").find((line) => line.startsWith("mordecai sync: ")) ?? "";
+    assert.equal(
+      message,
+      "mordecai sync: Found copied Mordecai workflows (factory-issue.yml, factory-reviewer.yml). Writing mordecai.yml next to them would run pullRequestReview and delivery twice. " +
+        "factory-reviewer.yml is a modified copy of the pullRequestReview workflow; move your change into factory.yaml, then delete the copy (git rm factory-reviewer.yml), or disable the module. " +
+        "Run `mordecai sync --migrate` to replace factory-issue.yml. Or pass --force.",
+    );
+    // Only modified copies: --migrate is not suggested at all.
+    rmSync(join(dir, ".github/workflows/factory-issue.yml"));
+    const only = harnessNet(dir, ["pullRequestReview", "delivery"], { migrateSource });
+    assert.equal(await main(["--forge", "github", "--sha", SHA], only.io), 2);
+    assert.ok(only.err().includes(
+      "would run pullRequestReview twice. factory-reviewer.yml is a modified copy of the pullRequestReview workflow; move your change into factory.yaml, then delete the copy (git rm factory-reviewer.yml), or disable the module."), only.err());
+    assert.doesNotMatch(only.err(), /--migrate/);
+    assert.doesNotMatch(only.err(), /delivery/, "the refusal names only the duplicated modules");
+    // The same words as a warning under --check.
+    const check = harnessNet(dir, ["pullRequestReview"], { migrateSource });
+    await main(["--check", "--forge", "github", "--sha", SHA], check.io);
+    assert.match(check.err(), /^warning: Found copied .*is a modified copy of the pullRequestReview workflow/m);
+    // A copy identical to the compared commit, or one nobody can compare, keeps the --migrate advice.
+    writeFileSync(join(dir, ".github/workflows/factory-reviewer.yml"), "name: upstream\n");
+    const same = harnessNet(dir, ["pullRequestReview"], { migrateSource });
+    assert.equal(await main(["--forge", "github", "--sha", SHA], same.io), 2);
+    assert.match(same.err(), /would run pullRequestReview twice\. Run `mordecai sync --migrate` to replace them, or pass --force\./);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("sync suggests the closest flag for a mistyped one, before the usage block, and says nothing for a far one", async () => {
+  assert.throws(() => parseArgs(["--chek"]), /^Error: unknown option --chek\nDid you mean --check\?$/);
+  assert.throws(() => parseArgs(["--dry-ru"]), /Did you mean --dry-run\?/);
+  assert.throws(() => parseArgs(["--shaa", "x"]), /Did you mean --sha\?/);
+  assert.throws(() => parseArgs(["--nothing-like-it"]), (error: Error) => error.message === "unknown option --nothing-like-it");
+  const dir = scratch();
+  try {
+    const run = harnessNet(dir, ["pullRequestReview"]);
+    assert.equal(await main(["--migrat"], run.io), 2);
+    const text = run.err();
+    assert.ok(text.startsWith("mordecai sync: unknown option --migrat\nDid you mean --migrate?\n\nUsage: mordecai sync [options]"), text);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("sync --help ends with an Examples block of the three commands people run", async () => {
+  const dir = scratch();
+  try {
+    const run = harnessNet(dir, []);
+    assert.equal(await main(["--help"], run.io), 0);
+    assert.ok(run.out().endsWith(
+      "\nExamples:\n  mordecai sync --sha <commit> --runtime PATH\n  mordecai sync --check --sha <commit> --runtime PATH\n  mordecai sync --migrate --from vX.Y.Z --sha <commit> --runtime PATH\n"), run.out());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

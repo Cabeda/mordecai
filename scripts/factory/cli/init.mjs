@@ -37,6 +37,7 @@ import { RELEASE_DEFAULTS } from "../release-defaults.mjs";
 import * as enrollment from "../onboarding/enrollment.mjs";
 import { registerApp } from "../onboarding/github-app.mjs";
 import { DEFAULT_REPOSITORY, GITHUB_WORKFLOW_PATH } from "../sync/generate.mjs";
+import { parseErrorMessage } from "./flags.mjs";
 import { main as sync } from "../sync/cli.mjs";
 import { callableFiles, choosePin, defaultFetch, releaseTagOf } from "../sync/pin.mjs";
 import { defaultGit } from "../sync/release.mjs";
@@ -79,22 +80,21 @@ export class DetectionError extends UsageError {}
 /** A flag whose value cannot be used (a bad module, repository, App ID, tag or SHA): one line saying what to fix, no usage block. */
 export class ValueError extends DetectionError {}
 
+const INIT_OPTIONS = {
+  module: { type: "string", multiple: true }, repo: { type: "string" },
+  "app-id": { type: "string" }, "key-file": { type: "string" }, "create-app": { type: "boolean" },
+  name: { type: "string" }, organization: { type: "string" },
+  model: { type: "string" }, "model-key-file": { type: "string" }, "runtime-ref": { type: "string" },
+  sha: { type: "string" }, runtime: { type: "string" }, "no-verify-pin": { type: "boolean" },
+  rulesets: { type: "boolean" }, yes: { type: "boolean" }, "dry-run": { type: "boolean" }, help: { type: "boolean" },
+};
+
 export function parseInitArgs(argv) {
   let parsed;
   try {
-    parsed = parseArgs({
-      args: argv, allowPositionals: false,
-      options: {
-        module: { type: "string", multiple: true }, repo: { type: "string" },
-        "app-id": { type: "string" }, "key-file": { type: "string" }, "create-app": { type: "boolean" },
-        name: { type: "string" }, organization: { type: "string" },
-        model: { type: "string" }, "model-key-file": { type: "string" }, "runtime-ref": { type: "string" },
-        sha: { type: "string" }, runtime: { type: "string" }, "no-verify-pin": { type: "boolean" },
-        rulesets: { type: "boolean" }, yes: { type: "boolean" }, "dry-run": { type: "boolean" }, help: { type: "boolean" },
-      },
-    });
+    parsed = parseArgs({ args: argv, allowPositionals: false, options: INIT_OPTIONS });
   } catch (error) {
-    throw new UsageError(error.message);
+    throw new UsageError(parseErrorMessage(error, Object.keys(INIT_OPTIONS).map((name) => `--${name}`)));
   }
   const v = parsed.values;
   const options = {
@@ -618,6 +618,21 @@ export async function main(argv, io = {}) {
       const configured = status.ready ? configuredInputs({ repo, plan }) : undefined;
       out(renderPlan(plan, adoptionBody(plan, explainText), { notes, needed: missingInputs(options, configured), unsure: configured === undefined }));
       return 0;
+    }
+
+    // The shape of a factory.yaml in the working directory needs no gh: a legacy one is refused here exactly as a dry run refuses it.
+    const localYaml = join(io.cwd ?? process.cwd(), "factory.yaml");
+    if (existsSync(localYaml)) {
+      let judged;
+      try {
+        judged = judgeExistingConfig(readFileSync(localYaml, "utf8"), { repo, modules: INIT_MODULES.filter((name) => modules.includes(name)) });
+      } catch {
+        // An unreadable file is reported by the checks that follow, with gh to say what the repository has.
+      }
+      if (judged?.kind === "legacy") {
+        err(`${judged.message}\n`);
+        return 1;
+      }
     }
 
     // gh must be signed in before anything is read: say so in the one way every command does, with nothing changed.

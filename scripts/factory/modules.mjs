@@ -86,6 +86,27 @@ export const GRANTABLE_SCOPES = Object.freeze(["contents", "pull_requests", "iss
 
 /** The message for a scope outside the allowlist. */
 export const notGrantable = (scope) => `${scope} cannot be granted from factory.yaml (grantable scopes: ${GRANTABLE_SCOPES.join(", ")})`;
+/**
+ * Warnings for a legacy-shaped config (or parsed file) whose roles grant a scope outside the allowlist. A legacy file keeps
+ * its behaviour (the token action still requests the scope); version 1 and the conversion refuse it, so say so.
+ * @returns {string[]} messages ready to print
+ */
+export function legacyScopeWarnings(config) {
+  if (config?.version === 1 || (config?.version !== undefined && config.version !== null && config.version !== 0 && config.version !== "0")) return [];
+  const warnings = [];
+  const roles = config?.roles;
+  if (roles === null || typeof roles !== "object" || Array.isArray(roles)) return warnings;
+  for (const [role, entry] of Object.entries(roles)) {
+    const permissions = entry?.permissions;
+    if (permissions === null || typeof permissions !== "object" || Array.isArray(permissions)) continue;
+    for (const scope of Object.keys(permissions)) {
+      if (GRANTABLE_SCOPES.includes(scope)) continue;
+      warnings.push(`roles.${role}.permissions.${scope}: version 1 and conversion refuse this scope; Mordecai will still request it for this legacy file`);
+    }
+  }
+  return warnings;
+}
+
 const RESERVED_SECRET_PREFIXES = ["FACTORY_", "GITHUB_"];
 
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);

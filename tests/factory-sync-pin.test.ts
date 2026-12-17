@@ -496,7 +496,7 @@ test("--migrate reads a legacy-shaped factory.yaml that has modules: and plans a
 
   const plain = io();
   assert.equal(await main(["--forge", "github", "--sha", SHA], plain.io), 2);
-  assert.match(plain.err(), /modules: requires version: 1 at the top of factory\.yaml; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file\./);
+  assert.match(plain.err(), /modules: requires a version: 1 line in factory\.yaml; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file\./);
 
   const plan = io();
   assert.equal(await main(["--migrate", "--forge", "github", "--sha", SHA], plan.io), 0, plan.err());
@@ -534,7 +534,7 @@ test("--migrate on a factory.json that has modules: names factory.json and --app
 
   const plain = await realLoader(dir, []);
   assert.equal(plain.status, 2);
-  assert.match(plain.err, /modules: requires version: 1 at the top of factory\.json; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file\./);
+  assert.match(plain.err, /modules: requires a version: 1 line in factory\.json; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file\./);
   assert.doesNotMatch(plain.err, /factory\.yaml/);
 
   const plan = await realLoader(dir, ["--migrate"]);

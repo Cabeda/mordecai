@@ -32,8 +32,9 @@ import { applyFactoryEnvOverrides, configFileWarnings, customExpertWarnings, fin
 import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { normalizeConfig } from "../modules.mjs";
 import { RELEASE_DEFAULTS } from "../release-defaults.mjs";
+import { didYouMean } from "../cli/flags.mjs";
 import { ConversionRefused, classify, convertLegacy, declaredDefaultLogin, equivalenceReport, loginRefusal } from "./convert.mjs";
-import { applyPlan, createGitSource, planMigration, renderPlan } from "./migrate.mjs";
+import { applyPlan, createGitSource, planMigration, renderApplied, renderPlan } from "./migrate.mjs";
 import { TAG, callableFiles, choosePin, defaultFetch, releaseTagOf, resolveTag } from "./pin.mjs";
 import { COMMIT as SHA, defaultGit } from "./release.mjs";
 
@@ -68,6 +69,11 @@ const USAGE = `Usage: mordecai sync [options]
 Without a pin in the file, --sha or --upgrade, sync pins the newest vX.Y.Z release that accepts workflow_call
 (it looks through the newest five; if none does, pass --sha).
 Every pin is checked for workflow_call: with --runtime in that checkout, otherwise on raw.githubusercontent.com.
+
+Examples:
+  mordecai sync --sha <commit> --runtime PATH
+  mordecai sync --check --sha <commit> --runtime PATH
+  mordecai sync --migrate --from vX.Y.Z --sha <commit> --runtime PATH
 `;
 
 const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--accept-defaults", "--force", "--yes", "--allow-downgrade", "--no-verify-pin", "--help"]);
@@ -100,7 +106,8 @@ export function parseArgs(argv) {
         throw new UsageError("--runtime-ref is another name for --upgrade; pass one tag");
       } else options[flag.slice(2)] = value;
     } else {
-      throw new UsageError(`unknown option ${arg}`);
+      const suggestion = didYouMean(flag, [...BOOLEAN_FLAGS, ...VALUE_FLAGS]);
+      throw new UsageError(`unknown option ${arg}${suggestion ? `\n${suggestion}` : ""}`);
     }
   }
   if (options.forge !== undefined && !["github", "gitlab"].includes(options.forge)) throw new ValueError("--forge must be github or gitlab");
@@ -173,9 +180,9 @@ function convertConfiguration({ file, text, raw, env, acceptDefaults }) {
     return refused(error.issues.map((issue) => `${issue.path}: ${issue.message}`), error.hint);
   }
   const config = applyFactoryEnvOverrides(normalizeConfig(parseSimpleYaml(converted.yaml)), env);
-  const legacy = legacyConfigFrom(raw, env);
   const login = loginRefusal(raw, config);
   if (login !== null) return refused([login]);
+  const legacy = legacyConfigFrom(raw, env);
   const { differences, defaults } = equivalenceReport(legacy, config);
   const warnings = [...converted.warnings];
   if (extname(file) !== ".json" && /^\s*#|\s#/m.test(text)) warnings.push("comments are not carried over; git history keeps them");
@@ -239,22 +246,63 @@ async function loadModules(io, cwd, err, { migrate = false, acceptDefaults = fal
  * Copied `factory-*.yml` workflows (any a module's caller would replace) in the repository, split by whether the
  * module that owns them is enabled: an enabled module's copy would run twice next to mordecai.yml (`duplicates`);
  * a disabled module's copy is the only thing running that job and keeps its own triggers (`running`).
- * @returns {{ duplicates: string[], running: { module: string, files: string[] }[] }}
+ * `owners` maps each duplicate to the module that owns it.
+ * @returns {{ duplicates: string[], owners: Map<string, string>, running: { module: string, files: string[] }[] }}
  */
 function copiedWorkflows(cwd, modules) {
   const duplicates = [];
+  const owners = new Map();
   const running = new Map();
   for (const [module, definitions] of Object.entries(MODULE_WORKFLOWS)) {
     for (const { file } of definitions) {
       if (!existsSync(join(cwd, ".github/workflows", file))) continue;
-      if (modules[module]?.enabled === true) duplicates.push(file);
+      if (modules[module]?.enabled === true) {
+        duplicates.push(file);
+        owners.set(file, module);
+      }
       else running.set(module, [...(running.get(module) ?? []), file]);
     }
   }
   return {
     duplicates: [...new Set(duplicates)].sort(),
+    owners,
     running: [...running].map(([module, files]) => ({ module, files: files.sort() })),
   };
+}
+
+const listOf = (names) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]);
+
+/**
+ * The refusal for copied workflows of enabled modules. Where a source for the compared commit is at hand
+ * (`io.migrateSource`, or --runtime with the commit the file or --sha pins), a copy that differs from it is a modified
+ * copy: `--migrate` would keep it, so the message says what to do with it instead. Anywhere else a copy is not known to differ.
+ */
+async function duplicateMessage({ copies, cwd, options, io, existing, repository }) {
+  const sha = options.sha ?? existing.sha;
+  const source = io.migrateSource ?? (options.runtime && sha && SHA.test(sha) ? createGitSource({ runtime: options.runtime, repository, sha, run: io.run }) : null);
+  const modified = [];
+  try {
+    for (const file of source ? copies.duplicates : []) {
+      let upstream = null;
+      try {
+        upstream = await source.read(file);
+      } catch {
+        // A commit the checkout does not have says nothing about the copy.
+      }
+      if (upstream !== null && upstream !== readFileSync(join(cwd, ".github/workflows", file), "utf8")) modified.push(file);
+    }
+  } finally {
+    source?.dispose?.();
+  }
+  const rest = copies.duplicates.filter((file) => !modified.includes(file));
+  const owning = new Set(copies.duplicates.map((file) => copies.owners.get(file)));
+  const twice = listOf(Object.keys(MODULE_WORKFLOWS).filter((module) => owning.has(module)));
+  const lead = `Found copied Mordecai workflows (${copies.duplicates.join(", ")}). Writing mordecai.yml next to them would run ${twice} twice.`;
+  if (modified.length === 0) return `${lead} Run \`mordecai sync --migrate\` to replace them, or pass --force.`;
+  return [lead,
+    ...modified.map((file) => `${file} is a modified copy of the ${copies.owners.get(file)} workflow; move your change into factory.yaml, then delete the copy (git rm ${file}), or disable the module.`),
+    ...(rest.length > 0 ? [`Run \`mordecai sync --migrate\` to replace ${rest.join(", ")}.`] : []),
+    "Or pass --force."].join(" ");
 }
 
 function readIfExists(path) {
@@ -276,6 +324,11 @@ export async function main(argv, io = {}) {
     const forge = options.forge ?? detectForge(git, cwd);
     if (options.migrate && forge !== "github") throw new UsageError("--migrate only applies to GitHub workflows");
     const { modules, conversion } = await loadModules(io, cwd, err, { migrate: options.migrate === true, acceptDefaults: options.acceptDefaults === true });
+    const path = forge === "github" ? GITHUB_WORKFLOW_PATH : GITLAB_CI_PATH;
+    const file = join(cwd, path);
+    const current = readIfExists(file);
+    const existing = readExisting(current, forge);
+    const repository = existing.repository ?? DEFAULT_REPOSITORY;
     let duplicates = [];
     if (forge === "github" && !options.migrate) {
       const copies = copiedWorkflows(cwd, modules);
@@ -284,19 +337,12 @@ export async function main(argv, io = {}) {
       for (const { module, files } of copies.running) {
         err(`note: ${files.join(", ")} still ${files.length === 1 ? "runs" : "run"} on ${files.length === 1 ? "its" : "their"} own triggers (module ${module} is not enabled)\n`);
       }
-      if (copies.duplicates.length > 0) {
-        const message =
-          `Found copied Mordecai workflows (${copies.duplicates.join(", ")}). Writing mordecai.yml next to them would run reviews and delivery twice. ` +
-          "Run `mordecai sync --migrate` to replace them, or pass --force.";
-        if (!options.force && !options.check && !options.dryRun) throw new Error(message);
-        if (!options.force) err(`warning: ${message}\n`);
+      if (copies.duplicates.length > 0 && !options.force) {
+        const message = await duplicateMessage({ copies, cwd, options, io, existing, repository });
+        if (!options.check && !options.dryRun) throw new Error(message);
+        err(`warning: ${message}\n`);
       }
     }
-    const path = forge === "github" ? GITHUB_WORKFLOW_PATH : GITLAB_CI_PATH;
-    const file = join(cwd, path);
-    const current = readIfExists(file);
-    const existing = readExisting(current, forge);
-    const repository = existing.repository ?? DEFAULT_REPOSITORY;
     const chosen = io.verifiedPin ?? await choosePin({
       options, existing, git, err, repository,
       fetch: io.fetch ?? defaultFetch,
@@ -435,12 +481,17 @@ async function migrate({ options, io, cwd, out, git, modules, pin, conversion, g
       cwd, generated, modules, readUpstream: (name) => source.read(name),
       compared: options.from ? "the --from ref" : "the compared ref", conversion,
     });
-    out(renderPlan(plan, { notes }));
+    // A write says what it did; the plan block is for a run that writes nothing (and for one that cannot).
+    const writing = options.apply === true && !plan.blocked && !plan.nothing;
+    if (!writing) out(renderPlan(plan, { notes }));
     // A blocked plan is a failed one: exit 2, whether or not --apply was asked for.
     if (plan.blocked) throw new Error(`nothing was changed. ${plan.blocked}`);
     if (plan.nothing) return 0;
     if (options.apply) {
+      const applied = renderApplied(plan, { notes });
+      for (const line of applied.before) out(`${line}\n`);
       for (const line of applyPlan(plan, { cwd })) out(`${line}\n`);
+      if (applied.after.length > 0) out(`${applied.after.join("\n")}\n`);
       out("Review `git status`, then commit. Nothing was committed.\n");
       // The converted file has no identity: without the variable the bot would log in as the release default.
       const login = conversion?.action === "convert" ? conversion.declaredLogin : undefined;

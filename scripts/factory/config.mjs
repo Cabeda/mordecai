@@ -42,7 +42,7 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 /** No factory.yaml where a CLI command looked. Never falls back to the CLI's own checkout. */
 export class NoConfigError extends Error {
   constructor(cwd) {
-    super(`No factory.yaml in ${cwd}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` to start, or set FACTORY_CONFIG.`);
+    super(`No factory.yaml in ${cwd}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` (PATH is a local clone of Cabeda/mordecai; see docs/tutorials/review-your-first-pull-request.md#pin-a-commit) to start, or set FACTORY_CONFIG.`);
     this.name = "NoConfigError";
   }
 }
@@ -274,7 +274,7 @@ export function loadConfig(file, sourceEnv = env, options = {}) {
   // A `modules:` map in a file the loader reads as legacy would be dropped
   // without a word and replaced by what the legacy keys imply.
   if (isObject && Object.hasOwn(raw, "modules")) {
-    throw new Error(`modules: requires version: 1 at the top of ${basename(String(target))}; ${MIGRATE_HINT}.`);
+    throw new Error(`modules: requires a version: 1 line in ${basename(String(target))}; ${MIGRATE_HINT}.`);
   }
   const config = applyFactoryEnvOverrides(raw, sourceEnv);
   config.version = 0;

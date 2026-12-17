@@ -2,8 +2,9 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { parseErrorMessage } from "./cli/flags.mjs";
 import { buildManifest, installUrl, registerApp, registrationUrl, verifySharedApp } from "./onboarding/github-app.mjs";
-import { activate, doctor, enroll, enrollmentApp, enrollmentPlan, startSetupCheck } from "./onboarding/enrollment.mjs";
+import { GhAuthError, activate, doctor, enroll, enrollmentApp, enrollmentPlan, startSetupCheck } from "./onboarding/enrollment.mjs";
 
 const usage = `Mordecai
 
@@ -89,7 +90,11 @@ function parseCommandLine(args) {
       },
     });
   } catch (error) {
-    if (error?.code?.startsWith("ERR_PARSE_ARGS_")) throw new UsageError(`${error.message.split(". To specify")[0]}\n\n${usageFor(args)}`);
+    if (error?.code?.startsWith("ERR_PARSE_ARGS_")) {
+      // The flags the command being run documents, else every flag any command takes.
+      const usage = usageFor(args);
+      throw new UsageError(`${parseErrorMessage(error, [...new Set([...(usage.match(/--[a-z][a-z-]*/g) ?? []), "--help"])])}\n\n${usage}`);
+    }
     throw error;
   }
 }
@@ -181,5 +186,5 @@ async function main() {
   }
 }
 
-// A usage error is exit 2, as for init, try, sync and explain; anything else (gh, the network, a refused enrollment) is 1.
-main().catch((error) => { console.error(error.message); process.exitCode = error instanceof UsageError ? 2 : 1; });
+// A usage error and a gh that is not signed in are exit 2, as for init, try, sync and explain; anything else (the network, a refused enrollment) is 1.
+main().catch((error) => { console.error(error.message); process.exitCode = error instanceof UsageError || error instanceof GhAuthError ? 2 : 1; });

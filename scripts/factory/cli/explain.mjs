@@ -12,18 +12,18 @@
  * Mordecai's own checkout.
  *
  * Exit codes: 0 ok, 2 usage error (unknown flag, module or forge, a flag without
- * its value) or no factory.yaml here or a custom expert's instructions file is
- * missing, 1 unreadable or invalid configuration.
+ * its value), no factory.yaml here, a custom expert's instructions file that is missing, or an unreadable or invalid configuration.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { env } from "node:process";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { configFileWarnings, customExpertWarnings, findConfig, loadConfig, missingInstructionFiles, NOTHING_TO_RUN, NoConfigError } from "../config.mjs";
-import { MODULE_NAMES, rolesEnabledByOverrides } from "../modules.mjs";
+import { MODULE_NAMES, legacyScopeWarnings, rolesEnabledByOverrides } from "../modules.mjs";
 import { BUILTIN_EXPERTS } from "../release-defaults.mjs";
 import { GITHUB_WORKFLOW_PATH, MODULE_WORKFLOWS } from "../sync/generate.mjs";
 import { readExisting } from "../sync/cli.mjs";
+import { didYouMean } from "./flags.mjs";
 import { describeRelease } from "../sync/release.mjs";
 import { REQUIRED_CHECKS } from "../automerge-eligibility.ts";
 import { DIGEST_LABEL, EXPLORED_LABEL } from "../../daily-review/labels.mjs";
@@ -521,6 +521,8 @@ function usage() {
 `;
 }
 
+const EXPLAIN_FLAGS = ["--json", "--module", "--forge", "--app-id", "--app-slug", "--repo", "--help"];
+
 function parseArgs(argv) {
   const options = { json: false };
   for (let i = 0; i < argv.length; i += 1) {
@@ -540,7 +542,10 @@ function parseArgs(argv) {
     else if (flag === "--app-slug") options.appSlug = value();
     else if (flag === "--repo") value(); // accepted for the sake of `init`/`try` habits; explain describes the repository it runs in
     else if (flag === "--help" || flag === "-h") options.help = true;
-    else return { error: `Unknown argument: ${arg}` };
+    else {
+      const suggestion = didYouMean(flag, EXPLAIN_FLAGS);
+      return { error: `Unknown argument: ${arg}${suggestion ? `\n${suggestion}` : ""}` };
+    }
     if (missing !== undefined) return { error: `${missing} needs a value` };
   }
   return { options };
@@ -612,14 +617,14 @@ export async function main(argv = []) {
       return EX_NO_CONFIG;
     }
     process.stderr.write(`Cannot read ${configPath ?? "factory.yaml"}: ${error instanceof Error ? error.message : String(error)}\n`);
-    return 1;
+    return EX_NO_CONFIG;
   }
   const missing = missingInstructionFiles(config, cwd);
   if (missing.length > 0) {
     process.stderr.write(`${missing.join("\n")}\n`);
     return EX_NO_CONFIG;
   }
-  for (const message of [...customExpertWarnings(config), ...configFileWarnings(findConfig(undefined, env, { cwdOnly: true, cwd }))]) process.stderr.write(`warning: ${message}\n`);
+  for (const message of [...customExpertWarnings(config), ...legacyScopeWarnings(config), ...configFileWarnings(findConfig(undefined, env, { cwdOnly: true, cwd }))]) process.stderr.write(`warning: ${message}\n`);
   process.stdout.write(explain(config, { ...options, release: releaseLabel(), cli: true, pinned: pinnedRelease(cwd), configPath }));
   return 0;
 }

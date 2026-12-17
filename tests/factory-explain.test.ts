@@ -231,6 +231,19 @@ describe("mordecai explain custom experts", () => {
     assert.ok(text.includes("Custom experts and tools are validated but not run in this release."), text);
   });
 
+  it("does not list in the Experts row a custom expert named like a built-in that dailyReview.experts leaves out", () => {
+    const unlisted = normalizeConfig({
+      version: 1,
+      modules: { dailyReview: { experts: ["security"] } },
+      experts: { qa: { instructions: "docs/experts/qa.md" } },
+    });
+    const text = explain(unlisted, { release: RELEASE });
+    assert.match(text, /^ {2}Experts {6}security$/m);
+    assert.match(flat(text), /qa: custom, instructions docs\/experts\/qa\.md; not in dailyReview\.experts \(validated, not executed yet\)/);
+    // Listed, the same expert runs as the built-in.
+    assert.match(explain(normalizeConfig({ version: 1, modules: { dailyReview: { experts: ["security", "qa"] } }, experts: { qa: { instructions: "docs/experts/qa.md" } } }), { release: RELEASE }), /^ {2}Experts {6}security, qa$/m);
+  });
+
   it("says the daily review has nothing to run when every listed expert is custom, in explain and in the warnings", () => {
     const only = config(["api-compat", "billing"]);
     const text = flat(explain(only, { release: RELEASE }));
@@ -295,7 +308,7 @@ describe("mordecai explain CLI", () => {
         encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }),
       });
       assert.equal(result.status, 2);
-      assert.equal(result.stderr, `No factory.yaml in ${realpathSync(dir)}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` to start, or set FACTORY_CONFIG.\n`);
+      assert.equal(result.stderr, `No factory.yaml in ${realpathSync(dir)}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` (PATH is a local clone of Cabeda/mordecai; see docs/tutorials/review-your-first-pull-request.md#pin-a-commit) to start, or set FACTORY_CONFIG.\n`);
       assert.equal(result.stdout, "");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -358,17 +371,17 @@ describe("mordecai explain CLI", () => {
     const wrong = run(["--bogus"]);
     assert.equal(wrong.stderr, `Unknown argument: --bogus\n${help.stdout}`);
   });
-  it("exits 1 and names the file it could not read, as the user wrote it", (context) => {
+  it("exits 2 and names the file it could not read, as the user wrote it", (context) => {
     const dir = mkdtempSync(join(tmpdir(), "explain-bad-"));
     context.after(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(join(dir, "bad1.yaml"), "version: 9\n");
     const result = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], {
       encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: "./bad1.yaml" }),
     });
-    assert.equal(result.status, 1);
+    assert.equal(result.status, 2);
     assert.match(result.stderr, /^Cannot read \.\/bad1\.yaml: Unsupported factory config version: 9/);
     const missing = run([], join(ROOT, "tests/fixtures/explain/missing.yaml"));
-    assert.equal(missing.status, 1);
+    assert.equal(missing.status, 2);
     assert.match(missing.stderr, /^Cannot read .*tests\/fixtures\/explain\/missing\.yaml: ENOENT/);
     assert.doesNotMatch(missing.stderr, /factory\.yaml/);
   });

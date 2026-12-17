@@ -436,6 +436,8 @@ export function convertLegacy(rawLegacy) {
 
 // ---- the equivalence gate ----
 
+/** The login the shipped examples declare; it is not any App's. */
+const EXAMPLE_LOGIN = "your-app[bot]";
 const same = (a, b) => json(a ?? null) === json(b ?? null);
 const resolved = (config, role) => {
   try {
@@ -447,19 +449,19 @@ const resolved = (config, role) => {
 const loginOf = (config, role) => resolved(config, role)?.login;
 
 /**
- * The login a role holds in the file as written (its identity, else the file's default `raw.identity ?? "master"`),
- * before FACTORY_APP_SLUG; undefined when it has none. With no role, the file's default identity.
+ * The identity a role holds in the file as written (its own, else the file's default `raw.identity ?? "master"`) and the
+ * login that identity declares before FACTORY_APP_SLUG (undefined when it declares none). With no role, the default identity.
  */
 function declaredLogin(raw, role) {
   const entry = role !== undefined && isMap(raw.roles) ? raw.roles[role] : undefined;
   const identity = (isMap(entry) ? entry.identity : undefined) ?? raw.identity ?? "master";
   const login = isMap(raw.identities) && isMap(raw.identities[identity]) ? raw.identities[identity].login : undefined;
-  return typeof login === "string" ? { identity, login } : undefined;
+  return { identity, login: typeof login === "string" ? login : undefined };
 }
 
 /** The login the file's default identity declares (`identities[raw.identity ?? "master"].login`), or undefined. */
 export function declaredDefaultLogin(raw) {
-  return isMap(raw) ? declaredLogin(raw, undefined)?.login : undefined;
+  return isMap(raw) ? declaredLogin(raw, undefined).login : undefined;
 }
 
 /**
@@ -479,11 +481,25 @@ export function loginRefusal(raw, converted) {
   const compared = roles.length > 0
     ? roles.map((role) => [role, loginOf(converted, role)])
     : [[undefined, converted?.identities?.[converted?.identity]?.login]];
+  const slugSet = converted?.sources?.["identities.master.login"] === "env";
   for (const [role, login] of compared) {
     const declared = declaredLogin(raw, role);
-    if (declared === undefined || declared.login === login) continue;
+    if (declared.login === undefined) {
+      // A file that defines roles but gives their identity no login says nothing about who it is: version 1 cannot be told apart from another bot.
+      if (roles.length > 0) {
+        return `identities.${declared.identity}.login is not declared; version 1 takes the login from FACTORY_APP_SLUG. ` +
+          "Set FACTORY_APP_SLUG to your App slug and run again";
+      }
+      continue;
+    }
+    if (declared.login === login) continue;
+    // The shipped example's login belongs to no App: no slug is worth suggesting for it.
+    if (declared.login === EXAMPLE_LOGIN) {
+      return `identities.${declared.identity}.login is the example placeholder ${EXAMPLE_LOGIN}; replace it with your App's login first`;
+    }
     const slug = declared.login.replace(/\[bot\]$/, "");
-    return `identities.${declared.identity}.login is ${declared.login}; version 1 takes the login from FACTORY_APP_SLUG. ` +
+    const set = slugSet && typeof login === "string" ? `FACTORY_APP_SLUG=${login.replace(/\[bot\]$/, "")} does not match identities.${declared.identity}.login ${declared.login}. Version 1 takes the login from FACTORY_APP_SLUG. ` : "";
+    return set + (set ? "" : `identities.${declared.identity}.login is ${declared.login}; version 1 takes the login from FACTORY_APP_SLUG. `) +
       `Run again with FACTORY_APP_SLUG=${slug} (and set the repository variable: gh variable set FACTORY_APP_SLUG --body ${slug})`;
   }
   return null;
@@ -512,10 +528,9 @@ export function equivalenceReport(legacy, converted) {
     compare(`roles.${role}.enabled`, roleEnabled(legacy, role), roleEnabled(converted, role));
     compare(`roles.${role}.model`, legacy.roles?.[role]?.model, converted.roles[role].model);
     const [was, now] = [resolved(legacy, role), resolved(converted, role)];
-    if (was !== undefined) {
-      compare(`roles.${role}.identity`, was.identity, now?.identity);
-      compare(`roles.${role}.login`, was.login, now?.login);
-    }
+    if (was !== undefined) compare(`roles.${role}.identity`, was.identity, now?.identity);
+    // A role the legacy file defines whose identity declares no login resolves none: the converted one still acts as someone.
+    if (was !== undefined || Object.hasOwn(legacy.roles ?? {}, role)) compare(`roles.${role}.login`, was?.login, now?.login);
   }
 
   for (const name of MODULE_NAMES) compare(`modules.${name}.enabled`, legacy.modules?.[name]?.enabled === true, converted.modules[name].enabled === true);

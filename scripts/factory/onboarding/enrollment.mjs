@@ -8,6 +8,7 @@ import { BOOTSTRAP_SECRETS, DELIVERY_LABELS, FACTORY_ENVIRONMENTS, bootstrapInst
   moduleProblems, setupProblems } from "../doctor.mjs";
 import { applyFactoryEnvOverrides, loadConfig } from "../config.mjs";
 import { parseSimpleYaml } from "../factory-yaml.mjs";
+import { legacyScopeWarnings } from "../modules.mjs";
 import { APP_PERMISSIONS, appApi, appJwt, installationProblems, installationWarnings, installUrl } from "./github-app.mjs";
 
 const runtime = fileURLToPath(new URL("../../../", import.meta.url));
@@ -502,7 +503,10 @@ export function doctor(repo, { installationPermissions } = {}) {
   const found = bootstrapFindings(repo);
   if (found) throw new Error(bootstrapMigrationSteps(found, repo).join("\n"));
   const raw = fileContent(repo, "factory.yaml", info.default_branch);
-  if (raw !== null && parseSimpleYaml(raw)?.version === 1) {
+  const parsed = raw === null ? undefined : parseSimpleYaml(raw);
+  // A legacy file keeps working; say what version 1 and the conversion would refuse in it.
+  for (const message of legacyScopeWarnings(parsed)) console.warn(`warning: ${message}`);
+  if (parsed?.version === 1) {
     return moduleDoctor(repo, info.default_branch, raw, variables(repo), { installationPermissions });
   }
   repositoryInfo(repo);

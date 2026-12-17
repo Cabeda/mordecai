@@ -211,6 +211,24 @@ export function renderPlan(plan, { notes = [] } = {}) {
   return `${lines.join("\n")}\n`;
 }
 
+/**
+ * What `--migrate --apply` prints besides the lines of what it did: the notes before them (the pins), and after them
+ * what the plan block said that the maintainer still has to act on (conversion notes, copies that were kept). Not the plan itself.
+ */
+export function renderApplied(plan, { notes = [] } = {}) {
+  const before = [...plan.notes, ...notes];
+  const after = [];
+  const configuration = plan.configuration;
+  if (configuration?.warnings.length > 0) after.push("", "Conversion notes:", ...configuration.warnings.map((warning) => `  - ${warning}`));
+  if (configuration?.acceptedDefaults.length > 0) {
+    after.push("", `Release defaults the converted ${configuration.path} adds, because the legacy file omits them (accepted with --accept-defaults):`, ...configuration.acceptedDefaults.map((line) => `  - ${line}`));
+  }
+  if (plan.needsDecision.length > 0) {
+    after.push("", "Kept, needs your decision:", ...plan.needsDecision.map((item) => `  keep      ${item.path}  (${item.reason})`));
+  }
+  return { before, after };
+}
+
 /** Write the caller and delete identical copies. Returns what it did. */
 export function applyPlan(plan, { cwd }) {
   const done = [];

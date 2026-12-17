@@ -21,6 +21,7 @@ import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { normalizeConfig } from "../modules.mjs";
 import * as enrollment from "../onboarding/enrollment.mjs";
 import { GITHUB_WORKFLOW_PATH } from "../sync/generate.mjs";
+import { parseErrorMessage } from "./flags.mjs";
 import { ADOPTION_BRANCH, DetectionError, INIT_MODULES, ValueError, detectRepository } from "./init.mjs";
 
 const WORKFLOW_FILE = GITHUB_WORKFLOW_PATH.split("/").at(-1);
@@ -38,18 +39,17 @@ const USAGE = `Usage: mordecai try [options]
 
 class UsageError extends Error {}
 
+const TRY_OPTIONS = {
+  module: { type: "string" }, repo: { type: "string" }, pr: { type: "string" }, issue: { type: "string" },
+  "setup-run": { type: "string" }, yes: { type: "boolean" }, help: { type: "boolean" },
+};
+
 export function parseTryArgs(argv) {
   let parsed;
   try {
-    parsed = parseArgs({
-      args: argv, allowPositionals: false,
-      options: {
-        module: { type: "string" }, repo: { type: "string" }, pr: { type: "string" }, issue: { type: "string" },
-        "setup-run": { type: "string" }, yes: { type: "boolean" }, help: { type: "boolean" },
-      },
-    });
+    parsed = parseArgs({ args: argv, allowPositionals: false, options: TRY_OPTIONS });
   } catch (error) {
-    throw new UsageError(error.message);
+    throw new UsageError(parseErrorMessage(error, Object.keys(TRY_OPTIONS).map((name) => `--${name}`)));
   }
   const v = parsed.values;
   const options = { module: v.module, repo: v.repo, pr: v.pr, issue: v.issue, setupRun: v["setup-run"], yes: v.yes === true, help: v.help === true };
@@ -132,6 +132,21 @@ async function dispatch({ repo, job, inputs, io }) {
   return null;
 }
 
+/** The module `mordecai try` runs by default: one the maintainer chose, not one another module implies. */
+const defaultModule = (modules) => INIT_MODULES.find((name) => modules[name].enabled && !modules[name].impliedBy) ?? INIT_MODULES.find((name) => modules[name].enabled);
+
+/** The command that starts adoption again, as it must be typed: the first module factory.yaml enables (else pullRequestReview). */
+function initCommand(repo, raw) {
+  let module;
+  try {
+    const parsed = raw === null ? undefined : parseSimpleYaml(raw);
+    if (parsed?.version === 1) module = defaultModule(normalizeConfig(parsed).modules);
+  } catch {
+    // An unreadable factory.yaml names no module; the default stands.
+  }
+  return `mordecai init --module ${module ?? "pullRequestReview"} --repo ${repo} --sha <commit> --runtime PATH`;
+}
+
 /** @returns {Promise<number>} exit code */
 export async function main(argv, io = {}) {
   const out = io.stdout ?? ((text) => process.stdout.write(text));
@@ -149,7 +164,7 @@ export async function main(argv, io = {}) {
       const open = JSON.parse(enrollment.gh(["pr", "list", "--repo", repo, "--state", "open", "--head", ADOPTION_BRANCH, "--json", "url"]));
       err(open.length
         ? `The adoption pull request is not merged yet: ${open[0].url}\nMerge it, then run \`mordecai try\` again.\n`
-        : `${GITHUB_WORKFLOW_PATH} is not on ${branch}. Run \`mordecai init --repo ${repo}\`, merge its pull request, then run \`mordecai try\`.\n`);
+        : `${GITHUB_WORKFLOW_PATH} is not on ${branch}. Run \`${initCommand(repo, enrollment.fileContent(repo, "factory.yaml", branch))}\`, merge its pull request, then run \`mordecai try\`.\n`);
       return 1;
     }
     const raw = enrollment.fileContent(repo, "factory.yaml", branch);
@@ -159,8 +174,7 @@ export async function main(argv, io = {}) {
     }
     const { modules } = normalizeConfig(parseSimpleYaml(raw));
     // Default to a module the maintainer chose, not one another module implies.
-    const module = options.module ?? INIT_MODULES.find((name) => modules[name].enabled && !modules[name].impliedBy)
-      ?? INIT_MODULES.find((name) => modules[name].enabled);
+    const module = options.module ?? defaultModule(modules);
     if (!module || !modules[module].enabled) {
       err(`${module ?? "No module"} is not enabled in factory.yaml. Enabled: ${INIT_MODULES.filter((name) => modules[name].enabled).join(", ") || "none"}\n`);
       return 1;
@@ -168,7 +182,7 @@ export async function main(argv, io = {}) {
     const vars = enrollment.variables(repo);
     const missing = ["FACTORY_APP_ID", "FACTORY_APP_SLUG", "FACTORY_MODEL", "FACTORY_RUNTIME_SHA"].filter((name) => !vars[name]);
     if (missing.length) {
-      err(`${repo} is missing ${missing.join(", ")}. Run \`mordecai init --repo ${repo}\` again.\n`);
+      err(`${repo} is missing ${missing.join(", ")}. Run \`${initCommand(repo, raw)}\` again.\n`);
       return 1;
     }
 
