@@ -127,8 +127,8 @@ export async function planMigration({ cwd, generated, modules, readUpstream }) {
   };
 }
 
-export function renderPlan(plan) {
-  const lines = ["Migration plan (nothing is committed):", ""];
+export function renderPlan(plan, { notes = [] } = {}) {
+  const lines = ["Migration plan (nothing is committed):", ...notes, ""];
   lines.push(`  ${plan.workflow.action.padEnd(9)} ${plan.workflow.path}`);
   for (const item of plan.items.filter((entry) => entry.action === "delete")) {
     lines.push(`  delete    ${item.path}  (identical to the pinned ref; ${item.reason})`);

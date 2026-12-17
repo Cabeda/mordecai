@@ -14,7 +14,7 @@
       ],
       "identity": {
         "login": null,
-        "text": "the GitHub App configured by FACTORY_APP_SLUG",
+        "text": "not set yet (mordecai init configures it)",
         "appId": null
       },
       "model": {
@@ -40,7 +40,7 @@
       "timezone": "Europe/Lisbon",
       "identity": {
         "login": null,
-        "text": "the GitHub App configured by FACTORY_APP_SLUG",
+        "text": "not set yet (mordecai init configures it)",
         "appId": null
       },
       "model": {
@@ -111,7 +111,7 @@
       "intake": "advise",
       "identity": {
         "login": null,
-        "text": "the GitHub App configured by FACTORY_APP_SLUG",
+        "text": "not set yet (mordecai init configures it)",
         "appId": null
       },
       "model": {
@@ -149,7 +149,7 @@
       "recovery": "report",
       "identity": {
         "login": null,
-        "text": "the GitHub App configured by FACTORY_APP_SLUG",
+        "text": "not set yet (mordecai init configures it)",
         "appId": null
       },
       "publishes": "health reports; apps are never restarted"

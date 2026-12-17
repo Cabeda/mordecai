@@ -57,6 +57,12 @@ export interface PullRequestFacts {
   commitsBehindBase: number;
   labels: string[];
   checks: Check[];
+  /**
+   * Extra required check names from the configuration
+   * (`delivery.checks.required`). Additive: they are unioned with
+   * REQUIRED_CHECKS and can never remove a built-in one.
+   */
+  requiredChecks?: readonly string[];
 }
 
 /**
@@ -85,6 +91,11 @@ export const REQUIRED_CHECKS = [
   // and `gh pr merge` is then rejected by branch protection.
   "PR Links Issue",
 ] as const;
+
+/** The built-in required checks plus the configured ones, each once. Additive only. */
+export function requiredChecksFor(configured: readonly string[] | undefined): string[] {
+  return [...new Set([...REQUIRED_CHECKS, ...(configured ?? [])])];
+}
 
 export interface Verdict {
   eligible: boolean;
@@ -161,7 +172,7 @@ export function decideAutomerge(pr: PullRequestFacts): Verdict {
     );
   }
 
-  for (const required of REQUIRED_CHECKS) {
+  for (const required of requiredChecksFor(pr.requiredChecks)) {
     const check = pr.checks.find((c) => c.name === required);
     if (!check) {
       reasons.push(`required check "${required}" never ran`);
@@ -287,7 +298,7 @@ export function decideFactoryMerge(pr: FactoryFacts): Verdict {
     reasons.push(`is ${pr.commitsBehindBase} commit(s) ${BEHIND_BASE} — its CI proved nothing about the base it lands on`);
   }
 
-  for (const required of [...REQUIRED_CHECKS, "Factory Review"]) {
+  for (const required of [...requiredChecksFor(pr.requiredChecks), "Factory Review"]) {
     const check = latestCheck(pr.checks, required);
     if (!check) reasons.push(`required check "${required}" never ran`);
     else if (check.conclusion === null) reasons.push(`required check "${required}" has not completed`);

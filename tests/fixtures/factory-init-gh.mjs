@@ -23,7 +23,12 @@ appendFileSync(logFile, `${JSON.stringify(argv)}\n`);
 const repo = state.repo;
 const [command, sub] = argv;
 
-if (command === "repo" && sub === "view") {
+// state.signedOut: every call fails the way gh does with no account (`gh auth status` included).
+if (state.signedOut) fail("To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.");
+
+if (command === "auth" && sub === "status") {
+  print("github.com\n  Logged in to github.com account owner (keyring)");
+} else if (command === "repo" && sub === "view") {
   print({ nameWithOwner: repo });
 } else if (command === "repo" && sub === "clone") {
   execFileSync("git", ["clone", "--quiet", state.remote, argv[3], ...argv.slice(argv.indexOf("--") + 1)], { stdio: "ignore" });

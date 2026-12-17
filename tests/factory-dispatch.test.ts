@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -39,18 +39,25 @@ test("CLI prints target and run filter", () => {
   assert.equal(run("run-filter", "mordecai.yml"), "mordecai delivery-merge\n");
 });
 
-function wake(caller?: string) {
+/** Runs wake.sh against a recording gh; `script` is the wake.sh to run (default: the real one). The scratch directory is always removed. */
+function wake(caller?: string, script = "scripts/factory/wake.sh", prepare?: (dir: string) => string) {
   const dir = mkdtempSync(join(tmpdir(), "wake-"));
-  const log = join(dir, "argv.log");
-  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "$1" in run) echo 0;; esac\n`);
-  chmodSync(join(dir, "gh"), 0o755);
-  const env = cleanEnv({
-    PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r",
-    GITHUB_STEP_SUMMARY: "/dev/null", FACTORY_REF: "main",
-  });
-  if (caller) env.FACTORY_CALLER_WORKFLOW = caller;
-  const result = spawnSync("bash", ["scripts/factory/wake.sh"], { cwd: root, encoding: "utf8", env });
-  return { result, argv: readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("run list") || l.startsWith("workflow run")) };
+  try {
+    const log = join(dir, "argv.log");
+    writeFileSync(log, "");
+    writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "$1" in run) echo 0;; esac\n`);
+    chmodSync(join(dir, "gh"), 0o755);
+    const env = cleanEnv({
+      PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r",
+      GITHUB_STEP_SUMMARY: "/dev/null", FACTORY_REF: "main",
+    });
+    if (caller) env.FACTORY_CALLER_WORKFLOW = caller;
+    const result = spawnSync("bash", [prepare ? prepare(dir) : script], { cwd: root, encoding: "utf8", env });
+    const calls = readFileSync(log, "utf8").split("\n").filter(Boolean);
+    return { result, calls, argv: calls.filter((l) => l.startsWith("run list") || l.startsWith("workflow run")) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 test("wake.sh native mode is unchanged", () => {
@@ -66,4 +73,42 @@ test("wake.sh caller mode lists and dispatches the caller", () => {
   assert.ok(argv.includes("workflow run mordecai.yml --repo o/r --ref main -f job=pull-request-review"));
   assert.ok(argv.includes("workflow run mordecai.yml --repo o/r --ref main -f job=delivery-merge -f dry-run=false"));
   assert.ok(!argv.some((l) => l.includes("factory-")));
+});
+
+test("the CLI answers when reached through a symlink, as a consumer reaches the runtime", (context) => {
+  // .factory-runtime is a link to the runtime checkout; node reports the real path for the module and the link for argv[1].
+  const dir = mkdtempSync(join(tmpdir(), "dispatch-link-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  symlinkSync(root, join(dir, ".factory-runtime"));
+  const run = (mode: string, caller?: string) => spawnSync("node", [join(dir, ".factory-runtime/scripts/factory/dispatch.mjs"), mode, "factory-merge.yml"], {
+    cwd: dir, encoding: "utf8", env: cleanEnv({ FACTORY_CALLER_WORKFLOW: caller ?? "" }),
+  });
+  assert.deepEqual([run("target").status, run("target").stdout], [0, "factory-merge.yml\n"]);
+  assert.equal(run("target", "mordecai.yml").stdout, "mordecai.yml\t-f\tjob=delivery-merge\n");
+  assert.equal(run("run-filter", "mordecai.yml").stdout, "mordecai delivery-merge\n");
+  // A bad invocation is still reported, not silently ignored.
+  const bad = spawnSync("node", [join(dir, ".factory-runtime/scripts/factory/dispatch.mjs"), "target"], { cwd: dir, encoding: "utf8", env: cleanEnv() });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /usage: dispatch\.mjs/);
+});
+
+test("wake.sh run through a symlinked checkout still resolves its targets", (context) => {
+  // The same bug seen from the shell: `here` keeps the link, so dispatch.mjs ran as a link and printed nothing.
+  const dir = mkdtempSync(join(tmpdir(), "wake-link-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  symlinkSync(root, join(dir, "runtime"));
+  const { argv } = wake(undefined, join(dir, "runtime/scripts/factory/wake.sh"));
+  assert.ok(argv.includes("workflow run factory-reviewer.yml --repo o/r --ref main"), argv.join("\n"));
+});
+
+test("wake.sh treats an empty dispatch target as a hard error before it calls gh", () => {
+  const { result, calls } = wake(undefined, undefined, (dir) => {
+    // A copy whose dispatch.mjs answers nothing, as the symlink bug made the real one do.
+    copyFileSync(join(root, "scripts/factory/wake.sh"), join(dir, "wake.sh"));
+    writeFileSync(join(dir, "dispatch.mjs"), "// prints nothing, exits 0\n");
+    return join(dir, "wake.sh");
+  });
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.match(result.stderr, /no dispatch target for factory-/);
+  assert.deepEqual(calls, [], "no gh call of any kind");
 });

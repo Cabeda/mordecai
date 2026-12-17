@@ -31,10 +31,27 @@ if [ "${FACTORY_PAUSED:-}" = "true" ]; then
   exit 0
 fi
 
+# dispatch_target <workflow-file>: what to dispatch for it ("workflow<TAB>args..."). An
+# empty answer is a hard error: `gh workflow run ""` must never be the fallback.
+dispatch_target() {
+  local target
+  target="$(node "$here/dispatch.mjs" target "$1")" || return 1
+  if [ -z "${target%%$'\t'*}" ]; then
+    echo "no dispatch target for $1 (dispatch.mjs printed nothing); refusing to call gh" >&2
+    return 1
+  fi
+  printf '%s' "$target"
+}
+
+# Every workflow this script may dispatch resolves, before anything talks to GitHub.
+for known in factory-issue.yml factory-reviewer.yml factory-fix-loop.yml factory-merge.yml; do
+  dispatch_target "$known" > /dev/null || exit 1
+done
+
 # Runs that exist but have not started: a dispatch now would only queue behind them.
 waiting() {
   local target workflow run_name
-  target="$(node "$here/dispatch.mjs" target "$1")"
+  target="$(dispatch_target "$1")" || exit 1
   workflow="${target%%$'\t'*}"
   run_name="$(node "$here/dispatch.mjs" run-filter "$1")"
   if [ -z "$run_name" ]; then
@@ -52,7 +69,7 @@ gh_dispatch() {
   local file="$1" target workflow
   shift
   local -a extra=()
-  target="$(node "$here/dispatch.mjs" target "$file")"
+  target="$(dispatch_target "$file")" || exit 1
   workflow="${target%%$'\t'*}"
   if [ "$target" != "$workflow" ]; then
     IFS=$'\t' read -r -a extra <<< "${target#*$'\t'}"

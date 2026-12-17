@@ -17,6 +17,38 @@ const factoryEnvironments = FACTORY_ENVIRONMENTS;
 const scopedSecrets = BOOTSTRAP_SECRETS;
 const doctorFile = fileURLToPath(new URL("../doctor.mjs", import.meta.url));
 
+/** gh's own wording when no account is signed in (or the token is rejected). */
+const AUTH_FAILURE = /auth login|not logged in|not signed in|authentication (?:required|failed)|HTTP 401|bad credentials|requires authentication/i;
+
+export function isAuthFailure(text) {
+  return AUTH_FAILURE.test(String(text ?? ""));
+}
+
+/** The one message every command prints when gh cannot act for the user. `repo` may be unknown. */
+export function authMessage(repo, raw) {
+  const said = String(raw ?? "").replace(/\s+/g, " ").trim();
+  return `gh is not signed in. Run \`gh auth login\` as an administrator of ${repo ?? "the repository"}, then run this command again.` +
+    (said ? `\ngh said: ${said}` : "");
+}
+
+/** gh is not signed in. Raised by the gh runner for any call, whatever it was doing. */
+export class GhAuthError extends Error {
+  constructor(repo, raw) {
+    super(authMessage(repo, raw));
+    this.name = "GhAuthError";
+    this.repo = repo;
+    this.raw = raw;
+  }
+}
+
+/** The OWNER/REPO a gh call is about, when its arguments say so. */
+function repoOf(args) {
+  const flag = args.indexOf("--repo");
+  if (flag >= 0 && /^[\w-]+\/[\w.-]+$/.test(args[flag + 1] ?? "")) return args[flag + 1];
+  if (args[0] === "repo" && args[1] === "clone" && /^[\w-]+\/[\w.-]+$/.test(args[2] ?? "")) return args[2];
+  return args.map((arg) => /^repos\/([\w-]+\/[\w.-]+)/.exec(arg)?.[1]).find(Boolean);
+}
+
 export function gh(args, input) {
   try {
     return execFileSync("gh", args, {
@@ -24,8 +56,11 @@ export function gh(args, input) {
       env: { ...process.env, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1" },
     }).trim();
   } catch (error) {
-    if (args[0] === "secret") throw new Error(`GitHub rejected secret operation for ${args[2] ?? "the requested scope"}`);
     const detail = error.stderr?.toString("utf8").trim();
+    // Not signed in is the same problem on every call, so say it the same way.
+    // Secret operations never echo gh's text, which could sit next to a value.
+    if (isAuthFailure(detail)) throw new GhAuthError(repoOf(args), args[0] === "secret" ? undefined : detail);
+    if (args[0] === "secret") throw new Error(`GitHub rejected secret operation for ${args[2] ?? "the requested scope"}`);
     throw new Error(`gh ${args[0]} failed${detail ? `: ${detail}` : ""}`);
   }
 }

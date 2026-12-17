@@ -13,7 +13,10 @@
  *   gh pr diff N --repo R                     state.diff
  *   gh pr comment N --repo R --body TEXT      appends a comment by state.commentAuthor
  *   gh api --method POST repos/R/check-runs -f k=v ...   records a check run
- *   gh api repos/R/issues?...                 issues of the state (state filter, paging)
+ *   gh api [--paginate [--slurp]] repos/R/issues?...   issues of the state (state filter, paging). Like gh:
+ *                                             without --paginate one page (page/per_page, default 30); with it
+ *                                             every page from `page` on, printed one array per page, or with
+ *                                             --slurp as one array of the page arrays. --slurp alone is an error.
  *   gh api --method POST|PATCH repos/R/issues[/N] --input FILE   creates or edits an issue
  *
  * Writes are attributed to $FAKE_GH_AUTHOR.
@@ -90,6 +93,10 @@ if (group === "pr" && action === "view") {
     console.error("stub gh: api without a route");
     process.exit(1);
   }
+  if (options["--slurp"] && !options["--paginate"]) {
+    console.error("the `--paginate` option is required when using `--slurp`");
+    process.exit(1);
+  }
   if (method === "POST" && /^repos\/[^/]+\/[^/]+\/check-runs$/.test(route)) {
     state.checkRuns = [...(state.checkRuns ?? []), fields];
     save();
@@ -97,10 +104,17 @@ if (group === "pr" && action === "view") {
   } else if (method === "GET" && /^repos\/[^/]+\/[^/]+\/issues\?/.test(route)) {
     const url = new URL(`https://stub/${route}`);
     const want = url.searchParams.get("state");
-    const page = Number(url.searchParams.get("page") ?? 1);
+    const first = Number(url.searchParams.get("page") ?? 1);
     const per = Number(url.searchParams.get("per_page") ?? 30);
     const rows = (state.issues ?? []).filter((issue) => want === "all" || issue.state === want);
-    out(rows.slice((page - 1) * per, page * per));
+    const pages = [];
+    for (let page = first; ; page += 1) {
+      const chunk = rows.slice((page - 1) * per, page * per);
+      pages.push(chunk);
+      if (!options["--paginate"] || chunk.length < per) break;
+    }
+    if (options["--slurp"]) out(pages);
+    else for (const chunk of pages) out(chunk);
   } else if (method === "POST" && /^repos\/[^/]+\/[^/]+\/issues$/.test(route)) {
     state.next = state.next ?? 100;
     const number = state.next++;

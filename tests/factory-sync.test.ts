@@ -353,13 +353,20 @@ function harness(cwd: string, enabled: string[], extra: Record<string, unknown> 
   return { io, out: () => out.join(""), err: () => err.join(""), gitCalls };
 }
 
+/** The real git, for tests that build a --runtime checkout. */
+function realGit(args: string[], options: object = {}) {
+  const result = spawnSync("git", args, { encoding: "utf8", env: cleanEnv(), ...options });
+  return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
 test("sync writes the file once, then reports it up to date", async () => {
   const dir = scratch();
   try {
     const first = harness(dir, ["pullRequestReview"]);
     assert.equal(await main(["--forge", "github", "--sha", SHA], first.io), 0);
     const written = readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8");
-    assert.equal(written, githubWorkflow(modules(["pullRequestReview"]), pin));
+    // --sha names no tag: a `# <tag>` comment must name a tag that points at the commit, and none was looked up.
+    assert.equal(written, githubWorkflow(modules(["pullRequestReview"]), { sha: SHA }));
     assert.match(first.out(), /^--- \/dev\/null\n\+\+\+ b\/\.github\/workflows\/mordecai\.yml\n/);
     assert.match(first.out(), /wrote \.github\/workflows\/mordecai\.yml/);
 
@@ -442,18 +449,19 @@ test("with no factory.yaml here, sync fails with exit 2 and never reads Mordecai
   }
 });
 
-test("sync warns, without changing the exit code, about a custom expert whose instructions file is missing", async () => {
+test("a custom expert whose instructions file is missing is an error, and sync writes nothing", async () => {
   const dir = scratch();
   try {
     const config = { modules: modules(["dailyReview"]), customExperts: { architecture: { instructions: ".github/mordecai/architecture.md", tools: [] } } };
     const missing = harness(dir, ["dailyReview"], { loadConfig: () => config });
-    assert.equal(await main(["--forge", "github", "--sha", SHA], missing.io), 0);
-    assert.equal(missing.err(), "warning: experts.architecture.instructions: .github/mordecai/architecture.md does not exist; create it or correct the path\n");
+    assert.equal(await main(["--forge", "github", "--sha", SHA], missing.io), 2);
+    assert.equal(missing.err(), "mordecai sync: experts.architecture.instructions: .github/mordecai/architecture.md does not exist; create it or correct the path\n");
+    assert.equal(existsSync(join(dir, ".github/workflows/mordecai.yml")), false);
     mkdirSync(join(dir, ".github/mordecai"), { recursive: true });
     writeFileSync(join(dir, ".github/mordecai/architecture.md"), "# architecture\n");
     const present = harness(dir, ["dailyReview"], { loadConfig: () => config });
-    assert.equal(await main(["--forge", "github"], present.io), 0);
-    assert.equal(present.err(), "");
+    assert.equal(await main(["--forge", "github", "--sha", SHA], present.io), 0);
+    assert.doesNotMatch(present.err(), /instructions/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -483,7 +491,7 @@ test("copied factory-*.yml workflows block a plain sync unless --force; --check 
 
     const forced = harness(dir, ["pullRequestReview"]);
     assert.equal(await main(["--forge", "github", "--sha", SHA, "--force"], forced.io), 0);
-    assert.equal(forced.err(), "");
+    assert.doesNotMatch(forced.err(), /warning/);
     assert.equal(existsSync(join(dir, ".github/workflows/mordecai.yml")), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -601,8 +609,9 @@ test("workflow_run names given once are remembered by the file", async () => {
     assert.deepEqual(readExisting(readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"), "github"), {
       repository: "Cabeda/mordecai",
       sha: SHA,
-      tag: "v1.6.0",
+      tag: undefined,
       ci: ["Build"],
+      modules: ["pullRequestReview", "delivery"],
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -682,7 +691,7 @@ test("gitlab sync prints the pipeline schedule to create and never applies it", 
 
 test("gitlab pin is reused from the generated file", () => {
   const text = gitlabCi(modules(["pullRequestReview"]), pin);
-  assert.deepEqual(readExisting(text, "gitlab"), { host: "gitlab.com", project: "cabeda/mordecai", sha: SHA, tag: "v1.6.0" });
+  assert.deepEqual(readExisting(text, "gitlab"), { host: "gitlab.com", project: "cabeda/mordecai", sha: SHA, tag: "v1.6.0", modules: ["pullRequestReview"] });
 });
 
 test("component templates keep to the catalog layout and the generator's rules", () => {
@@ -748,7 +757,7 @@ test("migrate --apply writes the caller, deletes identical copies and nothing el
     assert.match(run.out(), /wrote \.github\/workflows\/mordecai\.yml/);
     assert.match(run.out(), /deleted \.github\/workflows\/factory-reviewer\.yml/);
     assert.deepEqual(readdirSync(join(dir, ".github/workflows")).sort(), ["ci.yml", "factory-issue.yml", "factory-janitor.yml", "factory-setup.yml", "mordecai.yml"]);
-    assert.equal(readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"), githubWorkflow(modules(["pullRequestReview"]), pin));
+    assert.equal(readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"), githubWorkflow(modules(["pullRequestReview"]), { sha: SHA }));
 
     // A second run has nothing left to delete.
     const again = harness(dir, ["pullRequestReview"], { migrateSource });
@@ -800,14 +809,14 @@ test("migrate reads the pinned files from a git checkout", async () => {
     git("add", ".");
     git("commit", "--quiet", "-m", "pin");
     const sha = git("rev-parse", "HEAD");
-    const run = harness(dir, ["pullRequestReview"]);
+    const run = harness(dir, ["pullRequestReview"], { git: realGit });
     assert.equal(await main(["--migrate", "--forge", "github", "--sha", sha, "--runtime", runtime], run.io), 0);
     assert.match(run.out(), /delete    \.github\/workflows\/factory-reviewer\.yml/);
     assert.match(run.out(), /factory-setup\.yml  \(not present in Mordecai at the pinned ref\)/);
 
-    const missing = harness(dir, ["pullRequestReview"]);
+    const missing = harness(dir, ["pullRequestReview"], { git: realGit });
     assert.equal(await main(["--migrate", "--forge", "github", "--sha", SHA, "--runtime", runtime], missing.io), 2);
-    assert.match(missing.err(), /is not in the Mordecai checkout/);
+    assert.equal(missing.err(), `mordecai sync: --sha ${SHA} is not a commit in --runtime ${runtime}\n`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(runtime, { recursive: true, force: true });

@@ -3,15 +3,18 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import { loadConfig } from "../scripts/factory/config.mjs";
-import { describeCron, explain } from "../scripts/factory/cli/explain.mjs";
+import { describeCron, explain, schedulesOf } from "../scripts/factory/cli/explain.mjs";
 import { githubWorkflow, MODULE_WORKFLOWS } from "../scripts/factory/sync/generate.mjs";
 import { DIGEST_LABEL, EXPLORED_LABEL } from "../scripts/daily-review/labels.mjs";
 import * as publisher from "../scripts/daily-review/lib.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { cleanEnv } from "./fixtures/clean-env.ts";
+import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
+
+// loadConfig runs in-process here; a shell's FACTORY_* must not steer it.
+after(scrubProcessEnv());
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const GOLDEN = join(ROOT, "tests/fixtures/explain");
@@ -20,6 +23,7 @@ const REVIEW_ONLY = join(ROOT, "examples/v1/review-only.factory.yaml");
 const FULL = join(ROOT, "examples/v1/full.factory.yaml");
 const CONVOCADOS = join(ROOT, "examples/v1/convocados.factory.yaml");
 const LEGACY = join(ROOT, "examples/convocados.factory.yaml");
+const LEGACY_WITHOUT_OPERATIONS = join(ROOT, "examples/dotfiles.factory.yaml");
 
 type Options = { module?: string; json?: boolean; appSlug?: string; appId?: string; forge?: string };
 
@@ -155,6 +159,34 @@ describe("mordecai explain", () => {
   });
 });
 
+describe("mordecai explain wording", () => {
+  it("never names the variable when the identity is not set yet", () => {
+    for (const text of [render(REVIEW_ONLY), explain(loadConfig(REVIEW_ONLY, {}), { release: RELEASE, json: true })]) {
+      assert.match(text, /not set yet \(mordecai init configures it\)/);
+      assert.doesNotMatch(text, /FACTORY_APP_SLUG/);
+    }
+  });
+  it("tells a legacy file to switch to version 1 before enabling a module", () => {
+    const legacy = render(LEGACY_WITHOUT_OPERATIONS).replace(/\s+/g, " ");
+    assert.match(legacy, /operations disabled \(switch to version: 1 first \(mordecai sync --migrate\), then add `operations: \{ url: https:\/\/example\.com\/health \}` under modules\)/);
+    const v1 = render(REVIEW_ONLY).replace(/\s+/g, " ");
+    assert.match(v1, /operations disabled \(add `operations: \{ url: https:\/\/example\.com\/health \}` under modules\)/);
+    assert.doesNotMatch(v1, /switch to version/);
+  });
+  it("gives a fixed workflow cron no time zone, and a module's own schedule its zone", () => {
+    const view = { schedule: "0 8 * * 1-5", timezone: "Europe/Lisbon" };
+    // pullRequestReview's cron is fixed: the module's time zone is not its zone.
+    assert.deepEqual(schedulesOf("pullRequestReview", view), [
+      { cron: "*/30 * * * *", timezone: undefined, text: "every 30 minutes" },
+    ]);
+    // dailyReview's schedule is the module's own.
+    assert.deepEqual(schedulesOf("dailyReview", view), [
+      { cron: "0 8 * * 1-5", timezone: "Europe/Lisbon", text: "Monday to Friday at 08:00 (Europe/Lisbon)" },
+    ]);
+    assert.deepEqual(schedulesOf("delivery", view).filter((entry) => entry.timezone !== undefined), []);
+  });
+});
+
 describe("mordecai explain CLI", () => {
   const run = (args: string[], config = REVIEW_ONLY) =>
     spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs"), ...args], {
@@ -180,25 +212,25 @@ describe("mordecai explain CLI", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  it("prints the resolved config path, relative to the working directory, and warns about missing instructions", () => {
+  it("prints the resolved config path, relative to the working directory, and refuses a missing instructions file", (context) => {
     const dir = mkdtempSync(join(tmpdir(), "explain-here-"));
-    try {
-      writeFileSync(join(dir, "factory.yaml"), readFileSync(FULL, "utf8"));
-      const result = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], {
-        encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }),
-      });
-      assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stdout, /^Mordecai v[\d.]+ · factory\.yaml v1\nConfig: factory\.yaml\n/);
-      assert.equal(result.stderr, "warning: experts.architecture.instructions: .github/mordecai/architecture.md does not exist; create it or correct the path\n");
-      mkdirSync(join(dir, ".github/mordecai"), { recursive: true });
-      writeFileSync(join(dir, ".github/mordecai/architecture.md"), "# architecture\n");
-      const again = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], {
-        encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }),
-      });
-      assert.equal(again.stderr, "");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    context.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "factory.yaml"), readFileSync(FULL, "utf8"));
+    const explainHere = () => spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], {
+      encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }),
+    });
+    const missing = explainHere();
+    assert.equal(missing.status, 2);
+    assert.equal(missing.stdout, "");
+    assert.equal(missing.stderr, "experts.architecture.instructions: .github/mordecai/architecture.md does not exist; create it or correct the path\n");
+
+    mkdirSync(join(dir, ".github/mordecai"), { recursive: true });
+    writeFileSync(join(dir, ".github/mordecai/architecture.md"), "# architecture\n");
+    const again = explainHere();
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stdout, /^Mordecai v[\d.]+ · factory\.yaml v1\nConfig: factory\.yaml\n/);
+    // architecture is selected and defined by the file: it is a custom expert, validated but not run.
+    assert.equal(again.stderr, "warning: dailyReview.experts: architecture is a custom expert; custom experts are validated but not run in this release\n");
   });
   it("exits 64 and lists the modules for an unknown module", () => {
     const result = run(["--module", "nope"]);
@@ -208,9 +240,18 @@ describe("mordecai explain CLI", () => {
   it("exits 64 for an unknown flag", () => {
     assert.equal(run(["--bogus"]).status, 64);
   });
-  it("exits 1 when the config cannot be read", () => {
-    const result = run([], join(ROOT, "tests/fixtures/explain/missing.yaml"));
+  it("exits 1 and names the file it could not read, as the user wrote it", (context) => {
+    const dir = mkdtempSync(join(tmpdir(), "explain-bad-"));
+    context.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "bad1.yaml"), "version: 9\n");
+    const result = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], {
+      encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: "./bad1.yaml" }),
+    });
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /Cannot read factory\.yaml/);
+    assert.match(result.stderr, /^Cannot read \.\/bad1\.yaml: Unsupported factory config version: 9/);
+    const missing = run([], join(ROOT, "tests/fixtures/explain/missing.yaml"));
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /^Cannot read .*tests\/fixtures\/explain\/missing\.yaml: ENOENT/);
+    assert.doesNotMatch(missing.stderr, /factory\.yaml/);
   });
 });

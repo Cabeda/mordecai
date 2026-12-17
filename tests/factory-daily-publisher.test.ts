@@ -388,6 +388,11 @@ test("resolvePublishMode: an empty flag defers to dailyReview.publish, then dige
   assert.equal(resolvePublishMode("preview", {}, config), "preview");
   assert.equal(resolvePublishMode(undefined, { FACTORY_DAILY_PUBLISH: "  " }, config), "issue");
   assert.equal(resolvePublishMode(undefined, {}, undefined), "digest");
+  // A non-empty FACTORY_DAILY_PUBLISH beats the configured mode; the flag beats both.
+  assert.equal(resolvePublishMode(undefined, { FACTORY_DAILY_PUBLISH: "preview" }, config), "preview");
+  assert.equal(resolvePublishMode(undefined, { FACTORY_DAILY_PUBLISH: " digest " }, config), "digest");
+  assert.equal(resolvePublishMode("issue", { FACTORY_DAILY_PUBLISH: "preview" }, config), "issue");
+  assert.equal(resolvePublishMode("preview", { FACTORY_DAILY_PUBLISH: "digest" }, undefined), "preview");
   assert.throws(() => resolvePublishMode(undefined, {}, { modules: { dailyReview: { publish: "email" } } }), /Invalid --publish/);
 });
 

@@ -153,7 +153,12 @@ jobs:
       - name: Resolve the publication mode
         id: mode
         run: |
-          mode=$(node --input-type=module -e "import { resolvePublishMode, tryLoadConfig } from './scripts/daily-review/lib.mjs'; process.stdout.write(resolvePublishMode(process.env.PUBLISH_FLAG?.trim() || undefined, process.env, tryLoadConfig(process.env)))")
+          # A configuration that cannot be loaded stops the run: falling back to
+          # digest would publish where the file may say preview.
+          mode=$(node --input-type=module -e "import { loadConfig } from './scripts/factory/config.mjs'; import { resolvePublishMode } from './scripts/daily-review/lib.mjs'; process.stdout.write(resolvePublishMode(process.env.PUBLISH_FLAG?.trim() || undefined, process.env, loadConfig(undefined, process.env)))") || {
+            echo "::error title=Daily publish::the factory configuration could not be loaded, so the publication mode was not resolved"
+            exit 1
+          }
           case "$mode" in
             preview|digest|issue) ;;
             *) echo "::error title=Daily publish::unknown publication mode; expected preview, digest or issue"; exit 1 ;;

@@ -189,9 +189,10 @@ export function adoptionBody(plan, explainText, checks) {
   return `${lines.join("\n")}\n`;
 }
 
-export function renderPlan(plan, body, { dryRun = true } = {}) {
+export function renderPlan(plan, body, { dryRun = true, notes = [] } = {}) {
   return [
-    dryRun ? `mordecai init (dry run) for ${plan.repo}: nothing was changed.` : `mordecai init will set up ${plan.repo}:`, "",
+    dryRun ? `mordecai init (dry run) for ${plan.repo}: nothing was changed.` : `mordecai init will set up ${plan.repo}:`,
+    ...notes, "",
     `Modules: ${list(plan.modules)}`,
     `GitHub App permissions requested: ${list(permissionList(plan.permissions))}`,
     `Model: ${plan.model} (key stored as ${plan.secrets["factory-model"][0]})`,
@@ -243,15 +244,31 @@ export function githubRepoFromRemote(url) {
  */
 export function detectRepository({ gh = enrollment.gh, origin = gitOrigin } = {}) {
   let reason;
+  let said;
   try {
     return JSON.parse(gh(["repo", "view", "--json", "nameWithOwner"])).nameWithOwner;
   } catch (error) {
     reason = error instanceof Error ? error.message : String(error);
+    said = error instanceof enrollment.GhAuthError ? error.raw : reason.replace(/^gh \w+ failed:\s*/, "");
   }
   const fromRemote = githubRepoFromRemote(origin());
   if (fromRemote) return fromRemote;
-  const auth = /auth login|not logged in|authentication/i.test(reason) ? " Run gh auth login." : "";
-  throw new DetectionError(`Could not detect the repository (${reason}).${auth} Or pass --repo OWNER/REPO.`);
+  // Not signed in is the same message every command prints; gh's own text follows it.
+  if (enrollment.isAuthFailure(reason)) {
+    const [first, ...rest] = enrollment.authMessage(undefined, said).split("\n");
+    throw new DetectionError([first, "Or pass --repo OWNER/REPO.", ...rest].join("\n"));
+  }
+  throw new DetectionError(`Could not detect the repository (${reason}). Or pass --repo OWNER/REPO.`);
+}
+
+/** Whether `gh auth status` succeeds. Any failure, including a missing gh, means a real run cannot proceed. */
+function ghReady() {
+  try {
+    enrollment.gh(["auth", "status"]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function defaultRepository() {
@@ -310,7 +327,7 @@ function openAdoptionPullRequest(repo) {
   return open[0]?.url ?? null;
 }
 
-async function createAdoptionPullRequest({ repo, branch, plan, writeConfig, sha, app, io, checks }) {
+async function createAdoptionPullRequest({ repo, branch, plan, writeConfig, sha, shaIsRef, app, io, checks }) {
   const directory = mkdtempSync(join(tmpdir(), "mordecai-init-"));
   const cwd = join(directory, "consumer");
   try {
@@ -318,7 +335,8 @@ async function createAdoptionPullRequest({ repo, branch, plan, writeConfig, sha,
     enrollment.git(cwd, ["switch", "--create", ADOPTION_BRANCH]);
     if (writeConfig) writeFileSync(join(cwd, "factory.yaml"), plan.factoryYaml, { flag: "wx" });
     let diagnostics = "";
-    const code = await sync(["--forge", "github", "--sha", sha], {
+    // The tag comment is only honest when the commit was resolved from that tag.
+    const code = await sync(["--forge", "github", "--sha", sha, ...(shaIsRef ? ["--upgrade", plan.runtimeRef] : [])], {
       cwd, stdout: () => {}, stderr: (text) => { diagnostics += text; }, packageTag: () => plan.runtimeRef,
       git: () => ({ status: 1, stdout: "", stderr: "offline" }),
     });
@@ -413,7 +431,10 @@ export async function main(argv, io = {}) {
 
     if (options.dryRun) {
       const explainText = await explainPlan(plan, io);
-      out(renderPlan(plan, adoptionBody(plan, explainText)));
+      // A dry run changes nothing, but the real run needs a signed-in gh; say so now.
+      const ready = (io.ghReady ?? ghReady)();
+      const notes = ready ? [] : [`gh: not signed in. A real run needs \`gh auth login\` as an administrator of ${repo}.`];
+      out(renderPlan(plan, adoptionBody(plan, explainText), { notes }));
       return 0;
     }
 
@@ -458,6 +479,7 @@ export async function main(argv, io = {}) {
       modelKey = readSecretFile(path, "Model key").trim();
     }
     const owner = enrollment.api("user").login;
+    const shaIsRef = !current.FACTORY_RUNTIME_SHA;
     const sha = current.FACTORY_RUNTIME_SHA || await (io.resolveRuntimeSha ?? resolveRuntimeSha)(plan.runtimeRef);
 
     const connected = await resolveApp({ options, prompter, plan, repo, out, warn, io, current, publishSecrets });
@@ -509,7 +531,7 @@ export async function main(argv, io = {}) {
       out(`The adoption pull request is already open: ${url}\n`);
     } else {
       const checks = plan.modules.includes("delivery") ? ciChecks(repo, branch) : undefined;
-      url = await createAdoptionPullRequest({ repo, branch, plan, writeConfig, sha, app, io, checks });
+      url = await createAdoptionPullRequest({ repo, branch, plan, writeConfig, sha, shaIsRef, app, io, checks });
       out(url ? `Opened the adoption pull request: ${url}\n` : "factory.yaml and the generated workflow already match the default branch; nothing to adopt.\n");
     }
     out(`The repository is paused. Review and merge the adoption pull request, then run \`mordecai try --repo ${repo}\`.\n`);
@@ -517,7 +539,7 @@ export async function main(argv, io = {}) {
   } catch (error) {
     err(`mordecai init: ${error instanceof Error ? error.message : String(error)}\n`);
     if (error instanceof UsageError && !(error instanceof DetectionError)) err(`\n${USAGE}`);
-    return error instanceof UsageError ? 2 : 1;
+    return error instanceof UsageError || error instanceof enrollment.GhAuthError ? 2 : 1;
   } finally {
     prompter.close();
   }

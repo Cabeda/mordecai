@@ -222,7 +222,7 @@ export async function main(argv, io = {}) {
   } catch (error) {
     err(`mordecai try: ${error instanceof Error ? error.message : String(error)}\n`);
     if (error instanceof UsageError) err(`\n${USAGE}`);
-    return error instanceof UsageError || error instanceof DetectionError ? 2 : 1;
+    return error instanceof UsageError || error instanceof DetectionError || error instanceof enrollment.GhAuthError ? 2 : 1;
   } finally {
     prompter.close();
   }

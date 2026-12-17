@@ -359,3 +359,45 @@ describe("the recording gh stub is as strict as gh for `pr view`", () => {
     assert.equal(view("--repo", "eval/repo", "--json", "headRefOid").status, 1);
   });
 });
+
+describe("the recording gh stub pages like gh api", () => {
+  const STUB = join(ROOT, "scripts/evals/stubs/gh.mjs");
+  const issues = Array.from({ length: 5 }, (_, index) => ({ number: index + 1, state: "open", title: `t${index + 1}`, labels: [] }));
+  const api = (context: { after: (fn: () => void) => void }, ...args: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "mordecai-stub-"));
+    context.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "state.json"), JSON.stringify({ repo: "eval/repo", issues }));
+    writeFileSync(join(dir, "calls.log"), "");
+    return spawnSync(process.execPath, [STUB, "api", ...args], {
+      encoding: "utf8", env: cleanEnv({ FAKE_GH_STATE: join(dir, "state.json"), FAKE_GH_LOG: join(dir, "calls.log") }),
+    });
+  };
+  const route = "repos/eval/repo/issues?state=open&per_page=2";
+  const numbers = (pages: Array<Array<{ number: number }>>) => pages.map((page) => page.map(({ number }) => number));
+
+  it("returns one page without --paginate", (context) => {
+    const result = api(context, route);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(numbers([JSON.parse(result.stdout)]), [[1, 2]]);
+    assert.deepEqual(numbers([JSON.parse(api(context, `${route}&page=3`).stdout)]), [[5]]);
+  });
+  it("--paginate prints every page, one array each", (context) => {
+    const result = api(context, "--paginate", route);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(numbers(result.stdout.trim().split("\n").map((line) => JSON.parse(line))), [[1, 2], [3, 4], [5]]);
+  });
+  it("--paginate --slurp is one array of the page arrays", (context) => {
+    const result = api(context, "--paginate", "--slurp", route);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(numbers(JSON.parse(result.stdout)), [[1, 2], [3, 4], [5]]);
+    // A last page that is exactly full still ends with the empty page gh would fetch.
+    const exact = api(context, "--paginate", "--slurp", "repos/eval/repo/issues?state=open&per_page=5");
+    assert.deepEqual(numbers(JSON.parse(exact.stdout)), [[1, 2, 3, 4, 5], []]);
+  });
+  it("rejects --slurp without --paginate, as gh does", (context) => {
+    const result = api(context, "--slurp", route);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /`--paginate` option is required when using `--slurp`/);
+    assert.equal(result.stdout, "");
+  });
+});

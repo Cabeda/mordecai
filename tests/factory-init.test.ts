@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -55,7 +55,7 @@ test("dry-run plans each module: permissions, files and a pull request body with
     assert.match(text, new RegExp(`${module}\\s+enabled`), "the explain output is in the pull request body");
     assert.match(text, /nothing was changed/);
   }
-  assert.deepEqual(world.calls(), [], "a dry run makes no gh call when --repo is given");
+  assert.deepEqual(world.calls(), Array(3).fill(["auth", "status"]), "a dry run's only gh call, with --repo given, is the sign-in probe");
   assert.deepEqual(world.branches(), ["main"]);
 });
 
@@ -405,11 +405,15 @@ test("detectRepository reports why gh failed, points at gh auth login, and falls
 
   assert.throws(
     () => detectRepository({ gh: gh("gh repo failed: To get started with GitHub CLI, please run:  gh auth login"), origin: origin("") }),
-    (error: Error) => error instanceof DetectionError && /gh auth login/.test(error.message) && /Run gh auth login\./.test(error.message) && /pass --repo/.test(error.message),
+    (error: Error) => error instanceof DetectionError && error.message === [
+      "gh is not signed in. Run `gh auth login` as an administrator of the repository, then run this command again.",
+      "Or pass --repo OWNER/REPO.",
+      "gh said: To get started with GitHub CLI, please run: gh auth login",
+    ].join("\n"),
   );
   assert.throws(
     () => detectRepository({ gh: gh("gh repo failed: no git remotes found"), origin: origin("") }),
-    (error: Error) => /no git remotes found/.test(error.message) && !/Run gh auth login/.test(error.message),
+    (error: Error) => /no git remotes found/.test(error.message) && !/gh is not signed in/.test(error.message) && /pass --repo/.test(error.message),
   );
 });
 
@@ -417,11 +421,11 @@ test("init and try print the gh failure without the usage block", async () => {
   const defaultRepo = () => detectRepository({ gh: () => { throw new Error("gh repo failed: not logged in"); }, origin: () => "" });
   const initRun = offline({ defaultRepo });
   assert.equal(await init(["--dry-run", "--module", "pullRequestReview"], initRun.io), 2);
-  assert.match(initRun.stderr(), /not logged in.*Run gh auth login\./);
+  assert.match(initRun.stderr(), /gh is not signed in\. Run `gh auth login` as an administrator of the repository, then run this command again\.\n.*\ngh said: not logged in\n/);
   assert.doesNotMatch(initRun.stderr(), /Usage:/);
   const tryRun = offline({ defaultRepo });
   assert.equal(await tryIt(["--yes"], { ...tryIo(), ...tryRun.io, defaultRepo }), 2);
-  assert.match(tryRun.stderr(), /not logged in.*Run gh auth login\./);
+  assert.match(tryRun.stderr(), /gh is not signed in\. Run `gh auth login` as an administrator of the repository/);
   assert.doesNotMatch(tryRun.stderr(), /Usage:/);
   // A real usage error still prints it.
   const usage = offline();
@@ -433,4 +437,64 @@ test("the adoption pull request names the real repository in its try step", () =
   const body = adoptionBody(buildPlan({ repo: REPO, modules: ["pullRequestReview"] }), "explain", []);
   assert.match(body, new RegExp(`Run \`mordecai try --repo ${REPO}\` to see Mordecai work`));
   assert.doesNotMatch(body, /mordecai try --module/);
+});
+
+// ---- not signed in: one message for every command, one probe on a dry run ----
+
+const SIGNED_OUT_SAID = "gh said: To get started with GitHub CLI, please run: gh auth login Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.";
+const signedOut = (repo: string) =>
+  `gh is not signed in. Run \`gh auth login\` as an administrator of ${repo}, then run this command again.\n${SIGNED_OUT_SAID}\n`;
+
+test("any gh call that fails for lack of a sign-in prints the same message, naming the repository", async (context) => {
+  const world = createWorld({ signedOut: true });
+  context.after(() => world.cleanup());
+  const f = files(context);
+
+  // A real init fails at its first read, which is not repository detection.
+  const initRun = offline();
+  assert.equal(await init(reviewArgs(f), initRun.io), 2);
+  assert.equal(initRun.stderr(), `mordecai init: ${signedOut(REPO).replace(/\n$/, "")}\n`);
+  assert.doesNotMatch(initRun.stderr(), /Usage:/);
+  assert.deepEqual(world.called("secret"), [], "nothing was changed");
+
+  const tryRun = offline();
+  assert.equal(await tryIt(["--repo", REPO, "--yes"], { ...tryIo(), ...tryRun.io }), 2);
+  assert.equal(tryRun.stderr(), `mordecai try: ${signedOut(REPO).replace(/\n$/, "")}\n`);
+
+  // Detection (no --repo, no github remote) says it too, with the way out.
+  const detect = offline({ defaultRepo: () => detectRepository({ origin: () => "" }) });
+  assert.equal(await init(["--dry-run", "--module", "pullRequestReview"], detect.io), 2);
+  assert.match(detect.stderr(), /^mordecai init: gh is not signed in\. Run `gh auth login` as an administrator of the repository, then run this command again\.\nOr pass --repo OWNER\/REPO\.\ngh said: To get started/);
+});
+
+test("a dry run says when a real run could not start, and still exits 0", async (context) => {
+  const out = createWorld({ signedOut: true });
+  context.after(() => out.cleanup());
+  const run = offline();
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 0, run.stderr());
+  assert.match(run.stdout(), new RegExp(`nothing was changed\\.\ngh: not signed in\\. A real run needs \`gh auth login\` as an administrator of ${REPO}\\.\n\n`));
+  assert.deepEqual(out.calls(), [["auth", "status"]]);
+  out.cleanup();
+
+  const ready = createWorld();
+  context.after(() => ready.cleanup());
+  const again = offline();
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], again.io), 0, again.stderr());
+  assert.doesNotMatch(again.stdout(), /not signed in/);
+  assert.deepEqual(ready.calls(), [["auth", "status"]]);
+});
+
+test("a fake world whose setup throws leaves no directory and no PATH change behind", (context) => {
+  const scratch = mkdtempSync(join(tmpdir(), "mordecai-init-leak-"));
+  const saved = { TMPDIR: process.env.TMPDIR, PATH: process.env.PATH };
+  context.after(() => {
+    process.env.TMPDIR = saved.TMPDIR;
+    if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  process.env.TMPDIR = scratch;
+  // A path with a NUL byte makes the seeding step throw after the directory exists.
+  assert.throws(() => createWorld({ files: { "bad\0name": "x" } }));
+  assert.deepEqual(readdirSync(scratch), []);
+  assert.equal(process.env.PATH, saved.PATH);
 });

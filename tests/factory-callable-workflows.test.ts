@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -207,6 +208,47 @@ test("daily preview publishes without an App token and direct runs keep both swi
   // No hard-coded digest default: an empty flag defers to dailyReview.publish.
   assert.doesNotMatch(daily, /inputs\.publish \|\| 'digest'/);
   assert.match(daily, /PUBLISH_FLAG: \$\{\{ inputs\.publish \}\}/);
+});
+
+test("the publication mode step fails, showing why, when the configuration cannot be loaded", (context) => {
+  const daily = read("factory-daily.yml");
+  const step = jobSteps(daily).publish.find((lines) => lines.some((line) => /id: mode/.test(line)))!;
+  const start = step.findIndex((line) => /^\s+run: \|$/.test(line));
+  const script = step.slice(start + 1).map((line) => line.slice(10)).join("\n");
+  assert.doesNotMatch(script, /tryLoadConfig/, "a config that cannot be read must not fall back to digest");
+
+  const dir = mkdtempSync(join(tmpdir(), "mordecai-mode-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const configs = {
+    good: join(dir, "good.yaml"), bad: join(dir, "bad.yaml"), missing: join(dir, "missing.yaml"),
+  };
+  writeFileSync(configs.good, "version: 1\nmodules:\n  dailyReview:\n    publish: preview\n");
+  writeFileSync(configs.bad, "version: 9\n");
+  const run = (config: string, flag = "") => {
+    const output = join(dir, "output");
+    writeFileSync(output, "");
+    // GitHub runs a step's script as `bash -e`.
+    const result = spawnSync("bash", ["-e", "-c", script], {
+      cwd: root, encoding: "utf8", env: cleanEnv({ FACTORY_CONFIG: config, PUBLISH_FLAG: flag, GITHUB_OUTPUT: output }),
+    });
+    return { ...result, output: readFileSync(output, "utf8") };
+  };
+
+  const good = run(configs.good);
+  assert.equal(good.status, 0, good.stderr);
+  assert.equal(good.output, "mode=preview\n", "the configured mode");
+  assert.equal(run(configs.good, "issue").output, "mode=issue\n", "the flag wins");
+
+  for (const [name, config] of [["unsupported", configs.bad], ["missing", configs.missing]] as const) {
+    for (const flag of ["", "issue"]) {
+      const failed = run(config, flag);
+      assert.notEqual(failed.status, 0, `${name} config, flag ${JSON.stringify(flag)}`);
+      assert.equal(failed.output, "", "no mode was published");
+      assert.match(failed.stdout, /::error title=Daily publish::the factory configuration could not be loaded/);
+      assert.match(failed.stderr, name === "unsupported" ? /Unsupported factory config version: 9/ : /ENOENT/);
+    }
+  }
 });
 
 const caller = (ref: string) => [

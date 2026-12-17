@@ -1,6 +1,6 @@
 /**
  * `mordecai sync [--check] [--dry-run] [--upgrade TAG] [--forge github|gitlab]
- *                [--sha SHA] [--ci-workflow NAME] [--release-workflow NAME]
+ *                [--sha SHA] [--ci-workflow NAME] [--release-workflow NAME] [--yes]
  *                [--migrate [--apply] [--runtime PATH] [--from TAG|SHA]]`
  *
  * Regenerates the forge caller from factory.yaml, prints the diff, and writes
@@ -13,6 +13,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { env as processEnv } from "node:process";
 import { unifiedDiff } from "./diff.mjs";
 import {
   DEFAULT_CI_WORKFLOWS,
@@ -28,7 +29,7 @@ import {
   gitlabScheduleCommands,
   gitlabSchedules,
 } from "./generate.mjs";
-import { loadConfig, missingInstructionFiles } from "../config.mjs";
+import { customExpertWarnings, findConfig, loadConfig, missingInstructionFiles } from "../config.mjs";
 import { applyPlan, createGitSource, planMigration, renderPlan } from "./migrate.mjs";
 
 
@@ -38,11 +39,12 @@ const USAGE = `Usage: mordecai sync [options]
   --dry-run                 print the diff, write nothing
   --forge github|gitlab     default: detected from \`git remote get-url origin\`
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA)
-  --sha SHA                 use this commit for the pin instead of resolving a tag (offline)
+  --sha SHA                 pin this commit (no tag lookup; with --migrate also pass --runtime to stay offline)
   --ci-workflow NAME        name of your CI workflow, for the delivery heartbeat (repeatable)
   --release-workflow NAME   name of your release workflow, for operations (repeatable)
   --runtime PATH            a Mordecai checkout: tags (--upgrade, --from) resolve there before the network
   --force                   write mordecai.yml even though copied factory-*.yml workflows exist
+  --yes                     write even though modules enabled in the current mordecai.yml are no longer enabled in factory.yaml
   --migrate                 plan the move from copied factory-*.yml workflows
     --apply                 with --migrate: write the caller and delete identical copies
     --from TAG|SHA          with --migrate: the Mordecai ref the copies were taken from (default: the pin)
@@ -50,7 +52,7 @@ const USAGE = `Usage: mordecai sync [options]
 
 const SHA = /^[0-9a-f]{40}$/;
 const TAG = /^[A-Za-z0-9._-]+$/;
-const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--force", "--help"]);
+const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--force", "--yes", "--help"]);
 const VALUE_FLAGS = new Set(["--forge", "--upgrade", "--sha", "--runtime", "--from", "--ci-workflow", "--release-workflow"]);
 
 class UsageError extends Error {}
@@ -99,7 +101,7 @@ function packageTag() {
  * the user already has never needs the network; then the peeled tag object on
  * the remote, then the ref itself.
  */
-function resolveTag(git, repository, tag, runtime) {
+function resolveTag(git, repository, tag, runtime, hint = "pass --sha to pin a commit without network access") {
   if (runtime) {
     const local = git(["-C", runtime, "rev-parse", "--verify", `refs/tags/${tag}^{commit}`]);
     const sha = local.stdout.trim();
@@ -112,13 +114,35 @@ function resolveTag(git, repository, tag, runtime) {
     const hit = result.stdout.split("\n").map((line) => line.split("\t")).find(([sha, name]) => SHA.test(sha ?? "") && name === ref);
     if (hit) return hit[0];
   }
-  throw new Error(`tag ${tag} was not found in ${repository}; pass --sha to pin a commit without network access`);
+  throw new Error(`tag ${tag} was not found in ${repository}; ${hint}`);
+}
+
+/** Highest vX.Y.Z first; other tags after, in name order. */
+function bySemverDescending(tags) {
+  const semver = (tag) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag)?.slice(1).map(Number);
+  return [...tags].sort((a, b) => {
+    const [x, y] = [semver(a), semver(b)];
+    if (x && y) return y[0] - x[0] || y[1] - x[1] || y[2] - x[2];
+    if (x || y) return x ? -1 : 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+}
+
+/** A tag in the `--runtime` checkout that points at `sha`; the highest semver wins. */
+function tagPointingAt(git, runtime, sha, preferred) {
+  const result = git(["-C", runtime, "tag", "--points-at", sha]);
+  if (result.status !== 0) return undefined;
+  const tags = result.stdout.split("\n").map((line) => line.trim()).filter((tag) => TAG.test(tag));
+  if (preferred && tags.includes(preferred)) return preferred;
+  return bySemverDescending(tags)[0];
 }
 
 /** Pin and generation options recorded in the file sync wrote last time. */
 export function readExisting(text, forge) {
   if (text === null) return {};
   const found = {};
+  const modules = text.match(/^# Modules: (.+)$/m);
+  if (modules) found.modules = modules[1].split(",").map((name) => name.trim()).filter(Boolean);
   if (forge === "github") {
     const pin = text.match(/^\s+uses: ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/\.github\/workflows\/[\w.-]+@([0-9a-f]{40})(?: # (\S+))?$/m);
     if (pin) Object.assign(found, { repository: pin[1], sha: pin[2], tag: pin[3] });
@@ -140,14 +164,42 @@ export function readExisting(text, forge) {
   return found;
 }
 
-function resolvePin(options, existing, git, io) {
+/**
+ * The commit to pin and the tag the `# <tag>` comment names. A comment must
+ * name a tag that points at the pinned commit: a tag is kept only when its
+ * commit is known (resolved from it, or unchanged in the existing file), and
+ * with `--runtime` it is always looked up there. Otherwise there is no comment.
+ */
+function resolvePin(options, existing, git, io, err) {
   const repository = existing.repository ?? DEFAULT_REPOSITORY;
+  const verified = (sha) => {
+    if (options.runtime) {
+      if (git(["-C", options.runtime, "cat-file", "-e", `${sha}^{commit}`]).status !== 0) {
+        throw new Error(`--sha ${sha} is not a commit in --runtime ${options.runtime}`);
+      }
+    } else {
+      err(`note: --sha ${sha} was not verified locally; pass --runtime PATH to check it\n`);
+    }
+  };
   if (options.upgrade) {
+    // The caller says which commit the tag is; with a checkout we can check it.
+    if (options.sha && options.runtime) verified(options.sha);
     return { ...existing, tag: options.upgrade, sha: options.sha ?? resolveTag(git, repository, options.upgrade, options.runtime) };
   }
-  if (existing.sha) return { ...existing, sha: options.sha ?? existing.sha };
-  const tag = (io.packageTag ?? packageTag)();
-  return { ...existing, tag, sha: options.sha ?? resolveTag(git, repository, tag, options.runtime) };
+  let sha;
+  let tag;
+  if (options.sha) {
+    verified(options.sha);
+    sha = options.sha;
+    tag = sha === existing.sha ? existing.tag : undefined;
+  } else if (existing.sha) {
+    ({ sha, tag } = existing);
+  } else {
+    tag = (io.packageTag ?? packageTag)();
+    sha = resolveTag(git, repository, tag, options.runtime);
+  }
+  if (options.runtime && (options.sha || existing.sha)) tag = tagPointingAt(git, options.runtime, sha, tag);
+  return { ...existing, sha, tag };
 }
 
 function detectForge(git, cwd) {
@@ -157,10 +209,19 @@ function detectForge(git, cwd) {
 
 /** Never falls back to the Mordecai checkout's own factory.yaml: a missing file is an error. */
 async function loadModules(io, cwd, err) {
-  const load = io.loadConfig ?? ((dir) => loadConfig(undefined, process.env, { cwdOnly: true, cwd: dir }));
+  const load = io.loadConfig ?? ((dir) => {
+    const found = findConfig(undefined, processEnv, { cwdOnly: true, cwd: dir });
+    try {
+      return loadConfig(found, processEnv);
+    } catch (error) {
+      throw new Error(`Cannot read ${found}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
   const config = load(cwd);
   if (!config?.modules) throw new Error("factory.yaml did not produce config.modules; update Mordecai (config loader without module support)");
-  for (const message of missingInstructionFiles(config, cwd)) err(`warning: ${message}\n`);
+  const missing = missingInstructionFiles(config, cwd);
+  if (missing.length > 0) throw new Error(missing.join("\n"));
+  for (const message of customExpertWarnings(config)) err(`warning: ${message}\n`);
   return config.modules;
 }
 
@@ -203,7 +264,7 @@ export async function main(argv, io = {}) {
     const file = join(cwd, path);
     const current = readIfExists(file);
     const existing = readExisting(current, forge);
-    const pin = resolvePin(options, existing, git, io);
+    const pin = resolvePin(options, existing, git, io, err);
 
     let text;
     if (forge === "github") {
@@ -223,6 +284,18 @@ export async function main(argv, io = {}) {
         sha: pin.sha,
         tag: pin.tag,
       });
+    }
+
+    // A module the file enables today but factory.yaml no longer does would be
+    // dropped silently by the write. Say so; writing needs --yes.
+    const nowEnabled = text.match(/^# Modules: (.+)$/m)?.[1].split(",").map((name) => name.trim()) ?? [];
+    const removed = (existing.modules ?? []).filter((name) => !nowEnabled.includes(name));
+    for (const name of removed) {
+      err(`warning: ${name} is enabled in ${path} but not in factory.yaml; this sync removes it\n`);
+    }
+    const writes = !options.check && !options.dryRun && (!options.migrate || options.apply === true);
+    if (removed.length > 0 && writes && !options.yes) {
+      throw new Error(`nothing was written. Pass --yes to remove ${removed.join(", ")}, or enable ${removed.length === 1 ? "it" : "them"} in factory.yaml.`);
     }
 
     if (options.migrate) return await migrate({ options, io, cwd, out, git, modules, pin, generated: { path, text } });
@@ -274,13 +347,24 @@ function printGitlabNotes({ modules, cwd, out }) {
 
 async function migrate({ options, io, cwd, out, git, modules, pin, generated }) {
   const from = options.from ?? pin.sha;
-  const sha = SHA.test(from) ? from : resolveTag(git, pin.repository ?? DEFAULT_REPOSITORY, from, options.runtime);
+  const repository = pin.repository ?? DEFAULT_REPOSITORY;
+  const sha = SHA.test(from)
+    ? from
+    : resolveTag(git, repository, from, options.runtime,
+      "pass --runtime PATH (a Mordecai checkout that has the tag) or give the commit as --from SHA");
+  const fromTag = SHA.test(from)
+    ? (options.runtime ? tagPointingAt(git, options.runtime, sha) : undefined) ?? (sha === pin.sha ? pin.tag : undefined)
+    : from;
+  const notes = [`Caller pins ${pin.sha} (${pin.tag ?? "untagged"}); copies were taken from ${from}`];
+  if (sha !== pin.sha) {
+    notes.push(`Applying this also upgrades from ${fromTag ?? sha.slice(0, 12)} to ${pin.tag ?? pin.sha.slice(0, 12)}.`);
+  }
   const source =
     io.migrateSource ??
-    createGitSource({ runtime: options.runtime, repository: pin.repository ?? DEFAULT_REPOSITORY, sha, run: io.run });
+    createGitSource({ runtime: options.runtime, repository, sha, run: io.run });
   try {
     const plan = await planMigration({ cwd, generated, modules, readUpstream: (name) => source.read(name) });
-    out(renderPlan(plan));
+    out(renderPlan(plan, { notes }));
     if (options.apply) {
       for (const line of applyPlan(plan, { cwd })) out(`${line}\n`);
       out("Review `git status`, then commit. Nothing was committed.\n");

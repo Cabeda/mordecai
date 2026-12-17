@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { applyFactoryEnvOverrides, loadConfig, resolveRole, triageMode } from "../scripts/factory/config.mjs";
 import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
@@ -14,7 +14,10 @@ import {
 import { BUILTIN_EXPERTS, RELEASE_DEFAULTS, ROLE_NAMES } from "../scripts/factory/release-defaults.mjs";
 import { permissionExceeds } from "../scripts/factory/role-permissions.mjs";
 import { ConfigError, readConfig } from "../factory-kit/src/config.ts";
-import { cleanEnv } from "./fixtures/clean-env.ts";
+import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
+
+// loadConfig runs in-process here; a shell's FACTORY_* must not steer it.
+after(scrubProcessEnv());
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const at = (path: string) => join(ROOT, path);
@@ -214,6 +217,13 @@ test("unknown keys suggest a close allowed key (edit distance 2), and only then"
   assert.match(near.find((i: any) => i.path === "modules.delivery.merg")!.message, /did you mean "merge"\?/);
   const top = issuesOf(v1({ modulez: {} }));
   assert.match(top.find((i: any) => i.path === "modulez")!.message, /did you mean "modules"\?/);
+  // Two edits (a transposition) still suggest; three do not.
+  const two = issuesOf(v1({ modules: { delivery: { mrege: "manual" } }, modulse: {} }));
+  assert.match(two.find((i: any) => i.path === "modules.delivery.mrege")!.message, /did you mean "merge"\?/);
+  assert.match(two.find((i: any) => i.path === "modulse")!.message, /did you mean "modules"\?/);
+  const three = issuesOf(v1({ modules: { delivery: { mrxgxe: "manual" } }, modulesxxx: {} }));
+  assert.doesNotMatch(three.find((i: any) => i.path === "modules.delivery.mrxgxe")!.message, /did you mean/);
+  assert.doesNotMatch(three.find((i: any) => i.path === "modulesxxx")!.message, /did you mean/);
   const far = issuesOf(v1({ modules: { delivery: { zzzzzzzz: 1 } } }));
   assert.doesNotMatch(far.find((i: any) => i.path === "modules.delivery.zzzzzzzz")!.message, /did you mean/);
 });
@@ -616,4 +626,59 @@ test("factory-kit's validator is the runtime validator, and its CLI keeps its ex
   for (const args of [[], ["validate", "--config"], ["validate", "--bogus", "x"], ["check"], ["validate", "--config", REVIEW_ONLY, "extra"]]) {
     assert.equal(run(...args).status, 64, args.join(" "));
   }
+});
+
+const legacyBody = () => readFileSync(at("factory.yaml"), "utf8").replace(/^version:.*\n/m, "");
+
+test("`version:` with no value and `version: \"0\"` load as legacy, like a missing key", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-v-null-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const body = legacyBody();
+  writeFileSync(join(dir, "plain.yaml"), body);
+  const { version: _, modules: plainModules, ...plain } = load(join(dir, "plain.yaml"));
+  for (const [name, prefix] of [["empty", "version:\n"], ["quoted", 'version: "0"\n'], ["number", "version: 0\n"]]) {
+    writeFileSync(join(dir, `${name}.yaml`), `${prefix}${body}`);
+    const { version, modules, ...rest } = load(join(dir, `${name}.yaml`));
+    assert.equal(version, 0, name);
+    assert.deepEqual(rest, plain, name);
+    assert.deepEqual(modules, plainModules, name);
+  }
+  // Anything else is still not a legacy file.
+  writeFileSync(join(dir, "other.yaml"), `version: "2"\n${body}`);
+  assert.throws(() => load(join(dir, "other.yaml")), /Unsupported factory config version: "2"/);
+});
+
+test("a legacy file with a top-level modules: key says to switch to version 1", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-legacy-modules-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const message = "modules: requires version: 1 at the top of factory.yaml. To convert this file, run `mordecai sync --migrate`.";
+  for (const prefix of ["", "version:\n", "version: 0\n", 'version: "0"\n']) {
+    writeFileSync(join(dir, "factory.yaml"), `${prefix}modules:\n  pullRequestReview: {}\n${legacyBody()}`);
+    assert.throws(() => load(join(dir, "factory.yaml")), (error: Error) => error.message === message, JSON.stringify(prefix));
+  }
+  // With version: 1 the same key is the module map.
+  writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\n");
+  assert.equal(load(join(dir, "factory.yaml")).modules.pullRequestReview.enabled, true);
+});
+
+test("a runtime checked out inside the consumer reads the consumer's factory.yaml from an empty working directory", (context) => {
+  const consumer = mkdtempSync(join(tmpdir(), "factory-consumer-"));
+  const elsewhere = mkdtempSync(join(tmpdir(), "factory-elsewhere-"));
+  context.after(() => { rmSync(consumer, { recursive: true, force: true }); rmSync(elsewhere, { recursive: true, force: true }); });
+  writeFileSync(join(consumer, "factory.yaml"), 'version: 1\nmodules:\n  dailyReview:\n    schedule: "5 4 * * 2"\n');
+  // A copy, not a symlink: ROOT is derived from the loader's real path, so it must live under .factory-runtime/.
+  const runtimeFactory = join(consumer, ".factory-runtime/scripts/factory");
+  mkdirSync(runtimeFactory, { recursive: true });
+  for (const name of readdirSync(at("scripts/factory")).filter((entry) => entry.endsWith(".mjs"))) {
+    cpSync(at(`scripts/factory/${name}`), join(runtimeFactory, name));
+  }
+  assert.equal(readdirSync(join(consumer, ".factory-runtime")).includes("factory.yaml"), false, "the runtime holds no policy of its own");
+  const result = spawnSync(process.execPath, [
+    "--input-type=module", "-e",
+    `import { loadConfig } from ${JSON.stringify(join(runtimeFactory, "config.mjs"))};
+     const config = loadConfig();
+     process.stdout.write(JSON.stringify({ version: config.version, schedule: config.modules.dailyReview.schedule, enabled: config.modules.dailyReview.enabled }));`,
+  ], { cwd: elsewhere, encoding: "utf8", env: cleanEnv() });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { version: 1, schedule: "5 4 * * 2", enabled: true });
 });

@@ -236,11 +236,18 @@ export function loadConfig(file, sourceEnv = env, options = {}) {
     config.modules.delivery.limits = { ...config.modules.delivery.limits, ...config.limits };
     return config;
   }
-  // `version` selects the module shape. `version: 0` is the legacy shape (what
-  // a loaded legacy config reports); any other value is not a legacy file and
-  // must not be silently read as one.
-  if (raw !== null && typeof raw === "object" && !Array.isArray(raw) && Object.hasOwn(raw, "version") && raw.version !== 0) {
+  // `version` selects the module shape. An absent key, `version:` with no value
+  // and `version: 0` / `"0"` are the legacy shape (what a loaded legacy config
+  // reports is `version: 0`); any other value is not a legacy file and must not
+  // be silently read as one.
+  const isObject = raw !== null && typeof raw === "object" && !Array.isArray(raw);
+  if (isObject && Object.hasOwn(raw, "version") && raw.version !== null && raw.version !== 0 && raw.version !== "0") {
     throw new Error(`Unsupported factory config version: ${JSON.stringify(raw.version)} (this release reads version: 1, or no version for the legacy shape)`);
+  }
+  // A `modules:` map in a file the loader reads as legacy would be dropped
+  // without a word and replaced by what the legacy keys imply.
+  if (isObject && Object.hasOwn(raw, "modules")) {
+    throw new Error("modules: requires version: 1 at the top of factory.yaml. To convert this file, run `mordecai sync --migrate`.");
   }
   const config = applyFactoryEnvOverrides(raw, sourceEnv);
   config.version = 0;
@@ -272,7 +279,7 @@ export function claAllowlist(config = loadConfig()) {
 }
 
 /**
- * Warnings for custom experts whose `instructions` file is missing under
+ * Errors for custom experts whose `instructions` file is missing under
  * `root` (the repository root). Messages are ready to print.
  */
 export function missingInstructionFiles(config, root) {
@@ -284,4 +291,17 @@ export function missingInstructionFiles(config, root) {
     }
   }
   return messages;
+}
+
+/**
+ * Warnings for custom experts that dailyReview.experts selects. Custom experts
+ * are validated but not run in this release. Messages are ready to print.
+ */
+export function customExpertWarnings(config) {
+  if (config?.modules?.dailyReview?.enabled !== true) return [];
+  const custom = config.customExperts ?? {};
+  return (config.modules.dailyReview.experts ?? [])
+    // A custom definition wins over a built-in of the same name, as explain reports it.
+    .filter((name) => Object.hasOwn(custom, name))
+    .map((name) => `dailyReview.experts: ${name} is a custom expert; custom experts are validated but not run in this release`);
 }

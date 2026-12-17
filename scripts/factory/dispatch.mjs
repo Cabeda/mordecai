@@ -11,7 +11,8 @@
  * CLI (for shell): `dispatch.mjs target <file>` prints `workflow<TAB>args...`;
  * `dispatch.mjs run-filter <file>` prints the run title to match, or nothing.
  */
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 export const FILE_TO_JOB = Object.freeze({
   "factory-reviewer.yml": "pull-request-review",
@@ -37,7 +38,21 @@ export function dispatchTarget(file, env = process.env) {
   return { workflow: caller, args: ["-f", `job=${id}`], runName: `mordecai ${id}` };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/**
+ * Whether this file is the program being run. Both sides go through realpath:
+ * a consumer reaches the runtime through the `.factory-runtime` symlink, so
+ * argv[1] is the link while import.meta.url is the file it points at.
+ */
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
   const [mode, file] = process.argv.slice(2);
   try {
     if (!file || (mode !== "target" && mode !== "run-filter")) throw new Error("usage: dispatch.mjs target|run-filter <workflow-file>");

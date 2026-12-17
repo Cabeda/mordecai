@@ -11,14 +11,15 @@
  * directory (and FACTORY_CONFIG unset) it fails rather than describing
  * Mordecai's own checkout.
  *
- * Exit codes: 0 ok, 2 no factory.yaml here, 64 usage error (unknown module or
- * flag), 1 unreadable or invalid configuration.
+ * Exit codes: 0 ok, 2 no factory.yaml here or a custom expert's instructions
+ * file is missing, 64 usage error (unknown module or flag), 1 unreadable or
+ * invalid configuration.
  */
 import { readFileSync } from "node:fs";
 import { env } from "node:process";
 import { isAbsolute, relative } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { findConfig, loadConfig, missingInstructionFiles, NoConfigError } from "../config.mjs";
+import { customExpertWarnings, findConfig, loadConfig, missingInstructionFiles, NoConfigError } from "../config.mjs";
 import { MODULE_NAMES } from "../modules.mjs";
 import { MODULE_WORKFLOWS } from "../sync/generate.mjs";
 import { REQUIRED_CHECKS } from "../automerge-eligibility.ts";
@@ -190,7 +191,7 @@ function identityOf(config, { appId, appSlug }, legacy) {
   else if (legacy || fromEnv) slug = login ? login.replace(/\[bot\]$/, "") : null;
   return {
     login: slug ? `${slug}[bot]` : null,
-    text: slug ? `${slug}[bot]` : "the GitHub App configured by FACTORY_APP_SLUG",
+    text: slug ? `${slug}[bot]` : "not set yet (mordecai init configures it)",
     appId: appId ? String(appId) : null,
   };
 }
@@ -223,7 +224,8 @@ function moduleData(name, config, ctx, legacy) {
   const common = { enabled: view.enabled === true, ...(view.impliedBy ? { impliedBy: view.impliedBy } : {}) };
   if (!common.enabled) {
     const example = name === "operations" ? "operations: { url: https://example.com/health }" : `${name}: {}`;
-    return { ...common, howToEnable: `add \`${example}\` under modules` };
+    const add = `add \`${example}\` under modules`;
+    return { ...common, howToEnable: ctx.legacy ? `switch to version: 1 first (mordecai sync --migrate), then ${add}` : add };
   }
   const forge = ctx.forge === "gitlab" ? "gitlab" : "github";
   const request = forge === "gitlab" ? "merge requests" : "pull requests";
@@ -308,6 +310,7 @@ function resolvedValues(name, config, legacy) {
 function buildReport(config, options) {
   const legacy = !config.version;
   const ctx = {
+    legacy,
     forge: options.forge,
     identity: identityOf(config, options, legacy),
     model: modelOf(config, legacy),
@@ -464,8 +467,9 @@ function releaseVersion() {
   return `v${JSON.parse(readFileSync(file, "utf8")).version}`;
 }
 
-/** Relative to the working directory when the file is inside it. */
+/** As the user named it when relative; relative to the working directory when an absolute file is inside it. */
 function displayPath(file, cwd) {
+  if (!isAbsolute(file)) return file;
   const rel = relative(cwd, file);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) ? rel : file;
 }
@@ -495,17 +499,22 @@ export async function main(argv = []) {
   let configPath;
   try {
     const found = findConfig(undefined, env, { cwdOnly: true, cwd });
-    config = loadConfig(found, env);
     configPath = displayPath(found, cwd);
+    config = loadConfig(found, env);
   } catch (error) {
     if (error instanceof NoConfigError) {
       process.stderr.write(`${error.message}\n`);
       return EX_NO_CONFIG;
     }
-    process.stderr.write(`Cannot read factory.yaml: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(`Cannot read ${configPath ?? "factory.yaml"}: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
   }
-  for (const message of missingInstructionFiles(config, cwd)) process.stderr.write(`warning: ${message}\n`);
+  const missing = missingInstructionFiles(config, cwd);
+  if (missing.length > 0) {
+    process.stderr.write(`${missing.join("\n")}\n`);
+    return EX_NO_CONFIG;
+  }
+  for (const message of customExpertWarnings(config)) process.stderr.write(`warning: ${message}\n`);
   process.stdout.write(explain(config, { ...options, release: releaseVersion(), configPath }));
   return 0;
 }

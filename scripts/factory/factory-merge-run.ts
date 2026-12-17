@@ -91,6 +91,11 @@ function checksFor(pr: RawPr): Check[] {
   }));
 }
 
+/** `delivery.checks.required` from the configuration; added to the built-in list, never replacing it. */
+function configuredRequiredChecks(): string[] {
+  return loadConfig().modules?.delivery?.requiredChecks ?? [];
+}
+
 function factsFor(pr: RawPr): { facts: FactoryFacts; verdict: Verdict } {
   const detail = ghJson<RawDetail>([
     "pr", "view", String(pr.number), "--repo", REPO,
@@ -108,6 +113,7 @@ function factsFor(pr: RawPr): { facts: FactoryFacts; verdict: Verdict } {
     commitsBehindBase: commitsBehind(pr.baseRefName, pr.headRefName),
     labels: pr.labels.map((l) => l.name),
     checks: checksFor(pr),
+    requiredChecks: configuredRequiredChecks(),
     files: detail.files.map((f) => f.path),
     // One normaliser for both surfaces. It reads `submittedAt` from reviews —
     // `createdAt` does not exist there, and mapping it produced NaN ordering.

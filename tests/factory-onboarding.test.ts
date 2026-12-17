@@ -13,6 +13,7 @@ import {
 import { appPermissions, normalizeConfig } from "../scripts/factory/modules.mjs";
 import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import { branchRules, environmentIsMainOnly, providerSecret, rulesMatch, safeDestination, setupIsFresh } from "../scripts/factory/onboarding/enrollment.mjs";
+import { cleanEnv } from "./fixtures/clean-env.ts";
 
 test("the manifest uses a local callback and grants only factory permissions", () => {
   const manifest = buildManifest("Mordecai Fixture", "http://127.0.0.1:43100/callback");
@@ -196,7 +197,8 @@ test("config PR staging refuses links and submodule paths in the target checkout
 test("bootstrap accepts the owner-approved change cap and steady-state two-way-door merges", async () => {
   const { setupProblems } = await import("../scripts/factory/doctor.mjs");
   const { loadConfig } = await import("../scripts/factory/config.mjs");
-  const base = loadConfig();
+  // Not the shell's FACTORY_CONFIG or FACTORY_* overrides: the checked-in policy, as committed.
+  const base = loadConfig(undefined, cleanEnv());
   const rules = [
     { type: "pull_request", parameters: { required_approving_review_count: 0 } },
     { type: "update" },
@@ -236,7 +238,7 @@ test("doctor passes the checked-in steady-state policy against the live ruleset 
     { type: "code_scanning" },
   ];
   const config = {
-    ...loadConfig(),
+    ...loadConfig(undefined, cleanEnv()),
     autonomy: { mergeTwoWayDoors: true },
     limits: { concurrentChanges: 10 },
   };
@@ -266,4 +268,22 @@ test("doctor delivery labels resolve through the configured ready/blocked labels
     labels({ FACTORY_READY_LABEL: "   ", FACTORY_BLOCKED_LABEL: "   " }),
     "ready-for-agent,factory:review,factory:blocked,needs-human",
   );
+});
+
+test("each lower-level command answers --help with its own usage, and only the bare command line shows the overview", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const help = (...args: string[]) => {
+    const result = spawnSync(process.execPath, [join(root, "bin/mordecai.mjs"), ...args], { cwd: root, encoding: "utf8", env: cleanEnv() });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  for (const command of ["register-url", "register", "existing", "enroll", "doctor", "setup", "activate"]) {
+    const text = help(command, "--help");
+    assert.ok(text.startsWith(`Usage: mordecai ${command}`), `${command}: ${text.split("\n")[0]}`);
+    assert.doesNotMatch(text, /Start here:|Lower-level onboarding:/, command);
+  }
+  assert.match(help("doctor", "--help"), /--repo OWNER\/REPO/);
+  for (const args of [["--help"], [], ["nonsense", "--help"]]) {
+    assert.match(help(...args), /^Mordecai\n\nStart here:/, JSON.stringify(args));
+  }
 });

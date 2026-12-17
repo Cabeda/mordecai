@@ -10,7 +10,8 @@
  *   DRY_RUN=true node scripts/factory/automerge-run.ts  # report only
  */
 import { execFileSync } from "node:child_process";
-import { authorFacts, decideAutomerge, explain, REQUIRED_CHECKS, type Check, type GhAuthor, type PullRequestFacts } from "./automerge-eligibility.ts";
+import { loadConfig } from "./config.mjs";
+import { authorFacts, decideAutomerge, explain, requiredChecksFor, type Check, type GhAuthor, type PullRequestFacts } from "./automerge-eligibility.ts";
 
 const REPO = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
 const DRY_RUN = process.env.DRY_RUN === "true";
@@ -88,6 +89,8 @@ async function collectFacts(pr: RawPr): Promise<PullRequestFacts> {
     commitsBehindBase: commitsBehind(pr.baseRefName, pr.headRefName),
     labels: pr.labels.map((l) => l.name),
     checks,
+    // Additive to the built-in list; a config that cannot be read stops the run.
+    requiredChecks: loadConfig().modules?.delivery?.requiredChecks ?? [],
   };
 }
 
@@ -116,7 +119,7 @@ async function arm(pr: PullRequestFacts): Promise<boolean> {
         "- author is Dependabot (`app/dependabot` in `gh`, `dependabot[bot]` in the API)",
         "- base is `main`, not a draft, no conflicts, mergeability computed",
         "- not behind `main` (a green run on a stale base proves nothing about it)",
-        `- ${REQUIRED_CHECKS.map((c) => `\`${c}\``).join(", ")} all \`success\` on this head`,
+        `- ${requiredChecksFor(pr.requiredChecks).map((c) => `\`${c}\``).join(", ")} all \`success\` on this head`,
         "- no `factory:blocked` label",
         "",
         "</details>",
