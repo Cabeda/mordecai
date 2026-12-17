@@ -11,10 +11,8 @@ delivery loop: twelve copied workflows, a Gate 1 script, delivery labels, a
 `Factory Review` ruleset, nine role permission blocks, and a paused activation
 flow. The documentation also promises things the installation does not do:
 
-- The README quick start promises automatic merging of two-way doors. The
-  example it installs sets `mergeTwoWayDoors: false`, and `doctor` fails the
-  setup check if that flag is `true`
-  ([doctor.mjs:35](../../../scripts/factory/doctor.mjs)).
+- The README quick start promised automatic merging, but the example it
+  installs sets `mergeTwoWayDoors: false`. That is the real mismatch.
 - There are two enrollment paths. `bootstrap.sh` uses repository secrets, a
   `Factory` ruleset and a push to main. `mordecai enroll` uses environments,
   two rulesets and a pull request. `doctor` rejects every `bootstrap.sh`

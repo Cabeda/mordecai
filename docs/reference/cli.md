@@ -34,7 +34,7 @@ Usage: mordecai init [options]
     --organization ORG     register it under an organization
   --model PROVIDER/MODEL   default: opencode-go/muse-ember-1.1-free
   --model-key-file PATH    the model provider key; read from a file, never from a flag
-  --runtime-ref TAG        Mordecai release to pin (default: the newest vX.Y.Z release that accepts workflow_call)
+  --runtime-ref TAG        Mordecai release to pin (default: the newest vX.Y.Z release that accepts workflow_call; none qualifies yet, so pass --sha and --runtime)
   --sha SHA                pin this commit instead (with --runtime-ref TAG, --runtime checks that TAG is this commit)
   --runtime PATH           a Mordecai checkout: tags resolve there, and the pin is checked for workflow_call there
                            (without it the check reads raw.githubusercontent.com)
@@ -133,7 +133,9 @@ Regenerate the forge caller from `factory.yaml`, print the diff, and write the f
 Usage: mordecai sync [options]
 
   --check                   exit 1 and print the diff when the generated file is out of date
-                            (exit 2, with the diff, when the file would also drop a module and --yes is absent)
+                            (exit 2, with the diff, when the file would also drop a module and --yes is absent).
+                            With --sha or --upgrade it regenerates with that pin, so a file that pins another commit is drift;
+                            without either it validates consistency only: the file against factory.yaml and the pin it records
   --dry-run                 print the diff, write nothing (same exit 2 and diff for a module that would be dropped)
   --forge github|gitlab     default: detected from `git remote get-url origin`
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA); refuses an older release than the current pin
@@ -197,10 +199,11 @@ Exit codes: `0` success, `1` drift under `--check` or copied workflows present u
 ## `mordecai doctor`
 
 ```text
-Usage: mordecai doctor --repo OWNER/REPO
+Usage: mordecai doctor [--repo OWNER/REPO]
 
 Check a repository's enrollment: environments, secrets, variables, App installation and rules.
 Changes nothing. Exits non-zero and lists the problems when something is missing.
+Without --repo it checks the repository `gh repo view` reports (else the github.com origin remote), as init and try do.
 ```
 
 Checks what the enabled modules need: the App installation permissions, both environments (default branch only), secrets by name, variables, the generated workflow (an offline `sync --check`) and, for delivery, the labels, Gate 1 and the default branch rules. It prints each problem as an instruction and starts nothing. `--help` prints doctor's usage. A `bootstrap.sh` install fails with migration steps.

@@ -192,4 +192,21 @@ The legacy loader is lenient and complete: it needs every role and has no defaul
 
 `doctor`'s setup check passes with either setting: a legacy file with `autonomy.mergeTwoWayDoors: true`, or a version 1 file with `delivery.merge: twoWayDoors`. Turning on two-way-door merges is an owner decision either way.
 
-To move a legacy install to version 1, see [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md). [`examples/v1/convocados.factory.yaml`](../../examples/v1/convocados.factory.yaml) is the Convocados legacy file expressed in version 1. It has no identity key, so it equals the legacy policy only when `FACTORY_APP_SLUG=convocados-master` is set.
+Converting a legacy file maps each legacy key to a version 1 key:
+
+| Legacy key | Version 1 key |
+|---|---|
+| `roles` | `modules` (`pullRequestReview`, `delivery`), with permissions that differ from release defaults under `overrides` |
+| `experts` | `modules` (`dailyReview`) |
+| `operations` | `modules` (`operations`) |
+| `autonomy` | `delivery.intake`, `delivery.merge`, `delivery.conflicts` |
+| `limits` | `delivery.limits` |
+| `workspace.generatedPaths` | `delivery` |
+| `delivery.requiredChecks` | `delivery` |
+| `owner` | `owner` |
+| `identity` | Dropped. `FACTORY_APP_SLUG` provides the login, and the conversion plan warns about it. |
+| `runtime` | `overrides`, when it differs from release defaults |
+
+The conversion checks that the converted file behaves the same as the legacy one. If it does not, the plan prints the difference and `--apply` refuses to write.
+
+To move a legacy install to version 1, see [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md#convert-factoryyaml-to-version-1). [`examples/v1/convocados.factory.yaml`](../../examples/v1/convocados.factory.yaml) is the Convocados legacy file expressed in version 1. It has no identity key, so it equals the legacy policy only when `FACTORY_APP_SLUG=convocados-master` is set.

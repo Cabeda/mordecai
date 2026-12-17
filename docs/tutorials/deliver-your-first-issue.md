@@ -11,7 +11,7 @@ Delivery activation is not yet one command. `mordecai try --module delivery` sto
 ## Before you start
 
 - A repository with CI that publishes check runs, or a `scripts/factory/gate.sh` that runs your validation commands (Gate 1). `doctor` fails without one of them.
-- A Mordecai install for another module, or a new one. `init` can add delivery to either.
+- A Mordecai install for another module, or a new one. `init` adds delivery to a new install. For an existing `factory.yaml` that does not enable delivery, `init` exits 2 and prints the YAML to add under `modules`. Add it, then run `init` again.
 - One small, well-specified issue with acceptance criteria. Delivery is for work you could review in one sitting.
 - The GitHub App has `contents: write`, `pull_requests: write`, `issues: write`, `actions: read` and `checks: write`. See [Permissions](../reference/permissions.md).
 

@@ -39,6 +39,8 @@ With `--from`, the header names both refs:
 Caller pins <sha> (<tag>); copies were taken from <from>
 ```
 
+`(untagged)` in place of `<tag>` means no release tag points at the pinned commit. It is expected until a release includes modular adoption. An untagged commit works.
+
 When the two refs differ, the plan also prints `Applying this also upgrades from <from> to <pin>.` Applying the plan then moves your repository to the pinned commit. Read the release notes between the two before you apply.
 
 Pass `--sha` with a full 40-character SHA to skip the tag lookup. The commit is still fetched from GitHub unless `--runtime PATH` points at a local checkout, so add `--runtime` for offline use. `--sha` sets the pin. It does not change `--from`.
@@ -51,7 +53,7 @@ Caller pins <sha> (<tag>); copies were taken from v1.5.0
 Applying this also upgrades from v1.5.0 to <tag>.
 
   add       .github/workflows/mordecai.yml
-  delete    .github/workflows/factory-reviewer.yml  (identical to the --from ref; replaced by the pullRequestReview job in mordecai.yml)
+  delete    .github/workflows/factory-reviewer.yml  (identical to the --from ref; replaced by the pull-request-review job in mordecai.yml)
 
 Kept, needs your decision:
   keep      .github/workflows/factory-janitor.yml  (locally modified (+12 -3 lines against the --from ref))
@@ -61,13 +63,15 @@ The first line is the generated caller. `add` means `.github/workflows/mordecai.
 
 Each copy gets one of these outcomes. The reason text in brackets is printed exactly as shown. In each reason, `the --from ref` is `the compared ref` when you pass no `--from`.
 
-- **Identical, module enabled: delete.** The copy is byte-identical to the file at `--from`, and the module that owns it is enabled. The reason is `replaced by the <module> job in mordecai.yml`.
+- **Identical, module enabled: delete.** The copy is byte-identical to the file at `--from`, and the module that owns it is enabled. The reason names the real job key in `mordecai.yml`, for example `replaced by the pull-request-review job in mordecai.yml`. Each delivery workflow is replaced by its own `delivery-*` job.
 - **Identical, owning module disabled: keep.** Deleting it would stop that module. The reason is `module <module> is disabled in factory.yaml; deleting this copy would stop it`.
 - **Identical, no module replaces it: keep.** This covers `factory-setup.yml`, which `mordecai setup` dispatches, and `factory-fix.yml`, which no module owns. The reason is `no module replaces this workflow`.
 - **Modified: keep.** Only you know whether the change should survive. The generated caller runs the upstream workflow, so a kept copy and the caller can both run. Either move your change into configuration, or keep the copy and disable its module. The reason is `locally modified (+N -M lines against the --from ref)`.
 - **Not present at the ref: keep.** The file does not exist at `--from`, so the plan cannot compare it. The reason is `not present in Mordecai at the --from ref`.
 
 Kept copies are listed under `Kept, needs your decision:`. Deleted copies are listed as `delete`. If there are no copies, the plan says `No copied factory-*.yml workflows found.`
+
+When nothing is left to migrate, the plan prints `Nothing to migrate.` followed by the kept list.
 
 ## 2. Apply
 
@@ -80,21 +84,48 @@ mordecai sync --migrate --from v1.5.0 --sha <commit> --runtime PATH --apply
 ## 3. Check
 
 ```sh
-mordecai sync --check
+mordecai sync --check --sha <commit> --runtime PATH
 mordecai explain
 mordecai doctor --repo OWNER/REPO
 ```
 
-`sync --check` confirms that the generated file matches `factory.yaml`. `explain` shows what runs. `doctor` verifies the repository settings.
+`sync --check` confirms that the generated file matches `factory.yaml` and the pin you pass. `explain` shows what runs. `doctor` verifies the repository settings.
+
+## Convert factory.yaml to version 1
+
+A legacy `factory.yaml` is converted in the same plan. Run the plan with the pin:
+
+```sh
+mordecai sync --migrate --sha <commit> --runtime PATH
+```
+
+The plan prints `convert   factory.yaml (legacy → version 1)` and then the converted file. `--apply` writes it. The conversion maps these keys:
+
+| Legacy key | Version 1 key |
+|---|---|
+| `roles` | `modules` (`pullRequestReview`, `delivery`) |
+| `experts` | `modules` (`dailyReview`) |
+| `operations` | `modules` (`operations`) |
+| `autonomy` | `delivery.intake`, `delivery.merge`, `delivery.conflicts` |
+| `limits` | `delivery.limits` |
+| `workspace.generatedPaths` | `delivery` |
+| `delivery.requiredChecks` | `delivery` |
+| `owner` | `owner` (kept) |
+| `identity` | dropped. `FACTORY_APP_SLUG` provides the login, and the plan warns about it. |
+| `runtime`, role permissions that differ from release defaults | `overrides` |
+
+The conversion checks that the converted file behaves the same as the legacy one: roles, autonomy, limits, experts, workspace, operations, owner, required checks and runtime. If one differs, the plan prints the difference, and `--apply` refuses to write.
+
+A legacy file with a stray `modules:` block is converted when the block agrees with the legacy settings. It is refused when the block conflicts with them. Remove the conflicting block, or correct it, and run the plan again.
 
 ## Notes
 
 - `--migrate` works on GitHub only. It cannot be combined with `--check` or `--upgrade`.
 - A `factory.yaml` with a `modules:` key and no `version: 1` is handled by `--migrate`, in one of two ways:
   - If `modules:` is the only key, the plan says `factory.yaml has modules: without version: 1; the conversion adds version: 1`. `--apply` adds `version: 1` to `factory.yaml` and to `factory.json` if that file exists.
-  - If the file also has legacy keys, the plan prints the note `factory.yaml mixes legacy keys (<list>) with modules:` first. Its add line for the generated file reads `blocked   .github/workflows/mordecai.yml (fix factory.yaml first)`. The plan has no `Re-run with --apply` line, and `--apply` exits 2 until you fix the file. Remove the `modules:` block to keep the legacy shape, or convert the file to `version: 1` by hand (docs/reference/factory-yaml.md).
+  - If the file also has legacy keys, it is converted as described in [Convert factory.yaml to version 1](#convert-factoryyaml-to-version-1).
 - Pass `--ci-workflow NAME` and `--release-workflow NAME` if your CI and release workflows are not called `CI` and `Release`. The delivery heartbeat and the operations module follow those workflows.
 - The reusable workflows are one-way doors in Mordecai itself (`.github/` is in [one-way paths](../reference/one-way-paths.md)). In your repository, changing `mordecai.yml` is also a workflow change. Review it like one.
 - A repository set up with `scripts/bootstrap.sh` keeps repository-level secrets and a `Factory` ruleset. `mordecai doctor` rejects that layout and prints the steps to move to `mordecai init`. Run `mordecai init` before you delete the repository-level secrets.
-- Moving to `version: 1` is a separate choice from migrating the workflows. The v1 file does not carry an identity. The bot login comes from the `FACTORY_APP_SLUG` repository variable, which `init` and `enroll` set. Until it is set, `mordecai explain` prints the identity as `not set yet (mordecai init configures it; until then mordecai-factory[bot])`. [`examples/v1/convocados.factory.yaml`](../../examples/v1/convocados.factory.yaml) matches the legacy Convocados policy only when `FACTORY_APP_SLUG=convocados-master` is set. See [factory.yaml reference](../reference/factory-yaml.md#legacy-shape).
+- Converting `factory.yaml` to `version: 1` happens in the same plan. The v1 file does not carry an identity. The bot login comes from the `FACTORY_APP_SLUG` repository variable, which `init` and `enroll` set. Until it is set, `mordecai explain` prints the identity as `not set yet (mordecai init configures it; until then mordecai-factory[bot])`. [`examples/v1/convocados.factory.yaml`](../../examples/v1/convocados.factory.yaml) matches the legacy Convocados policy only when `FACTORY_APP_SLUG=convocados-master` is set. See [factory.yaml reference](../reference/factory-yaml.md#legacy-shape).
 - [`examples/convocados.factory.yaml`](../../examples/convocados.factory.yaml) is the current legacy example on `main`. It is not a release policy. Compare it with your own `factory.yaml` rather than copying it.

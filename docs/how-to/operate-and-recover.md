@@ -37,7 +37,7 @@ mordecai doctor --repo OWNER/REPO
 
 `doctor` checks the App installation permissions, the `factory-publish` and `factory-model` environments, secrets by name, variables, the generated workflow (it runs `sync --check` against `factory.yaml`) and, for delivery, labels, Gate 1 and the default branch rules. It prints each problem as an instruction. It does not start any run.
 
-When the generated workflow is out of date, `doctor` gives the reason, for example: `.github/workflows/mordecai.yml still runs <module>, which factory.yaml no longer enables; re-enable it in factory.yaml, or regenerate the workflow with mordecai sync`.
+When the generated workflow is out of date, `doctor` gives the reason, for example: ``.github/workflows/mordecai.yml still runs <module>, which factory.yaml no longer enables; re-enable it in factory.yaml, or remove it from the workflow with `mordecai sync --yes` ``.
 
 A repository set up with `scripts/bootstrap.sh` fails `doctor` with the steps to move to `mordecai init`.
 

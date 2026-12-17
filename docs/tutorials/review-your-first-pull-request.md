@@ -16,8 +16,10 @@ Run the commands from a checkout of the Mordecai release you want to use, or fro
 No Mordecai release has callable workflows yet, so `init` cannot pick a release for you. Pin a commit of `Cabeda/mordecai` that has them. Every example in these docs uses this pin, and the other pages link here instead of repeating it.
 
 1. Clone `Cabeda/mordecai` to a directory `PATH`, for example `~/src/mordecai`.
-2. Check out the commit that includes modular adoption: the PR #140 merge commit, or `main` after that pull request merges.
+2. Check out the commit that includes modular adoption. Before PR #140 merges, use any commit of the `feat/modular-adoption` branch. After it merges, use the merge commit or `main`.
 3. Run `git -C PATH rev-parse HEAD`. Its output is `<commit>`, a full 40-character SHA.
+
+An untagged commit is accepted. Plans and `explain` show it as `untagged`.
 
 Pass `--sha <commit>` and `--runtime PATH`. `--runtime` lets Mordecai check the pin without the network, and it refuses a commit whose workflows cannot be called.
 

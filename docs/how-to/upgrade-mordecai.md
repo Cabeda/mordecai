@@ -22,7 +22,7 @@ Until a release includes modular adoption, pin a commit. Every journey does this
 mordecai sync --sha <40-hex sha> --runtime PATH
 ```
 
-`PATH` is a local clone of `Cabeda/mordecai` at that commit. `--runtime PATH` lets `init` and `sync` check the pin with no network access.
+`PATH` is a local clone of `Cabeda/mordecai` at that commit. `--runtime PATH` lets `init` and `sync` check the pin with no network access. An uppercase SHA is accepted. If the pin is not in that checkout, the command fails with `commit <sha> is not in --runtime PATH; fetch it there or pass a commit it has`, and it does not use the network. Fetch the commit into `PATH`, or pass a commit it has.
 
 Without `--runtime`, `init` and `sync` fetch the workflow files from `raw.githubusercontent.com` to check the pin. If that fails they exit 2:
 
@@ -118,7 +118,13 @@ Run `mordecai setup` again if you use delivery. Activation requires a setup run 
 mordecai sync --check
 ```
 
-It exits 1 and prints the diff when the generated file differs from what `factory.yaml` and the pin would produce. It also fails on an uncallable pin. Run it in your CI to catch hand edits.
+Without a pin argument, `sync --check` checks only that the file matches `factory.yaml` and its own pin. It does not check the pin itself. In CI, pass the pin you expect:
+
+```sh
+mordecai sync --check --sha <commit> --runtime PATH
+```
+
+It exits 1 and prints the diff when the file pins something else, or when the generated file differs from what `factory.yaml` and the pin would produce. It also fails on an uncallable pin. Run it in your CI to catch hand edits.
 
 ## Read the changes first
 
