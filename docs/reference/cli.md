@@ -6,6 +6,8 @@ Run `mordecai --help` for the command list and `mordecai COMMAND --help` for eac
 
 The top-level help has three parts. `Start here:` lists the four journey commands, `init`, `try`, `explain` and `sync`. `Lower-level commands` lists the rest, with a note that the `init` and `try` journeys do not need them. The last line of the help says that enrollment uses the signed-in `gh` account and starts paused with manual merges. `mordecai COMMAND --help` prints the usage and options for one command.
 
+Every command exits `2` on a usage error: an unknown flag, a flag without its value, a missing or surplus argument. Other failures exit `1`.
+
 Four commands carry the journeys: `init`, `try`, `explain` and `sync`. `doctor`, `setup`, `activate` and the registration commands are lower-level onboarding commands.
 
 Commands that read or change a repository use the signed-in GitHub CLI account (`gh auth login`). When `gh` is not signed in, `init` and `try` stop with exit code 2 and this message:
@@ -99,6 +101,7 @@ Usage: mordecai explain [options]
   --forge NAME       github or gitlab: say "pull requests" or "merge requests" and leave out what GitLab cannot do (default: github)
   --app-id ID        the GitHub App id, shown with the identity
   --app-slug SLUG    the GitHub App slug, shown as the bot login (SLUG[bot])
+  --repo OWNER/REPO  accepted and ignored: explain reads factory.yaml in the current directory
   --help             print this text
 ```
 
@@ -108,8 +111,9 @@ Usage: mordecai explain [options]
 | `--json` | Print JSON instead of text. |
 | `--forge github\|gitlab` | Describe the module on that forge. On GitLab the review is a merge request pipeline and the check is a commit status. |
 | `--app-id ID`, `--app-slug SLUG` | Show the App identity instead of "the GitHub App configured by FACTORY_APP_SLUG". |
+| `--repo OWNER/REPO` | Accepted and ignored. `explain` describes the repository in the current directory. |
 
-Exit codes: `0` success, `1` unreadable or invalid configuration, `2` no `factory.yaml` in the current directory, `64` usage error.
+Exit codes: `0` success, `1` unreadable or invalid configuration, `2` usage error (an unknown flag, module or forge, a flag without its value) or no `factory.yaml` in the current directory.
 
 `explain` and `sync` read `factory.yaml` from the current directory. Outside a repository with one, they stop with:
 
@@ -133,9 +137,11 @@ Regenerate the forge caller from `factory.yaml`, print the diff, and write the f
 Usage: mordecai sync [options]
 
   --check                   exit 1 and print the diff when the generated file is out of date
-                            (exit 2, with the diff, when the file would also drop a module and --yes is absent).
-                            With --sha or --upgrade it regenerates with that pin, so a file that pins another commit is drift;
-                            without --sha/--upgrade, checks the file against factory.yaml and its own pin; the pin's workflows are fetched from raw.githubusercontent.com unless you pass --runtime PATH or --no-verify-pin
+                            (exit 2, with the diff, when the file would also drop a module and --yes is absent)
+  --check with --sha/--upgrade
+                            compare against that pin, so a file that pins another commit is drift
+  --check alone             compare against the file's own pin and factory.yaml; the pin's workflows are fetched from
+                            raw.githubusercontent.com unless you pass --runtime PATH or --no-verify-pin
   --dry-run                 print the diff, write nothing (same exit 2 and diff for a module that would be dropped)
   --forge github|gitlab     default: detected from `git remote get-url origin`
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA); refuses an older release than the current pin

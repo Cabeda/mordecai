@@ -78,8 +78,15 @@ These rules describe how custom experts will run. They are the design, in [modul
 
 ## Check
 
+Create the instructions file first. The config check fails when it is missing. A one-line stub is enough:
+
+```sh
+mkdir -p .github/mordecai
+printf '%s\n' '# API review: instructions not written yet' > .github/mordecai/api-review.md
+```
+
 ```sh
 mordecai explain --module dailyReview
 ```
 
-The output lists the custom expert as `custom, instructions .github/mordecai/api-review.md`, marked `(validated, not executed yet)`, with its tools.
+The output lists the custom expert as `custom, instructions .github/mordecai/api-review.md`, marked `(validated, not executed yet)`, with its tools. Declared custom experts and their `Tool` rows are listed even when the expert is not in `dailyReview.experts`. Such a row is marked `not in dailyReview.experts`.

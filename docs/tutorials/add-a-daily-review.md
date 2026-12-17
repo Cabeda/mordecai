@@ -63,7 +63,11 @@ To choose your own schedule, time zone, experts or publishing mode:
 mordecai explain --module dailyReview
 ```
 
-You get the schedule, the experts, and what it publishes. For `publish: preview` it says nothing is written to GitHub.
+You get the schedule, the experts, and what it publishes. For `publish: preview`, the `Publishes` line reads:
+
+```text
+Publishes    a job summary only; nothing is posted
+```
 
 ## 3. Regenerate the workflow
 

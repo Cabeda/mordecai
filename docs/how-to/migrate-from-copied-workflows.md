@@ -79,7 +79,7 @@ A re-run after `--apply` prints `Nothing to migrate.` when no copies remain. Whe
 mordecai sync --migrate --from v1.5.0 --sha <commit> --runtime PATH --apply
 ```
 
-`--apply` writes `.github/workflows/mordecai.yml` and deletes the identical copies in your working tree. It does not touch kept copies. Review `git status`, then commit both in one pull request.
+`--apply` writes `.github/workflows/mordecai.yml` and deletes the identical copies in your working tree. It does not touch kept copies. After `--apply` on a converted file, the plan prints `Set the repository variable so the bot login stays <login>: gh variable set FACTORY_APP_SLUG --body <slug>`. Run that command. Review `git status`, then commit both in one pull request.
 
 ## 3. Check
 
@@ -125,7 +125,7 @@ gh variable set FACTORY_APP_SLUG --body <slug>
 
 The conversion then checks that the converted file behaves the same as the legacy one. It compares which roles are enabled, each role's bot login, the model chain, `promoteIssues`, and the other legacy settings: roles, autonomy, limits, experts, workspace, operations, owner, required checks and runtime.
 
-Runtime settings the legacy file omits take the release defaults. These are `runtime.opencode`, `runtime.browser`, `runtime.compaction` and `runtime.modelChain`. Each one that is omitted needs `--accept-defaults`, passed to `sync --migrate`. A legacy value that differs from version 1 is always a difference. No flag accepts it. A plan with any difference is blocked. It prints a line such as:
+Runtime settings the legacy file omits take the release defaults. These are `runtime.opencode`, `runtime.browser`, `runtime.compaction` and `runtime.modelChain`. Each one that is omitted needs `--accept-defaults`, passed to `sync --migrate`. A missing `experts.orchestratorPrompt` is also a default. The plan accepts it with `--accept-defaults`. A legacy value that differs from version 1 is always a difference. No flag accepts it. A plan with any difference is blocked. It prints a line such as:
 
 ```text
 blocked   factory.yaml (legacy → version 1; differs: <keys>)
@@ -140,7 +140,9 @@ Some legacy settings cannot be converted at all. The plan refuses them with thes
 - a lens that is not built in
 - a non-default `orchestratorPrompt`
 - a feedback key
-- an identity on a role
+- an identity on a role. The plan prints the role and the identity, for example `roles.orchestrator.identity: version 1 has one bot login for every role (FACTORY_APP_SLUG); orchestrator uses the identity "other"`.
+- more than one identity in the file
+- an identity other than `master`. The plan prints `identity <name>: version 1 has one GitHub App identity (master); convert by hand or keep the legacy file`.
 - a permission above the release profile
 
 Comments are not carried over. Git history keeps them.

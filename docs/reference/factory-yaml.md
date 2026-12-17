@@ -9,7 +9,7 @@ Detection looks only at `version`, never at the structure, because the top-level
 
 Sources of truth: [`scripts/factory/modules.mjs`](../../scripts/factory/modules.mjs) (validation and normalization), [`scripts/factory/release-defaults.mjs`](../../scripts/factory/release-defaults.mjs) (defaults) and [`scripts/factory/config.mjs`](../../scripts/factory/config.mjs) (loading and precedence). Examples: [`examples/v1/`](../../examples/v1).
 
-Check any file offline with `FACTORY_CONFIG=path/to/factory.yaml mordecai explain`. It prints the resolved result. `--json` prints the same facts as JSON. Where a value can come from more than one place, `explain` says which (for example `release default`, or the `FACTORY_*` variable that set it). With no `factory.yaml` in the directory, `explain` stops with ``Run `mordecai init --module pullRequestReview --sha <commit> --runtime PATH` to start, or set FACTORY_CONFIG.``
+Check any file offline with `FACTORY_CONFIG=path/to/factory.yaml mordecai explain`. It prints the resolved result. `--json` prints the same facts as JSON. Where a value can come from more than one place, `explain` says which (for example `release default`, or the `FACTORY_*` variable that set it). With no `factory.yaml` in the directory, `explain` stops with ``No factory.yaml in <dir>. Run `mordecai init --module pullRequestReview --sha <commit> --runtime PATH` to start, or set FACTORY_CONFIG.``
 
 ## Rules
 

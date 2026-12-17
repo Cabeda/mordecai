@@ -51,8 +51,15 @@ From [modular-adoption.md §5](../factory/design/modular-adoption.md). They desc
 
 ## Check
 
+Create the instructions file first. The config check fails when it is missing. A one-line stub is enough:
+
+```sh
+mkdir -p .github/mordecai
+printf '%s\n' '# API review: instructions not written yet' > .github/mordecai/api-review.md
+```
+
 ```sh
 mordecai explain --module dailyReview
 ```
 
-You see a `Tool` row such as `serviceCatalog: mcp, host catalog.internal.example, token from secret SERVICE_CATALOG_TOKEN`.
+You see a `Tool` row such as `serviceCatalog: mcp, host catalog.internal.example, token from secret SERVICE_CATALOG_TOKEN`. Declared custom experts and their `Tool` rows are listed even when the expert is not in `dailyReview.experts`. Such a row is marked `not in dailyReview.experts`.

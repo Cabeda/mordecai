@@ -19,7 +19,7 @@ Named for Dungeon Crawler Carl's guildmaster: the trainer who knows the System's
 
 ## Three journeys
 
-Run the commands from any directory. Mordecai asks `gh` for the repository, or you pass `--repo OWNER/REPO`. Each journey ends with `mordecai try`, which shows Mordecai working on your repository.
+`init`, `try`, `doctor` and `setup` ask `gh` for the repository, or take `--repo OWNER/REPO`. Run them from any directory. `sync`, `explain` and `sync --migrate` read `factory.yaml` from the current directory. Run them from the repository root, or set `FACTORY_CONFIG` to the file's path for `explain`. Each journey ends with `mordecai try`, which shows Mordecai working on your repository.
 
 No released tag up to v1.22.0 has callable workflows, so every journey pins a commit. Replace `<commit>` with a full 40-character SHA of `Cabeda/mordecai` that has them, and `PATH` with a local clone of `Cabeda/mordecai` at that commit. See [Pin a commit](docs/tutorials/review-your-first-pull-request.md#pin-a-commit).
 
@@ -41,8 +41,8 @@ Tutorial: [Add a daily review](docs/tutorials/add-a-daily-review.md).
 
 ### Deliver issues
 
-1. `mordecai init --module delivery --sha <commit> --runtime PATH` adds the delivery module, its labels, and the adoption pull request.
-2. Run `mordecai setup`, wait for it to pass, and activate one pilot issue with `mordecai try --module delivery --setup-run RUN_ID`.
+1. On an existing install, add `delivery: {}` under `modules` in `factory.yaml`, then run `mordecai sync --sha <commit> --runtime PATH`. On a new install, `mordecai init --module delivery --sha <commit> --runtime PATH` adds the delivery module, its labels, and the adoption pull request. On an existing install, `init --module delivery` exits 2 and prints the YAML to add.
+2. Run `mordecai setup` and wait for it to pass. Then activate one pilot issue with `mordecai try --repo OWNER/REPO --module delivery --issue N --setup-run RUN_ID`.
 3. Add the `ready-for-agent` label to the pilot issue. Mordecai opens a pull request on a `factory/*` branch.
 
 Tutorial: [Deliver your first issue](docs/tutorials/deliver-your-first-issue.md). Delivery activation has a current limitation; the tutorial describes it.
@@ -56,7 +56,7 @@ Tutorial: [Deliver your first issue](docs/tutorials/deliver-your-first-issue.md)
 | `delivery` | Implements issues you offer, repairs red checks, and asks for your decision when it reaches a limit. | Merge. With `merge: manual` (the default) a maintainer merges every pull request. With `merge: twoWayDoors`, Mordecai merges only changes that are green, reviewed on the exact head, and touch no one-way door. |
 | `operations` | Probes one health URL and reports, or restarts the named apps once. | Roll back, scale, or migrate. |
 
-Run `mordecai explain` at any time. It prints what will run, when, with which identity, what it can publish, and who merges. It needs no credentials. `mordecai explain --module delivery` lists one background pass per line, as `<cron>  <job id> (<purpose>)`.
+Run `mordecai explain` at any time. It prints what will run, when, with which identity, what it can publish, and who merges. It needs no credentials. Plain `mordecai explain` lists each module's background passes, one per line, as `<cron>  <job id> (<purpose>)`. `mordecai explain --module NAME` also adds a table of every resolved value of that module, with its source.
 
 ## Existing installs
 
@@ -112,6 +112,7 @@ The [evals design](docs/factory/design/evals.md) lists exactly what each journey
   - `mordecai explain` prints `Pinned: <sha> (<tag>|untagged)` from `mordecai.yml`. Its header's `CLI` line shows the checkout the command runs from.
 - **Gate 1 stays consumer-owned.** `scripts/factory/gate.sh` runs your validation commands. Delivery needs Gate 1, or `modules.delivery.checks.required`, before it starts.
 - **Unknown commands.** `mordecai <x>` with an unknown command prints `Unknown command '<x>'. Did you mean '<closest>'? Run mordecai --help.` and exits 2.
+- **Usage errors.** Every usage error exits 2, including an unknown flag.
 - **Status**: Convocados consumes Mordecai live with the legacy shape. [`examples/v1/convocados.factory.yaml`](examples/v1/convocados.factory.yaml) expresses the same policy in the module shape.
 
 ## Mordecai as a consumer
