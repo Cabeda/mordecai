@@ -4,7 +4,7 @@ import { basename, extname, join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { parseSimpleYaml } from "./factory-yaml.mjs";
 import { parseModelChain } from "./model-chain.mjs";
-import { V1_KEYS, isV1, legacyModules, normalizeConfig } from "./modules.mjs";
+import { MIGRATE_HINT, isV1, legacyKeysOf, legacyModules, normalizeConfig } from "./modules.mjs";
 import { BUILTIN_EXPERTS } from "./release-defaults.mjs";
 
 /**
@@ -229,11 +229,6 @@ export function findConfig(file, sourceEnv = env, options = {}) {
 /** What `loadConfig(..., { convertModulesWithoutVersion: true })` records when it adds the missing `version: 1` to `file`. */
 export const modulesWithoutVersion = (file) => `${basename(String(file))} has modules: without version: 1; the conversion adds version: 1`;
 
-/** What it records when the file also has legacy keys: adding `version: 1` would break them, so nothing is converted. */
-export const mixesLegacyKeys = (file, keys) =>
-  `${basename(String(file))} mixes legacy keys (${keys.join(", ")}) with modules:. Remove the modules: block (legacy files work with mordecai.yml) ` +
-  "or convert the file to version: 1 by hand (docs/reference/factory-yaml.md).";
-
 function loadV1(raw, sourceEnv) {
   const config = applyFactoryEnvOverrides(normalizeConfig(raw), sourceEnv);
   // The modules view reports the effective limits, including env overrides.
@@ -242,8 +237,20 @@ function loadV1(raw, sourceEnv) {
 }
 
 /**
+ * The legacy-shaped config a parsed file's legacy keys describe, as `loadConfig` builds it: a `version` key and a
+ * stray `modules:` block are not read. `mordecai sync --migrate` compares the file it converts with this.
+ */
+export function legacyConfigFrom(raw, sourceEnv = env) {
+  const { version: _version, modules: _modules, ...legacy } = structuredClone(raw);
+  const config = applyFactoryEnvOverrides(legacy, sourceEnv);
+  config.version = 0;
+  config.modules = legacyModules(config);
+  return config;
+}
+
+/**
  * `options.convertModulesWithoutVersion` is for `mordecai sync --migrate` only: a file that has
- * `modules:` but no `version` is read as the version 1 file its author meant, and the
+ * `modules:` and nothing legacy but no `version` is read as the version 1 file its author meant, and the
  * result carries `conversion` (what the migration will change). Every other caller keeps the rejection.
  */
 export function loadConfig(file, sourceEnv = env, options = {}) {
@@ -252,14 +259,9 @@ export function loadConfig(file, sourceEnv = env, options = {}) {
   const extension = extname(String(target)).toLowerCase();
   const raw = extension === ".yaml" || extension === ".yml" ? parseSimpleYaml(text) : JSON.parse(text);
   if (isV1(raw)) return loadV1(raw, sourceEnv);
-  let mixed;
   if (options.convertModulesWithoutVersion === true && raw !== null && typeof raw === "object" && !Array.isArray(raw) &&
-      !Object.hasOwn(raw, "version") && Object.hasOwn(raw, "modules")) {
-    const legacyKeys = Object.keys(raw).filter((key) => !V1_KEYS.top.includes(key));
-    if (legacyKeys.length === 0) {
-      return { ...loadV1({ ...raw, version: 1 }, sourceEnv), conversion: [modulesWithoutVersion(target)], configFile: target };
-    }
-    mixed = { legacyKeys };
+      !Object.hasOwn(raw, "version") && Object.hasOwn(raw, "modules") && legacyKeysOf(raw).length === 0) {
+    return { ...loadV1({ ...raw, version: 1 }, sourceEnv), conversion: [modulesWithoutVersion(target)], configFile: target };
   }
   // `version` selects the module shape. An absent key, `version:` with no value
   // and `version: 0` / `"0"` are the legacy shape (what a loaded legacy config
@@ -271,15 +273,12 @@ export function loadConfig(file, sourceEnv = env, options = {}) {
   }
   // A `modules:` map in a file the loader reads as legacy would be dropped
   // without a word and replaced by what the legacy keys imply.
-  if (isObject && Object.hasOwn(raw, "modules") && !mixed) {
-    throw new Error(`modules: requires version: 1 at the top of ${basename(String(target))}. To convert this file, run \`mordecai sync --migrate\`.`);
+  if (isObject && Object.hasOwn(raw, "modules")) {
+    throw new Error(`modules: requires version: 1 at the top of ${basename(String(target))}; ${MIGRATE_HINT}.`);
   }
-  // A file that mixes legacy keys with a stray modules: is planned as the legacy file it is: the modules: block is ignored.
-  const legacy = mixed ? Object.fromEntries(Object.entries(raw).filter(([key]) => key !== "modules")) : raw;
-  const config = applyFactoryEnvOverrides(legacy, sourceEnv);
+  const config = applyFactoryEnvOverrides(raw, sourceEnv);
   config.version = 0;
   config.modules = legacyModules(config);
-  if (mixed) Object.assign(config, { conversion: [mixesLegacyKeys(target, mixed.legacyKeys)], configFile: target, conversionBlocked: true });
   return config;
 }
 

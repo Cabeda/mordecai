@@ -126,7 +126,7 @@ test("--sha with --runtime names the highest semver tag at that commit and refus
 
   const missing = harness(dir, ["pullRequestReview"], { git: realGit(calls) });
   assert.equal(await main(["--forge", "github", "--sha", SHA, "--runtime", runtime.dir], missing.io), 2);
-  assert.equal(missing.err(), `mordecai sync: --sha ${SHA} is not a commit in --runtime ${runtime.dir}\n`);
+  assert.equal(missing.err(), `mordecai sync: commit ${SHA} is not in --runtime ${runtime.dir}; fetch it there or pass a commit it has\n`);
   assert.ok(pinLine(written(dir)).endsWith(`@${runtime.c3}`), "the refused run wrote nothing");
   assert.ok(!calls.some((args) => args[0] === "ls-remote"));
 });
@@ -495,7 +495,7 @@ test("--migrate reads a legacy-shaped factory.yaml that has modules: and plans a
 
   const plain = io();
   assert.equal(await main(["--forge", "github", "--sha", SHA], plain.io), 2);
-  assert.match(plain.err(), /modules: requires version: 1 at the top of factory\.yaml\. To convert this file, run `mordecai sync --migrate`\./);
+  assert.match(plain.err(), /modules: requires version: 1 at the top of factory\.yaml; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file\./);
 
   const plan = io();
   assert.equal(await main(["--migrate", "--forge", "github", "--sha", SHA], plan.io), 0, plan.err());
@@ -533,7 +533,7 @@ test("--migrate on a factory.json that has modules: names factory.json and --app
 
   const plain = await realLoader(dir, []);
   assert.equal(plain.status, 2);
-  assert.match(plain.err, /modules: requires version: 1 at the top of factory\.json\. To convert this file, run `mordecai sync --migrate`\./);
+  assert.match(plain.err, /modules: requires version: 1 at the top of factory\.json; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file\./);
   assert.doesNotMatch(plain.err, /factory\.yaml/);
 
   const plan = await realLoader(dir, ["--migrate"]);
@@ -552,43 +552,44 @@ test("--migrate on a factory.json that has modules: names factory.json and --app
   assert.equal(check.status, 0, check.err + check.out);
 });
 
-// ---- K13: a legacy file with a stray modules: key is not converted ----
+// ---- K13: a legacy file with a stray modules: key is converted, or refused when the block conflicts ----
 
 // The Convocados file is a complete legacy file; the stray modules: block is added at the end.
 const LEGACY = readFileSync(join(import.meta.dirname, "../examples/convocados.factory.yaml"), "utf8");
 const MIXED = `${LEGACY}modules:\n  pullRequestReview: {}\n`;
-const MIXED_LINE = "factory.yaml mixes legacy keys (identity, identities, roles, autonomy, limits, runtime, workspace, operations) with modules:. Remove the modules: block (legacy files work with mordecai.yml) or convert the file to version: 1 by hand (docs/reference/factory-yaml.md).";
 
-test("--migrate on a legacy file with a stray modules: key plans no version line, and --apply refuses until it is fixed", async (context) => {
+test("--migrate on a legacy file with a conflicting stray modules: key names the conflicting modules, and --apply refuses until it is fixed", async (context) => {
   const dir = scratch(context);
   const file = join(dir, "factory.yaml");
   writeFileSync(file, MIXED);
 
   const plan = await realLoader(dir, ["--migrate"]);
   assert.equal(plan.status, 0, plan.err);
-  assert.ok(plan.out.split("\n").includes(MIXED_LINE), plan.out);
+  assert.match(plan.out, /^ {2}blocked {3}factory\.yaml \(legacy → version 1; cannot be converted\)$/m);
+  for (const key of ["dailyReview", "delivery", "operations"]) {
+    assert.match(plan.out, new RegExp(`^ {14}modules\\.${key}: the legacy keys enable it, but the modules: block does not$`, "m"));
+  }
   assert.doesNotMatch(plan.out, /adds version: 1\)/, "no update line");
   assert.doesNotMatch(plan.out, /has modules: without version/);
-  // The note about the file comes first, the caller is blocked until the file is fixed, and no apply advice is given.
-  assert.equal(plan.out.split("\n")[1], MIXED_LINE, "the conversion note is the first thing said");
   assert.match(plan.out, /^ {2}blocked {3}\.github\/workflows\/mordecai\.yml \(fix factory\.yaml first\)$/m);
   assert.doesNotMatch(plan.out, /Re-run with --apply|This was a plan/);
   assert.equal(readFileSync(file, "utf8"), MIXED);
 
   const apply = await realLoader(dir, ["--migrate", "--apply"]);
   assert.equal(apply.status, 2);
-  assert.ok(apply.err.includes(`mordecai sync: nothing was changed. ${MIXED_LINE}\n`), apply.err);
+  assert.match(apply.err, /^mordecai sync: nothing was changed\. factory\.yaml cannot be converted to version 1: modules\.dailyReview: /m);
   assert.equal(readFileSync(file, "utf8"), MIXED, "version: 1 was not prepended");
   assert.equal(existsSync(join(dir, WORKFLOW)), false, "nothing else was written either");
 
-  // Without the stray block, the legacy file is a plain legacy file.
+  // Without the stray block, the legacy file is converted like any other.
   writeFileSync(file, LEGACY);
   const fixed = await realLoader(dir, ["--migrate", "--apply"]);
   assert.equal(fixed.status, 0, fixed.err);
   assert.equal(existsSync(join(dir, WORKFLOW)), true);
+  assert.match(readFileSync(file, "utf8"), /^version: 1\n/);
 });
 
-test("a sparse legacy file with a stray modules: key gets the conversion note first, not `no module is enabled`", async (context) => {
+test("a sparse legacy file with a stray modules: key is converted from its legacy keys, so a block that enables more conflicts", async (context) => {
   const dir = scratch(context);
   const file = join(dir, "factory.yaml");
   const sparse = "owner: acme\nautonomy:\n  triageMode: off\nmodules:\n  pullRequestReview: {}\n";
@@ -596,13 +597,13 @@ test("a sparse legacy file with a stray modules: key gets the conversion note fi
   const plan = await realLoader(dir, ["--migrate"]);
   assert.equal(plan.status, 0, plan.err);
   assert.doesNotMatch(plan.err, /no module is enabled/);
-  assert.match(plan.out.split("\n")[1], /^factory\.yaml mixes legacy keys \(autonomy\) with modules:/);
+  assert.match(plan.out, /^ {14}modules\.pullRequestReview: the modules: block enables it, but the legacy keys do not$/m);
   assert.match(plan.out, /^ {2}blocked {3}\.github\/workflows\/mordecai\.yml \(fix factory\.yaml first\)$/m);
   assert.doesNotMatch(plan.out, /Re-run with --apply/);
 
   const apply = await realLoader(dir, ["--migrate", "--apply"]);
   assert.equal(apply.status, 2, apply.out);
-  assert.match(apply.err, /^mordecai sync: nothing was changed\. factory\.yaml mixes legacy keys/m);
+  assert.match(apply.err, /^mordecai sync: nothing was changed\. factory\.yaml cannot be converted to version 1: modules\.pullRequestReview: /m);
   assert.equal(readFileSync(file, "utf8"), sparse);
   assert.equal(existsSync(join(dir, WORKFLOW)), false);
 });
@@ -655,7 +656,7 @@ test("--upgrade TAG --sha SHA --runtime refuses a commit the checkout lacks and 
   const dir = scratch(context);
   const run = harness(dir, ["pullRequestReview"], { git: realGit() });
   assert.equal(await main(["--forge", "github", "--upgrade", "v1.6.0", "--sha", SHA, "--runtime", runtime.dir], run.io), 2);
-  assert.equal(run.err(), `mordecai sync: --sha ${SHA} is not a commit in --runtime ${runtime.dir}\n`);
+  assert.equal(run.err(), `mordecai sync: commit ${SHA} is not in --runtime ${runtime.dir}; fetch it there or pass a commit it has\n`);
   assert.equal(existsSync(join(dir, WORKFLOW)), false, "nothing was written");
 });
 
@@ -757,6 +758,8 @@ test("the real CLI resolves tags and reads --runtime files even when GIT_DIR poi
   const upgraded = run("--upgrade", "v1.6.0", "--runtime", runtime.dir);
   assert.equal(upgraded.status, 0, upgraded.stderr);
   assert.ok(pinLine(written(dir)).endsWith(`@${runtime.c2} # v1.6.0`), pinLine(written(dir)));
+  // A caller that was edited by hand has something to migrate (a plan with nothing to do prints no refs).
+  writeFileSync(join(dir, WORKFLOW), `${written(dir)}# edited\n`);
   const migrated = run("--migrate", "--runtime", runtime.dir);
   assert.equal(migrated.status, 0, migrated.stderr);
   assert.match(migrated.stdout, /^Copies compared against [0-9a-f]{40} \(v1\.6\.0\);/m);

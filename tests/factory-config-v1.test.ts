@@ -207,6 +207,11 @@ test("version: 0 loads as the legacy shape, exactly like a file with no version"
     // version: 1 with legacy keys stays an error.
     writeFileSync(join(dir, "one.yaml"), `version: 1\n${body}`);
     assert.throws(() => load(join(dir, "one.yaml")), /legacy key/);
+    // ... and says how to convert it; an error that has nothing to do with legacy keys does not.
+    assert.throws(() => load(join(dir, "one.yaml")), (error: Error) =>
+      error.message.endsWith("\nrun `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file"));
+    writeFileSync(join(dir, "typo.yaml"), "version: 1\nbogus: 1\n");
+    assert.throws(() => load(join(dir, "typo.yaml")), (error: Error) => /unknown key/.test(error.message) && !/sync --migrate/.test(error.message));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -651,7 +656,7 @@ test("`version:` with no value and `version: \"0\"` load as legacy, like a missi
 test("a legacy file with a top-level modules: key says to switch to version 1", (context) => {
   const dir = mkdtempSync(join(tmpdir(), "factory-legacy-modules-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
-  const message = "modules: requires version: 1 at the top of factory.yaml. To convert this file, run `mordecai sync --migrate`.";
+  const message = "modules: requires version: 1 at the top of factory.yaml; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file.";
   for (const prefix of ["", "version:\n", "version: 0\n", 'version: "0"\n']) {
     writeFileSync(join(dir, "factory.yaml"), `${prefix}modules:\n  pullRequestReview: {}\n${legacyBody()}`);
     assert.throws(() => load(join(dir, "factory.yaml")), (error: Error) => error.message === message, JSON.stringify(prefix));

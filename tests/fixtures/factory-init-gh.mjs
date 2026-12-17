@@ -36,7 +36,8 @@ appendFileSync(logFile, `${JSON.stringify(argv)}\n`);
 const repo = state.repo;
 const [command, sub] = argv;
 
-// state.signedOut: every call fails the way gh does with no account (`gh auth status` included).
+// state.signedOut: every call fails the way gh does with no account. `gh auth status` has its own wording.
+if (state.signedOut && argv[0] === "auth" && argv[1] === "status") fail("You are not logged into any GitHub hosts. To log in, run: gh auth login");
 if (state.signedOut) fail("To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.");
 
 if (command === "auth" && sub === "status") {

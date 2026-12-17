@@ -21,7 +21,7 @@ import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { normalizeConfig } from "../modules.mjs";
 import * as enrollment from "../onboarding/enrollment.mjs";
 import { GITHUB_WORKFLOW_PATH } from "../sync/generate.mjs";
-import { ADOPTION_BRANCH, DetectionError, INIT_MODULES, detectRepository } from "./init.mjs";
+import { ADOPTION_BRANCH, DetectionError, INIT_MODULES, ValueError, detectRepository } from "./init.mjs";
 
 const WORKFLOW_FILE = GITHUB_WORKFLOW_PATH.split("/").at(-1);
 const JOBS = { pullRequestReview: "pull-request-review", dailyReview: "daily-review" };
@@ -54,11 +54,11 @@ export function parseTryArgs(argv) {
   const v = parsed.values;
   const options = { module: v.module, repo: v.repo, pr: v.pr, issue: v.issue, setupRun: v["setup-run"], yes: v.yes === true, help: v.help === true };
   if (options.module !== undefined && !INIT_MODULES.includes(options.module)) {
-    throw new UsageError(`Unknown module "${options.module}" (want ${INIT_MODULES.join(", ")})`);
+    throw new ValueError(`Unknown module "${options.module}" (want ${INIT_MODULES.join(", ")})`);
   }
-  if (options.repo !== undefined && !/^[\w-]+\/[\w.-]+$/.test(options.repo)) throw new UsageError("Specify the repository as OWNER/REPO");
+  if (options.repo !== undefined && !/^[\w-]+\/[\w.-]+$/.test(options.repo)) throw new ValueError("Specify the repository as OWNER/REPO");
   for (const name of ["pr", "issue", "setupRun"]) {
-    if (options[name] !== undefined && !/^[1-9]\d*$/.test(options[name])) throw new UsageError(`--${name === "setupRun" ? "setup-run" : name} must be a number`);
+    if (options[name] !== undefined && !/^[1-9]\d*$/.test(options[name])) throw new ValueError(`--${name === "setupRun" ? "setup-run" : name} must be a number`);
   }
   return options;
 }

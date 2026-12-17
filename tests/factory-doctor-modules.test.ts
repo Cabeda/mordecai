@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +12,7 @@ import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import { appPermissions, normalizeConfig } from "../scripts/factory/modules.mjs";
 import { doctor, ensureLabels, paged } from "../scripts/factory/onboarding/enrollment.mjs";
 import { main as sync } from "../scripts/factory/sync/cli.mjs";
-import { scrubProcessEnv } from "./fixtures/clean-env.ts";
+import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
 import { callableFetch } from "./fixtures/callable.ts";
 import { REPO, SHA, createWorld } from "./fixtures/factory-init-world.ts";
 
@@ -198,11 +199,11 @@ test("workflowProblems reports the removed module, not the warning sync printed 
   const dir = await adoptedDirectory(context, yamlFor("pullRequestReview", "dailyReview"));
   writeFileSync(join(dir, "factory.yaml"), yamlFor("pullRequestReview"));
   assert.deepEqual(await workflowProblems(dir), [
-    ".github/workflows/mordecai.yml still runs dailyReview, which factory.yaml no longer enables; re-enable it in factory.yaml, or regenerate the workflow with `mordecai sync`",
+    ".github/workflows/mordecai.yml still runs dailyReview, which factory.yaml no longer enables; re-enable it in factory.yaml, or remove it from the workflow with `mordecai sync --yes`",
   ]);
   writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  operations:\n    url: https://example.com/health\n");
   const [both] = await workflowProblems(dir);
-  assert.match(both, /still runs pullRequestReview, dailyReview, which factory\.yaml no longer enables; re-enable them in factory\.yaml/);
+  assert.match(both, /still runs pullRequestReview, dailyReview, which factory\.yaml no longer enables; re-enable them in factory\.yaml, or remove them from the workflow with `mordecai sync --yes`/);
 });
 
 test("workflowProblems names the error, skipping the notes and warnings that come first", async (context) => {
@@ -345,4 +346,20 @@ test("doctor for a delivery repository sees a label that only exists on page 2",
   try { run(); } catch (error) { assert.doesNotMatch(String(error), /needs-human|label/i, "every label is seen"); }
   world.update((state) => { state.labels = state.labels.filter((name: string) => name !== "needs-human"); });
   assert.throws(run, /needs-human/);
+});
+
+test("doctor without --repo checks the repository gh reports, as init and try do, and its help says so", async (context) => {
+  const world = await moduleWorld(context, { files: { "factory.yaml": "identity: master\n" }, secrets: { repo: ["FACTORY_APP_KEY", "FACTORY_REVIEW_KEY"] }, rulesets: [{ name: "Factory" }] });
+  const cwd = mkdtempSync(join(tmpdir(), "mordecai-doctor-cwd-"));
+  context.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const cli = join(import.meta.dirname, "../bin/mordecai.mjs");
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, "doctor", ...args], { cwd, encoding: "utf8", env: cleanEnv() });
+  const detected = run();
+  assert.match(detected.stderr, /mordecai init --repo acme\/widgets/, detected.stderr);
+  assert.doesNotMatch(detected.stderr, /Provide at least one --repo/);
+  assert.equal(detected.status, 1);
+  assert.equal(world.called("repo", "view").length, 1, "the repository came from gh repo view");
+  const help = run("--help");
+  assert.match(help.stdout, /^Usage: mordecai doctor \[--repo OWNER\/REPO\]\n/);
+  assert.match(help.stdout, /Without --repo it checks the repository `gh repo view` reports \(else the github\.com origin remote\), as init and try do\./);
 });

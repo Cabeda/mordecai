@@ -17,11 +17,11 @@ import { defaultGit } from "./release.mjs";
 const COPY = /^factory-[A-Za-z0-9._-]+\.ya?ml$/;
 const WORKFLOWS_DIR = ".github/workflows";
 
-/** Which module owns each Mordecai workflow file. */
+/** Which module owns each Mordecai workflow file, and the job of mordecai.yml that replaces it. */
 function fileOwners() {
   const owners = new Map();
   for (const [module, definitions] of Object.entries(MODULE_WORKFLOWS)) {
-    for (const definition of definitions) owners.set(definition.file, module);
+    for (const definition of definitions) owners.set(definition.file, { module, job: definition.job });
   }
   return owners;
 }
@@ -72,8 +72,11 @@ export function createGitSource({ runtime, repository, sha, run = defaultRun }) 
  * @param {object} input.modules the Modules object
  * @param {(file: string) => Promise<string | null>} input.readUpstream the file at the compared ref
  * @param {string} [input.compared] how the plan names that ref: "the --from ref", or "the compared ref" when --from was not given
- * @param {{ notes: string[], file?: string, blocked?: boolean }} [input.conversion] changes the migration makes to the configuration file itself;
- *   `blocked`: the file mixes legacy keys with modules:, so --apply must not touch it
+ * @param {{ notes: string[], file?: string, action?: "add-version" | "convert" | "refused", text?: string, yaml?: string,
+ *   warnings?: string[], differences?: string[], refusal?: string[] }} [input.conversion] what the migration does to the
+ *   configuration file itself. `convert`: `text` is the whole converted file, `yaml` the same as YAML for display, `differences` where
+ *   it would not behave like the legacy one; `refused`: version 1 cannot say what the file says (`refusal` names each key path).
+ *   Both of the last two block --apply.
  */
 export async function planMigration({ cwd, generated, modules, readUpstream, compared = "the compared ref", conversion }) {
   const owners = fileOwners();
@@ -83,7 +86,7 @@ export async function planMigration({ cwd, generated, modules, readUpstream, com
   for (const file of copies) {
     const local = readFileSync(join(directory, file), "utf8");
     const upstream = await readUpstream(file);
-    const owner = owners.get(file) ?? null;
+    const owner = owners.get(file)?.module ?? null;
     const covered = owner !== null && modules[owner]?.enabled === true;
     const base = { file, path: `${WORKFLOWS_DIR}/${file}`, module: owner };
     if (upstream === null) {
@@ -91,7 +94,7 @@ export async function planMigration({ cwd, generated, modules, readUpstream, com
     } else if (upstream === local) {
       items.push(
         covered
-          ? { ...base, status: "identical", action: "delete", reason: `replaced by the ${owner} job in mordecai.yml` }
+          ? { ...base, status: "identical", action: "delete", reason: `replaced by the ${owners.get(file).job} job in mordecai.yml` }
           : {
               ...base,
               status: "identical",
@@ -116,34 +119,70 @@ export async function planMigration({ cwd, generated, modules, readUpstream, com
   }
   const target = join(cwd, generated.path);
   const current = existsSync(target) ? readFileSync(target, "utf8") : null;
-  // The file has modules: but no version: 1. It is converted by adding the key, unless it also has legacy keys:
-  // then adding version: 1 would turn them into errors, and only its owner knows which side to keep.
-  const versionless = conversion?.notes?.length > 0 && conversion.file && conversion.blocked !== true;
+  const configuration = conversion?.action
+    ? {
+        path: relative(cwd, conversion.file) || conversion.file,
+        action: conversion.action,
+        text: conversion.text,
+        converted: conversion.yaml,
+        warnings: conversion.warnings ?? [],
+        differences: conversion.differences ?? [],
+        refusal: conversion.refusal ?? [],
+      }
+    : null;
+  // Nothing is written until the file is fixed: a refusal (what version 1 cannot say) or a difference (the converted file would behave otherwise).
+  let blocked = null;
+  if (configuration?.action === "refused") {
+    blocked = `${configuration.path} cannot be converted to version 1: ${configuration.refusal.join("; ")}`;
+  } else if (configuration?.differences.length > 0) {
+    blocked = `the converted ${configuration.path} does not behave like the legacy one (${configuration.differences.length} difference${configuration.differences.length === 1 ? "" : "s"} above)`;
+  }
+  const action = configuration?.action === "refused" ? "blocked" : current === null ? "add" : current === generated.text ? "unchanged" : "update";
+  const workflow = { path: generated.path, text: generated.text, action };
+  const nothing = configuration === null && blocked === null && action === "unchanged" && !items.some((item) => item.action === "delete");
   return {
     compared,
     notes: conversion?.notes ?? [],
-    blocked: conversion?.blocked === true ? conversion.notes[0] : null,
-    configuration: versionless ? { path: relative(cwd, conversion.file) || conversion.file, action: "add-version" } : null,
-    workflow: {
-      path: generated.path,
-      text: generated.text,
-      // Blocked: the file mixes legacy keys with modules:, so the caller cannot be generated until its owner fixes it.
-      action: conversion?.blocked === true ? "blocked" : current === null ? "add" : current === generated.text ? "unchanged" : "update",
-    },
+    blocked,
+    nothing,
+    configuration,
+    workflow,
     items,
     needsDecision: items.filter((item) => item.action === "keep"),
   };
 }
 
 export function renderPlan(plan, { notes = [] } = {}) {
+  // Nothing to do: say so, and only what was left alone. No pin notes, no upgrade, no apply.
+  if (plan.nothing) {
+    const lines = ["Nothing to migrate."];
+    if (plan.items.length === 0) lines.push("No copied factory-*.yml workflows found.");
+    if (plan.needsDecision.length > 0) {
+      lines.push("", "Kept, needs your decision:");
+      for (const item of plan.needsDecision) lines.push(`  keep      ${item.path}  (${item.reason})`);
+    }
+    return `${lines.join("\n")}\n`;
+  }
   // What is wrong with the configuration file comes first: everything below depends on it.
   const lines = ["Migration plan (nothing is committed):", ...plan.notes, ...notes, ""];
-  if (plan.configuration) lines.push(`  update    ${plan.configuration.path}  (adds version: 1)`);
+  const configuration = plan.configuration;
+  if (configuration?.action === "add-version") lines.push(`  update    ${configuration.path}  (adds version: 1)`);
+  if (configuration?.action === "convert") lines.push(`  convert   ${configuration.path} (legacy → version 1)`);
+  if (configuration?.action === "refused") lines.push(`  blocked   ${configuration.path} (legacy → version 1; cannot be converted)`, ...configuration.refusal.map((line) => `              ${line}`));
   lines.push(`  ${plan.workflow.action.padEnd(9)} ${plan.workflow.path}${plan.workflow.action === "blocked" ? " (fix factory.yaml first)" : ""}`);
   for (const item of plan.items.filter((entry) => entry.action === "delete")) {
     lines.push(`  delete    ${item.path}  (identical to ${plan.compared}; ${item.reason})`);
   }
   if (plan.items.length === 0) lines.push("", "No copied factory-*.yml workflows found.");
+  if (configuration?.converted !== undefined) {
+    lines.push("", `Converted ${configuration.path}:`, "-----", configuration.converted.trimEnd(), "-----");
+  }
+  if (configuration?.warnings.length > 0) {
+    lines.push("", "Conversion notes:", ...configuration.warnings.map((warning) => `  - ${warning}`));
+  }
+  if (configuration?.differences.length > 0) {
+    lines.push("", `The converted ${configuration.path} does not behave like the legacy one:`, ...configuration.differences.map((line) => `  - ${line}`));
+  }
   if (plan.needsDecision.length > 0) {
     lines.push("", "Kept, needs your decision:");
     for (const item of plan.needsDecision) lines.push(`  keep      ${item.path}  (${item.reason})`);
@@ -154,12 +193,15 @@ export function renderPlan(plan, { notes = [] } = {}) {
 /** Write the caller and delete identical copies. Returns what it did. */
 export function applyPlan(plan, { cwd }) {
   const done = [];
-  if (plan.configuration) {
+  if (plan.configuration?.action === "add-version") {
     const target = join(cwd, plan.configuration.path);
     const text = readFileSync(target, "utf8");
     // JSON: version first, two-space indent, trailing newline. YAML: one line on top keeps the author's comments and layout.
     writeFileSync(target, target.endsWith(".json") ? `${JSON.stringify({ version: 1, ...JSON.parse(text) }, null, 2)}\n` : `version: 1\n${text}`);
     done.push(`updated ${plan.configuration.path} (added version: 1)`);
+  } else if (plan.configuration?.action === "convert") {
+    writeFileSync(join(cwd, plan.configuration.path), plan.configuration.text);
+    done.push(`converted ${plan.configuration.path} to version 1`);
   }
   if (plan.workflow.action !== "unchanged") {
     const target = join(cwd, plan.workflow.path);

@@ -32,9 +32,14 @@ if (args[0] === "publish-bundle") {
       publishBundle(args.slice(1));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      // Wrong arguments get the usage block and exit 2; anything else is the message alone: no stack trace for a person.
-      process.stderr.write(message.startsWith("Usage:") ? `${PUBLISH_BUNDLE_USAGE}` : `mordecai publish-bundle: ${message}\n`);
-      process.exitCode = message.startsWith("Usage:") ? 2 : 1;
+      // Wrong arguments get the usage block and exit 2 (a wrong value says which one, first); anything else is the message alone: no stack trace for a person.
+      if (error instanceof Error && error.name === "PublishUsageError") {
+        process.stderr.write(error.reason ? `mordecai publish-bundle: ${error.reason}\n\n${PUBLISH_BUNDLE_USAGE}` : PUBLISH_BUNDLE_USAGE);
+        process.exitCode = 2;
+      } else {
+        process.stderr.write(`mordecai publish-bundle: ${message}\n`);
+        process.exitCode = 1;
+      }
     }
   }
 } else if (Object.hasOwn(COMMANDS, args[0] ?? "")) {

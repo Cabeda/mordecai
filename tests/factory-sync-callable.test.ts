@@ -728,3 +728,159 @@ test("the real CLI without --runtime reports a pin it cannot fetch instead of tr
   assert.equal(skipped.status, 0, skipped.stderr);
   assert.equal(existsSync(join(dir, WORKFLOW)), true);
 });
+
+// ---- a --runtime checkout is the only place a pin is looked up ----
+
+const ABSENT = "9".repeat(40);
+
+/** The behavior under test, against any `main`: a pin whose commit the checkout lacks fails, and nothing is fetched. */
+async function refusesAbsentPins(main: Main, context: Context) {
+  const checkout = runtime(context);
+  const expected = `mordecai sync: commit ${ABSENT} is not in --runtime ${checkout.dir}; fetch it there or pass a commit it has\n`;
+  // A fetch that answers `callable` for everything: a run that reaches it was not stopped by the checkout.
+  const fetched: string[] = [];
+  const fetch = async (url: string) => { fetched.push(url); return callableFetch().fetch(url); };
+  // The file records a commit the checkout does not have (it was pinned with --sha and no checkout).
+  const recorded = scratch(context);
+  const first = harness(recorded, ["pullRequestReview"], { fetch: callableFetch().fetch });
+  assert.equal(await realMain(["--forge", "github", "--sha", ABSENT], first.io), 0, first.err());
+  const before = readFileSync(join(recorded, WORKFLOW), "utf8");
+  const filePin = harness(recorded, ["pullRequestReview"], { fetch });
+  assert.equal(await main(["--forge", "github", "--runtime", checkout.dir], filePin.io), 2, filePin.err());
+  assert.equal(filePin.err(), expected);
+  assert.equal(readFileSync(join(recorded, WORKFLOW), "utf8"), before);
+  // --check and --no-verify-pin are no way around it.
+  for (const extra of [["--check"], ["--no-verify-pin"]]) {
+    const run = harness(recorded, ["pullRequestReview"], { fetch });
+    assert.equal(await main(["--forge", "github", "--runtime", checkout.dir, ...extra], run.io), 2, run.err());
+    assert.equal(run.err(), expected);
+  }
+  for (const argv of [["--sha", ABSENT], ["--upgrade", "v2.0.0", "--sha", ABSENT]]) {
+    const dir = scratch(context);
+    const run = harness(dir, ["pullRequestReview"], { fetch });
+    assert.equal(await main(["--forge", "github", ...argv, "--runtime", checkout.dir], run.io), 2, run.err());
+    assert.equal(run.err(), expected);
+    assert.equal(existsSync(join(dir, WORKFLOW)), false, "nothing was written");
+  }
+  assert.deepEqual(fetched, [], "the checkout answered; the network was never asked");
+}
+
+test("with --runtime a pin the checkout lacks fails in one line for the file pin, --sha and --upgrade --sha, and never fetches", async (context) => {
+  await refusesAbsentPins(realMain, context);
+});
+
+test("mutant: a file pin that is not looked up in --runtime falls through to the network and fails the absent-pin test", async (context) => {
+  const mutant = await mutantSync(context, "pin.mjs", "({ sha, tag } = existing);\n    verified(sha);", "({ sha, tag } = existing);");
+  await assert.rejects(() => refusesAbsentPins(mutant, context), { name: "AssertionError" });
+});
+
+// ---- --check --sha, and the order of the pin's refusals ----
+
+test("--check --sha X regenerates with X: a file that pins another commit is drift (exit 1 with the diff); without a pin it checks consistency only", async (context) => {
+  const dir = scratch(context);
+  const OTHER = "a".repeat(40);
+  const fetch = callableFetch().fetch;
+  const first = harness(dir, ["pullRequestReview"], { fetch });
+  assert.equal(await realMain(["--forge", "github", "--sha", NEW_SHA], first.io), 0, first.err());
+
+  const drift = harness(dir, ["pullRequestReview"], { fetch });
+  assert.equal(await realMain(["--forge", "github", "--check", "--sha", OTHER], drift.io), 1, drift.err());
+  assert.match(drift.out(), new RegExp(`^-.*@${NEW_SHA}$`, "m"));
+  assert.match(drift.out(), new RegExp(`^\\+.*@${OTHER}$`, "m"));
+  assert.match(drift.err(), /is out of date/);
+
+  const same = harness(dir, ["pullRequestReview"], { fetch });
+  assert.equal(await realMain(["--forge", "github", "--check", "--sha", NEW_SHA], same.io), 0, same.err());
+  // No pin argument: only the file's own consistency is checked, whatever is newer elsewhere.
+  const plain = harness(dir, ["pullRequestReview"]);
+  assert.equal(await realMain(["--forge", "github", "--check", "--no-verify-pin"], plain.io), 0, plain.err());
+  assert.match(plain.out(), /is up to date/);
+  assert.match(readHelp(), /--check +exit 1 and print the diff[^]*With --sha or --upgrade it regenerates with that pin[^]*without either it validates consistency only/);
+});
+
+function readHelp(): string {
+  const result = spawnSync(process.execPath, [join(import.meta.dirname, "../bin/mordecai.mjs"), "sync", "--help"], { encoding: "utf8", env: cleanEnv() });
+  return result.stdout;
+}
+
+/** The behavior under test: --check --sha OLDER (a downgrade) still reports drift, it does not refuse. */
+async function checkReportsDriftForOlderPin(main: Main, context: Context) {
+  const checkout = runtime(context);
+  const dir = scratch(context);
+  const pinned = harness(dir, ["pullRequestReview"]);
+  assert.equal(await realMain(["--forge", "github", "--sha", checkout.callable, "--runtime", checkout.dir], pinned.io), 0, pinned.err());
+  const run = harness(dir, ["pullRequestReview"]);
+  assert.equal(await main(["--forge", "github", "--check", "--sha", checkout.noDaily, "--runtime", checkout.dir], run.io), 1, run.err());
+  assert.match(run.out(), new RegExp(`^\\+.*@${checkout.noDaily}`, "m"));
+  assert.doesNotMatch(run.err(), /older than the current pin/);
+}
+
+test("--check --sha an older commit reports drift instead of refusing the downgrade; nothing is written", async (context) => {
+  await checkReportsDriftForOlderPin(realMain, context);
+});
+
+test("mutant: --check that still runs the downgrade guard fails the older-pin drift test", async (context) => {
+  const mutant = await mutantSync(context, "pin.mjs", "if (!options.allowDowngrade && !options.check) downgrade = () => refuseDowngrade({ git, runtime, existing, sha, named: `--sha", "if (!options.allowDowngrade) downgrade = () => refuseDowngrade({ git, runtime, existing, sha, named: `--sha");
+  await assert.rejects(() => checkReportsDriftForOlderPin(mutant, context), { name: "AssertionError" });
+});
+
+/** The behavior under test: an --upgrade to a tag that cannot be called says so, even when it is also older than the pin. */
+async function uncallableBeatsDowngrade(main: Main, context: Context) {
+  const checkout = runtime(context);
+  const dir = scratch(context);
+  const pinned = harness(dir, ["pullRequestReview"]);
+  assert.equal(await realMain(["--forge", "github", "--upgrade", "v2.0.0", "--runtime", checkout.dir], pinned.io), 0, pinned.err());
+  const before = readFileSync(join(dir, WORKFLOW), "utf8");
+  const run = harness(dir, ["pullRequestReview"]);
+  assert.equal(await main(["--forge", "github", "--upgrade", "v1.0.0", "--runtime", checkout.dir], run.io), 2);
+  assert.ok(run.err().includes(refusal(checkout.label(checkout.old), "factory-reviewer.yml", "v2.0.0")), run.err());
+  assert.doesNotMatch(run.err(), /is older than the current pin/);
+  assert.equal(readFileSync(join(dir, WORKFLOW), "utf8"), before);
+  // A callable but older tag still gets the downgrade refusal, after the callable check passed.
+  const callableOlder = harness(dir, ["dailyReview"]);
+  assert.equal(await main(["--forge", "github", "--upgrade", "v1.1.0", "--runtime", checkout.dir], callableOlder.io), 2);
+  assert.match(callableOlder.err(), /is older than the current pin/);
+}
+
+test("--upgrade to a tag that predates callable workflows says so before any downgrade check", async (context) => {
+  await uncallableBeatsDowngrade(realMain, context);
+});
+
+test("mutant: a downgrade check that runs before the callable check fails the uncallable-first test", async (context) => {
+  const mutant = await mutantSync(context, "pin.mjs", "  const pin = { sha, tag };\n  if (files && !checked) {", "  const pin = { sha, tag };\n  downgrade();\n  if (files && !checked) {");
+  await assert.rejects(() => uncallableBeatsDowngrade(mutant, context), { name: "AssertionError" });
+});
+
+// ---- SHAs are case-insensitive; value errors are one line, flag errors print usage ----
+
+test("an uppercase 40-hex SHA is accepted by sync and written lowercase; --from too", async (context) => {
+  const upper = NEW_SHA.toUpperCase();
+  const parsed = (...argv: string[]) => realParse(argv) as Record<string, any>;
+  assert.equal(parsed("--sha", upper).sha, NEW_SHA);
+  assert.equal(parsed("--migrate", "--from", upper).from, NEW_SHA);
+  assert.equal(parsed("--migrate", "--from", "v1.2.3").from, "v1.2.3", "a tag is left alone");
+  const dir = scratch(context);
+  const run = harness(dir, ["pullRequestReview"], { fetch: callableFetch().fetch });
+  assert.equal(await realMain(["--forge", "github", "--sha", upper], run.io), 0, run.err());
+  const text = readFileSync(join(dir, WORKFLOW), "utf8");
+  assert.ok(text.includes(`@${NEW_SHA}`) && !text.includes(upper), "the pin is lowercase");
+});
+
+test("sync: a bad value prints one line and no usage block; a flag-parsing error prints the usage block", async (context) => {
+  const values: [string[], string][] = [
+    [["--sha", "abc"], "mordecai sync: --sha must be a full 40-character commit SHA\n"],
+    [["--sha", `${"g".repeat(40)}`], "mordecai sync: --sha must be a full 40-character commit SHA\n"],
+    [["--upgrade", "v1 2"], "mordecai sync: --upgrade is not a valid tag: v1 2\n"],
+    [["--forge", "bitbucket"], "mordecai sync: --forge must be github or gitlab\n"],
+  ];
+  for (const [argv, message] of values) {
+    const run = harness(scratch(context), ["pullRequestReview"]);
+    assert.equal(await realMain(argv, run.io), 2);
+    assert.equal(run.err(), message, argv.join(" "));
+  }
+  for (const argv of [["--bogus"], ["--sha"], ["--apply"]]) {
+    const run = harness(scratch(context), ["pullRequestReview"]);
+    assert.equal(await realMain(argv, run.io), 2);
+    assert.match(run.err(), /\n\nUsage: mordecai sync \[options\]\n/, argv.join(" "));
+  }
+});

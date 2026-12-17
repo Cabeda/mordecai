@@ -797,7 +797,8 @@ test("migrate plans: identical copies of enabled modules go, modified and unmana
     assert.equal(await main(["--migrate", "--forge", "github", "--sha", SHA], run.io), 0);
     const out = run.out();
     assert.match(out, /^  add       \.github\/workflows\/mordecai\.yml$/m);
-    assert.match(out, /^  delete    \.github\/workflows\/factory-reviewer\.yml  \(identical to the compared ref; replaced by the pullRequestReview job/m);
+    assert.match(out, /^  delete    \.github\/workflows\/factory-reviewer\.yml  \(identical to the compared ref; replaced by the pull-request-review job in mordecai\.yml\)$/m);
+    assert.doesNotMatch(out, /replaced by the pullRequestReview job/);
     assert.match(out, /keep      \.github\/workflows\/factory-janitor\.yml  \(locally modified \(\+1 -1 lines/);
     assert.match(out, /keep      \.github\/workflows\/factory-issue\.yml  \(module delivery is disabled in factory\.yaml/);
     assert.match(out, /keep      \.github\/workflows\/factory-setup\.yml  \(not present in Mordecai at the compared ref\)/);
@@ -822,11 +823,17 @@ test("migrate --apply writes the caller, deletes identical copies and nothing el
     assert.deepEqual(readdirSync(join(dir, ".github/workflows")).sort(), ["ci.yml", "factory-issue.yml", "factory-janitor.yml", "factory-setup.yml", "mordecai.yml"]);
     assert.equal(readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"), githubWorkflow(modules(["pullRequestReview"]), { sha: SHA }));
 
-    // A second run has nothing left to delete.
+    // A second run has nothing left to migrate: it says so, lists what was kept, and offers no upgrade note or --apply.
     const again = harnessNet(dir, ["pullRequestReview"], { migrateSource });
     assert.equal(await main(["--migrate", "--forge", "github"], again.io), 0);
-    assert.match(again.out(), /^  unchanged \.github\/workflows\/mordecai\.yml$/m);
-    assert.doesNotMatch(again.out(), /  delete /);
+    assert.equal(again.out().split("\n")[0], "Nothing to migrate.");
+    assert.match(again.out(), /\nKept, needs your decision:\n[^]*  keep {6}\.github\/workflows\/factory-janitor\.yml /);
+    assert.doesNotMatch(again.out(), /  delete |Migration plan|Applying this also upgrades|Copies compared|This was a plan|--apply|Review `git status`/);
+    // --apply on nothing writes nothing and says nothing more.
+    const applied = harnessNet(dir, ["pullRequestReview"], { migrateSource });
+    assert.equal(await main(["--migrate", "--apply", "--forge", "github"], applied.io), 0);
+    assert.equal(applied.out().split("\n")[0], "Nothing to migrate.");
+    assert.doesNotMatch(applied.out(), /Nothing was committed/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -882,7 +889,7 @@ test("migrate reads the pinned files from a git checkout", async () => {
 
     const missing = harness(dir, ["pullRequestReview"], { git: realGit });
     assert.equal(await main(["--migrate", "--forge", "github", "--sha", SHA, "--runtime", runtime], missing.io), 2);
-    assert.equal(missing.err(), `mordecai sync: --sha ${SHA} is not a commit in --runtime ${runtime}\n`);
+    assert.equal(missing.err(), `mordecai sync: commit ${SHA} is not in --runtime ${runtime}; fetch it there or pass a commit it has\n`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(runtime, { recursive: true, force: true });

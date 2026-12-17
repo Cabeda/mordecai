@@ -10,7 +10,7 @@ pullRequestReview  enabled (required by delivery)
 dailyReview        disabled (add `dailyReview: {}` under modules)
 delivery           enabled
   Runs on      issues labelled ready-for-agent; Mordecai assesses new issues and comments, and the
-               label is applied only after the owner agrees; background passes 
+               label is applied only after the owner agrees
   Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
   Model        opencode-go/muse-ember-1.1-free (release default)
   Publishes    Changes on factory/* branches

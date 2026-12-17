@@ -175,7 +175,7 @@ export async function workflowProblems(dir, { env = {} } = {}) {
   const removed = lines.flatMap((line) => /^warning: (\w+) is enabled in \S+ but not in factory\.yaml; this sync removes it$/.exec(line)?.[1] ?? []);
   if (removed.length > 0) {
     return [`${GENERATED_WORKFLOW} still runs ${removed.join(", ")}, which factory.yaml no longer enables; ` +
-      `re-enable ${removed.length === 1 ? "it" : "them"} in factory.yaml, or regenerate the workflow with \`mordecai sync\``];
+      `re-enable ${removed.length === 1 ? "it" : "them"} in factory.yaml, or remove ${removed.length === 1 ? "it" : "them"} from the workflow with \`mordecai sync --yes\``];
   }
   // Notes and warnings come first on stderr; the error is the first line that is neither.
   const error = lines.find((line) => !/^(?:note|warning):/.test(line)) ?? "mordecai sync failed";

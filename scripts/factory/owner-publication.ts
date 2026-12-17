@@ -29,13 +29,27 @@ export function publicationNotice(paths: string[], command: string): string {
   ].filter(Boolean).join("\n\n");
 }
 
+/** Wrong arguments. `reason` is empty when the count is wrong (the usage block says it all) and names the argument when a value is. */
+export class PublishUsageError extends Error {
+  reason: string;
+  constructor(reason: string) {
+    super(reason ? `Usage: ${reason}` : "Usage");
+    this.name = "PublishUsageError";
+    this.reason = reason;
+  }
+}
+
 export function publishBundle(args: string[]): void {
   const [repo, run, attempt, issue, base, head, apply] = args;
-  if ((args.length !== 6 && args.length !== 7) || !slug.test(repo) ||
-      ![run, attempt, issue].every(value => positive.test(value)) ||
-      ![base, head].every(value => sha.test(value)) || (apply !== undefined && apply !== "--apply")) {
-    throw new Error("Usage: mordecai publish-bundle OWNER/REPO RUN ATTEMPT ISSUE BASE HEAD [--apply]");
+  if (args.length !== 6 && args.length !== 7) throw new PublishUsageError("");
+  if (!slug.test(repo)) throw new PublishUsageError(`OWNER/REPO must look like owner/name, got ${JSON.stringify(repo)}`);
+  for (const [name, value] of [["RUN", run], ["ATTEMPT", attempt], ["ISSUE", issue]]) {
+    if (!positive.test(value)) throw new PublishUsageError(`${name} must be a positive whole number, got ${JSON.stringify(value)}`);
   }
+  for (const [name, value] of [["BASE", base], ["HEAD", head]]) {
+    if (!sha.test(value)) throw new PublishUsageError(`${name} must be a full 40-character lowercase commit SHA, got ${JSON.stringify(value)}`);
+  }
+  if (apply !== undefined && apply !== "--apply") throw new PublishUsageError(`the only option is --apply, got ${JSON.stringify(apply)}`);
   if (process.env.GITHUB_ACTIONS || process.env.GH_TOKEN || process.env.GITHUB_TOKEN) {
     throw new Error("Run locally with your own GitHub CLI login and unset token overrides");
   }

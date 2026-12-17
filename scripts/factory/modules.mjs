@@ -57,6 +57,24 @@ const LEGACY_KEY_HINTS = {
   operations: "use modules.operations",
 };
 
+/** Top-level keys only the legacy shape has (`feedback` and `delivery` have no key hint: nothing in version 1 replaces the first, and `delivery` is a module). */
+const LEGACY_TOP = [...Object.keys(LEGACY_KEY_HINTS), "delivery", "feedback"];
+
+/**
+ * The legacy keys a parsed file has. `experts` counts only in its legacy shape (a lens list):
+ * version 1 uses the same key for custom experts.
+ * @returns {string[]}
+ */
+export function legacyKeysOf(raw) {
+  if (!isMap(raw)) return [];
+  const keys = Object.keys(raw).filter((key) => LEGACY_TOP.includes(key));
+  if (isMap(raw.experts) && (Object.hasOwn(raw.experts, "lenses") || Object.hasOwn(raw.experts, "orchestratorPrompt"))) keys.push("experts");
+  return keys;
+}
+
+/** What every error about a file that mixes the two shapes ends with. */
+export const MIGRATE_HINT = "run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file";
+
 const LEVEL_RANK = { read: 1, write: 2 };
 const NEVER_GRANTED = ["administration", "workflows", "secrets"];
 const RESERVED_SECRET_PREFIXES = ["FACTORY_", "GITHUB_"];
@@ -71,7 +89,7 @@ export function isV1(raw) {
 
 export class ConfigV1Error extends Error {
   constructor(issues) {
-    super(issues.map((issue) => `${issue.path}: ${issue.message}`).join("\n"));
+    super(issues.map((issue) => (issue.path ? `${issue.path}: ${issue.message}` : issue.message)).join("\n"));
     this.name = "ConfigV1Error";
     this.issues = issues;
   }
@@ -665,6 +683,9 @@ export function validateConfigV1(raw, defaults = RELEASE_DEFAULTS) {
 export function normalizeConfig(raw, defaults = RELEASE_DEFAULTS) {
   if (!isV1(raw)) throw new ConfigV1Error([{ path: "version", message: "expected version: 1" }]);
   const { issues, config } = compile(raw, defaults);
-  if (issues.length) throw new ConfigV1Error(issues);
+  if (issues.length) {
+    // A file that has legacy keys next to version: 1 is a conversion, not a list of typos: say how to convert it.
+    throw new ConfigV1Error(legacyKeysOf(raw).length > 0 ? [...issues, { path: "", message: MIGRATE_HINT }] : issues);
+  }
   return config;
 }

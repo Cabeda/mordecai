@@ -57,6 +57,11 @@ for (const command of COMMANDS) {
     assert.ok(actual.length > 0 || ["doctor", "setup", "activate", "existing"].includes(command), `${command} --help lists flags`);
     for (const line of documented) assert.ok(output.includes(line), `cli.md:${block.line} has a flag line that \`mordecai ${command} --help\` does not print: ${JSON.stringify(line)}`);
     for (const line of actual) assert.ok(block.lines.includes(line), `\`mordecai ${command} --help\` prints a flag line cli.md leaves out: ${JSON.stringify(line)}`);
+    // Every other line (usage line, prose, blank lines) is compared one by one, so a drifted sentence is named, not just "differs".
+    const documentedProse = block.lines.filter((line) => !FLAG_LINE.test(line));
+    const actualProse = output.join("\n").replace(/\n+$/, "").split("\n").filter((line) => !FLAG_LINE.test(line));
+    assert.equal(documentedProse.length, actualProse.length, `${command}: cli.md:${block.line} has ${documentedProse.length} non-flag lines, \`--help\` prints ${actualProse.length}`);
+    actualProse.forEach((line, index) => assert.equal(documentedProse[index], line, `${command}: non-flag line ${index + 1} of the block differs from \`mordecai ${command} --help\``));
     assert.equal(block.lines.join("\n"), output.join("\n").replace(/\n+$/, ""), `${command}: the block is the help text, nothing added or left out`);
   });
 }
@@ -76,12 +81,32 @@ test("publish-bundle --help prints its usage and exits 0, wherever the flag is",
   }
 });
 
-test("publish-bundle with missing or wrong arguments prints the usage and exits 2, with no stack trace", () => {
+test("publish-bundle with the wrong number of arguments prints the usage and exits 2, with no stack trace", () => {
   const sha = "a".repeat(40);
-  for (const args of [[], ["acme/widgets"], ["acme/widgets", "1", "1", "1", sha], ["acme/widgets", "x", "1", "1", sha, sha], ["acme/widgets", "1", "1", "1", sha, sha, "--apply", "extra"]]) {
+  for (const args of [[], ["acme/widgets"], ["acme/widgets", "1", "1", "1", sha], ["acme/widgets", "1", "1", "1", sha, sha, "--apply", "extra"]]) {
     const result = publishBundle(args);
     assert.equal(result.status, 2, `${JSON.stringify(args)}: ${result.stderr}`);
     assert.match(result.stderr, /^Usage: mordecai publish-bundle OWNER\/REPO RUN ATTEMPT ISSUE BASE HEAD \[--apply\]\n/);
+    assert.doesNotMatch(result.stderr, /\n\s+at |node:internal|Error:/, "no stack trace");
+    assert.equal(result.stdout, "");
+  }
+});
+
+test("publish-bundle with a wrong value says which one, then prints the usage and exits 2", () => {
+  const sha = "a".repeat(40);
+  const cases: [string[], string][] = [
+    [["acme", "1", "1", "1", sha, sha], 'OWNER/REPO must look like owner/name, got "acme"'],
+    [["acme/widgets", "x", "1", "1", sha, sha], 'RUN must be a positive whole number, got "x"'],
+    [["acme/widgets", "1", "0", "1", sha, sha], 'ATTEMPT must be a positive whole number, got "0"'],
+    [["acme/widgets", "1", "1", "-3", sha, sha], 'ISSUE must be a positive whole number, got "-3"'],
+    [["acme/widgets", "1", "1", "1", "abc", sha], 'BASE must be a full 40-character lowercase commit SHA, got "abc"'],
+    [["acme/widgets", "1", "1", "1", sha, sha.toUpperCase()], `HEAD must be a full 40-character lowercase commit SHA, got "${sha.toUpperCase()}"`],
+    [["acme/widgets", "1", "1", "1", sha, sha, "--aply"], 'the only option is --apply, got "--aply"'],
+  ];
+  for (const [args, reason] of cases) {
+    const result = publishBundle(args);
+    assert.equal(result.status, 2, `${JSON.stringify(args)}: ${result.stderr}`);
+    assert.match(result.stderr, new RegExp(`^mordecai publish-bundle: ${reason.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\n\\nUsage: mordecai publish-bundle OWNER/REPO RUN ATTEMPT ISSUE BASE HEAD \\[--apply\\]\\n`));
     assert.doesNotMatch(result.stderr, /\n\s+at |node:internal|Error:/, "no stack trace");
     assert.equal(result.stdout, "");
   }
@@ -93,4 +118,15 @@ test("publish-bundle refuses a token override with one line and exit 1, before i
   assert.equal(result.status, 1);
   assert.equal(result.stderr, "mordecai publish-bundle: Run locally with your own GitHub CLI login and unset token overrides\n");
   assert.equal(result.stdout, "");
+});
+
+// ---- the help lines that name what is not obvious ----
+
+test("init --help says what to do while no release qualifies; sync --help says what --check checks; doctor --help says where --repo comes from", () => {
+  assert.match(help("init"), /^ {2}--runtime-ref TAG {8}Mordecai release to pin \(default: the newest vX\.Y\.Z release that accepts workflow_call; none qualifies yet, so pass --sha and --runtime\)$/m);
+  const sync = help("sync");
+  assert.match(sync, /With --sha or --upgrade it regenerates with that pin, so a file that pins another commit is drift;\n\s+without either it validates consistency only/);
+  const doctor = help("doctor");
+  assert.match(doctor, /^Usage: mordecai doctor \[--repo OWNER\/REPO\]\n/);
+  assert.match(doctor, /Without --repo it checks the repository `gh repo view` reports \(else the github\.com origin remote\), as init and try do\./);
 });

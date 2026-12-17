@@ -16,10 +16,13 @@ dailyReview        enabled
                delivery, plus the digest issue labelled factory:digest
 delivery           enabled
   Runs on      issues labelled ready-for-agent; Mordecai assesses new issues and offers them itself,
-               and only genuine owner choices escalate, as a question; background passes every 30
-               minutes, every 15 minutes, at minutes 2, 17, 32 and 47 of every hour, at minutes 7
-               and 37 of every hour, at minutes 23 and 53 of every hour, at minutes 13 and 43 of
-               every hour
+               and only genuine owner choices escalate, as a question
+  Background   */30 * * * *  delivery-fix-loop (repair loop)
+               */15 * * * *  delivery-janitor (janitor)
+               2,17,32,47 * * * *  delivery-decisions (decisions)
+               7,37 * * * *  delivery-merge (merge)
+               23,53 * * * *  delivery-automerge (auto-merge)
+               13,43 * * * *  delivery-sweep (sweep)
   Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
   Model        opencode-go/muse-ember-1.1-free (release default)
   Publishes    Changes on factory/* branches

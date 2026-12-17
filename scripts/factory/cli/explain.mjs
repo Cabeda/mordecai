@@ -147,6 +147,30 @@ export function schedulesOf(name, view, forge = "github") {
   return found;
 }
 
+/** What each delivery job is for, by the job id MODULE_WORKFLOWS gives it (a test keeps the two tables in step). */
+export const JOB_PURPOSES = Object.freeze({
+  "delivery-issue": "issue intake",
+  "delivery-fix-loop": "repair loop",
+  "delivery-janitor": "janitor",
+  "delivery-decisions": "decisions",
+  "delivery-merge": "merge",
+  "delivery-automerge": "auto-merge",
+  "delivery-sweep": "sweep",
+});
+
+/**
+ * The fixed-cron passes a module's jobs make in the background, one per job and schedule, in generation order.
+ * GitLab has none (only the module's own schedule exists there).
+ * @returns {{ cron: string, job: string, purpose: string }[]}
+ */
+export function backgroundPasses(name, forge = "github") {
+  if (forge === "gitlab") return [];
+  return (MODULE_WORKFLOWS[name] ?? []).flatMap((definition) =>
+    (definition.on?.schedule ?? []).filter((item) => item.cron).map((item) => ({
+      cron: item.cron, job: definition.job, purpose: JOB_PURPOSES[definition.job] ?? definition.job,
+    })));
+}
+
 function sourceLabel(source, path) {
   if (source === "env") return `env ${ENV_FOR_PATH[path] ?? "FACTORY_*"}`;
   if (source === "file") return "factory.yaml";
@@ -276,7 +300,8 @@ function moduleData(name, config, ctx, legacy) {
     const checks = [...new Set([...REQUIRED_CHECKS, ...view.requiredChecks])];
     return {
       ...common,
-      runsOn: `${intakeWording(view.intake)}; background passes ${scheduleText}`,
+      runsOn: intakeWording(view.intake),
+      backgroundPasses: backgroundPasses(name, forge),
       schedules: schedules.map(({ cron, timezone }) => ({ cron, timezone })),
       intake: view.intake,
       identity,
@@ -369,6 +394,10 @@ function renderModule(name, data) {
   if (!data.enabled) return [`${head}disabled (${data.howToEnable})`];
   const lines = [`${head}enabled${data.impliedBy ? ` (required by ${data.impliedBy})` : ""}`];
   lines.push(...row("Runs on", data.runsOn));
+  // One line per background pass, so the cron and the job it wakes are never lost in a sentence.
+  data.backgroundPasses?.forEach(({ cron, job, purpose }, index) => {
+    lines.push(`  ${(index === 0 ? "Background" : "").padEnd(LABEL_WIDTH)}${cron}  ${job} (${purpose})`);
+  });
   const id = data.identity;
   lines.push(...row("Identity", id.appId ? `${id.text} (GitHub App ${id.appId})` : id.text));
   if (data.model) {

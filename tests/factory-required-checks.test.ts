@@ -225,7 +225,7 @@ test("automerge-run holds every bump, prints why and exits non-zero when factory
   // A legacy-shaped file with a modules: key: the loader refuses it.
   const unreadable = "owner: acme\nmodules:\n  delivery: {}\n";
   const result = world(context, unreadable, state)("scripts/factory/automerge-run.ts");
-  const reason = "factory.yaml could not be read: modules: requires version: 1 at the top of factory.yaml. To convert this file, run `mordecai sync --migrate`.";
+  const reason = "factory.yaml could not be read: modules: requires version: 1 at the top of factory.yaml; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file.";
   assert.equal(result.status, 1);
   assert.equal(result.stderr, `${reason}\n`, "one line, no stack trace");
   assert.equal(result.stdout, [5, 6].map((number) => `#${number} (dependabot/npm/x${number}) — not eligible: ${reason} (held)\n`).join(""));

@@ -202,9 +202,15 @@ export async function choosePin({ options, existing = {}, files, git, fetch, err
   const { runtime } = options;
   // Every message about "no release works" gives the command that does: pin a commit.
   const hint = `pin a commit instead: ${pinInstead({ git, runtime, repository, command })}`;
+  // With --runtime the checkout is the only place a pin is looked at: a commit it lacks is an error, and nothing is fetched instead.
   const verified = (sha) => {
-    if (runtime && git(["-C", runtime, "cat-file", "-e", `${sha}^{commit}`]).status !== 0) throw new PinError(`--sha ${sha} is not a commit in --runtime ${runtime}`);
+    if (runtime && git(["-C", runtime, "cat-file", "-e", `${sha}^{commit}`]).status !== 0) {
+      throw new PinError(`commit ${sha} is not in --runtime ${runtime}; fetch it there or pass a commit it has`);
+    }
   };
+  // The downgrade check comes last: a commit that predates callable workflows is refused for that, whichever way it is older.
+  // --check writes nothing, so it only reports whether the file is what that pin would produce.
+  let downgrade = () => {};
   const lookup = { git, fetch, runtime, repository, files };
   let sha;
   let tag;
@@ -227,16 +233,17 @@ export async function choosePin({ options, existing = {}, files, git, fetch, err
       sha = resolveTag(git, repository, options.upgrade, runtime);
       tag = options.upgrade;
     }
-    if (!options.allowDowngrade) refuseDowngrade({ git, runtime, existing, sha, named: `${upgradeFlag} ${options.upgrade} (${sha})`, silent: false, err });
+    if (!options.allowDowngrade && !options.check) downgrade = () => refuseDowngrade({ git, runtime, existing, sha, named: `${upgradeFlag} ${options.upgrade} (${sha})`, silent: false, err });
   } else if (options.sha) {
     verified(options.sha);
     sha = options.sha;
     announce = !runtime;
     tag = sha === existing.sha ? existing.tag : undefined;
     if (runtime) tag = tagPointingAt(git, runtime, sha, tag);
-    if (!options.allowDowngrade) refuseDowngrade({ git, runtime, existing, sha, named: `--sha ${sha} (${tag ?? "untagged"})`, silent: true, err });
+    if (!options.allowDowngrade && !options.check) downgrade = () => refuseDowngrade({ git, runtime, existing, sha, named: `--sha ${sha} (${tag ?? "untagged"})`, silent: true, err });
   } else if (existing.sha) {
     ({ sha, tag } = existing);
+    verified(sha);
     if (runtime) tag = tagPointingAt(git, runtime, sha, tag);
   } else if (files && !options.noVerifyPin) {
     // Never package.json: its version is not kept in step with the release tags.
@@ -272,5 +279,6 @@ export async function choosePin({ options, existing = {}, files, git, fetch, err
       if (announce) err(`verified ${labelOf(pin)} accepts workflow_call (raw.githubusercontent.com)\n`);
     }
   }
+  downgrade();
   return pin;
 }

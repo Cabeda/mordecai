@@ -18,7 +18,7 @@ Lower-level commands (the init/try journeys do not need these):
   register        register a GitHub App: the URL template, or --manifest to capture its key (--name NAME, --key-file PATH)
   existing        print the installation URL of an App you already registered (--app-slug SLUG)
   enroll          plan, or with --apply enroll, repositories paused (--repo OWNER/REPO (repeatable), --model PROVIDER/MODEL)
-  doctor          check a repository's enrollment and change nothing (--repo OWNER/REPO)
+  doctor          check a repository's enrollment and change nothing (--repo OWNER/REPO; default: the current repository)
   setup           run doctor, then dispatch the factory setup check (--repo OWNER/REPO)
   activate        activate delivery for one pilot issue (--repo OWNER/REPO, --pilot ISSUE, --setup-run RUN_ID)
   publish-bundle  review a protected delivery candidate and, with --apply, open its draft pull request
@@ -51,10 +51,11 @@ Print the installation URL of an App you already registered.`,
 Without --apply, prints the enrollment plan and changes nothing. With --apply, creates the
 environments, secrets and variables, and enrolls each repository paused.
   --share-app-key   allow one App key to serve several repositories`,
-  doctor: `Usage: mordecai doctor --repo OWNER/REPO
+  doctor: `Usage: mordecai doctor [--repo OWNER/REPO]
 
 Check a repository's enrollment: environments, secrets, variables, App installation and rules.
-Changes nothing. Exits non-zero and lists the problems when something is missing.`,
+Changes nothing. Exits non-zero and lists the problems when something is missing.
+Without --repo it checks the repository \`gh repo view\` reports (else the github.com origin remote), as init and try do.`,
   setup: `Usage: mordecai setup --repo OWNER/REPO
 
 Run \`doctor\`, then dispatch the factory setup check on the default branch.`,
@@ -123,6 +124,8 @@ async function main() {
   }
   if (command === "existing") { console.log(installUrl(requireValue("app-slug"))); return; }
   const repos = [...new Set((values.repo ?? []).map((repo) => repo.toLowerCase()))];
+  // doctor only reads, so it may name the repository itself, the way init and try do.
+  if (!repos.length && command === "doctor") repos.push((await import("./cli/init.mjs")).detectRepository());
   if (!repos.length) throw new Error("Provide at least one --repo OWNER/REPO");
   if (command === "enroll") {
     const model = requireValue("model");

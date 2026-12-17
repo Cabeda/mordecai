@@ -88,7 +88,9 @@ test("dry-run plans each module: permissions, files and a pull request body with
   // The sign-in probe, then two reads to see whether the repository already has a factory.yaml.
   assert.equal(world.called("auth", "status").length, 3);
   assert.equal(world.calls().filter((call) => call[0] === "api").length, 6);
-  assert.deepEqual(world.called("secret"), []);
+  // It lists secret names (to leave out the inputs already configured) and writes none.
+  assert.deepEqual(world.called("secret").filter((call) => call[1] !== "list"), []);
+  assert.deepEqual(world.called("variable", "set"), []);
   assert.deepEqual(world.called("pr"), []);
   assert.deepEqual(world.branches(), ["main"]);
 });
@@ -118,6 +120,32 @@ test("init rejects unknown modules, a missing module, and conflicting App flags"
   const run = offline();
   assert.equal(await init(["--dry-run", "--repo", REPO], run.io), 2);
   assert.match(run.stderr(), /--module/);
+});
+
+test("init: a bad value prints one line and no usage block; a flag error prints the usage block; an uppercase SHA is the same commit", async () => {
+  const bad: [string[], string][] = [
+    [["--sha", "abc", "--module", "pullRequestReview"], "mordecai init: --sha must be a full 40-character commit SHA\n"],
+    [["--module", "operations"], 'mordecai init: Unknown module "operations" (want pullRequestReview, dailyReview, delivery)\n'],
+    [["--repo", "nope", "--module", "pullRequestReview"], "mordecai init: Specify the repository as OWNER/REPO\n"],
+    [["--app-id", "x", "--module", "pullRequestReview"], "mordecai init: --app-id is the numeric GitHub App ID\n"],
+    [["--runtime-ref", "a b", "--module", "pullRequestReview"], "mordecai init: --runtime-ref is not a valid tag\n"],
+  ];
+  for (const [argv, message] of bad) {
+    const run = offline();
+    assert.equal(await init(argv, run.io), 2, argv.join(" "));
+    assert.equal(run.stderr(), message);
+  }
+  for (const argv of [["--bogus"], ["--module"], ["--app-id", "1", "--create-app", "--module", "pullRequestReview"]]) {
+    const run = offline();
+    assert.equal(await init(argv, run.io), 2, argv.join(" "));
+    assert.match(run.stderr(), /\n\nUsage: mordecai init \[options\]\n/, argv.join(" "));
+  }
+  const upper = SHA.toUpperCase();
+  assert.equal(parseInitArgs(["--sha", upper]).sha, SHA);
+  // try: the same rule for its values.
+  const tried = offline();
+  assert.equal(await tryIt(["--repo", "nope"], { ...tryIo(), ...tried.io }), 2);
+  assert.equal(tried.stderr(), "mordecai try: Specify the repository as OWNER/REPO\n");
 });
 
 // ---- apply ----
@@ -187,9 +215,12 @@ test("init does not edit an existing v1 factory.yaml, and refuses one that lacks
   context.after(() => world.cleanup());
   const f = files(context);
   const run = offline();
-  assert.equal(await init(reviewArgs(f), run.io), 1);
-  assert.equal(run.stderr(), "factory.yaml exists; init keeps it unchanged. pullRequestReview is not in it: add `pullRequestReview: {}` under modules yourself\n");
+  assert.equal(await init(reviewArgs(f), run.io), 2);
+  assert.equal(run.stderr(), "mordecai init: factory.yaml exists and does not enable pullRequestReview. Add this under modules, then run init again:\n  pullRequestReview: {}\n");
+  assert.doesNotMatch(run.stderr(), /Usage:/);
+  assert.equal(run.stdout(), "", "no plan was printed");
   assert.deepEqual(world.called("secret", "set"), []);
+  assert.deepEqual(world.called("pr", "create"), []);
 
   const resumed = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  pullRequestReview: {}\n  dailyReview: {}\n" } });
   context.after(() => resumed.cleanup());
@@ -476,8 +507,10 @@ test("the adoption pull request names the real repository in its try step", () =
 // ---- not signed in: one message for every command, one probe on a dry run ----
 
 const SIGNED_OUT_SAID = "gh said: To get started with GitHub CLI, please run: gh auth login Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.";
-const signedOut = (repo: string) =>
-  `gh is not signed in. Run \`gh auth login\` as an administrator of ${repo}, then run this command again.\n${SIGNED_OUT_SAID}\n`;
+// `gh auth status` has its own wording; every other call says "To get started".
+const SIGNED_OUT_STATUS_SAID = "gh said: You are not logged into any GitHub hosts. To log in, run: gh auth login";
+const signedOut = (repo: string, said = SIGNED_OUT_SAID) =>
+  `gh is not signed in. Run \`gh auth login\` as an administrator of ${repo}, then run this command again.\n${said}\n`;
 
 test("any gh call that fails for lack of a sign-in prints the same message, naming the repository", async (context) => {
   const world = createWorld({ signedOut: true });
@@ -487,7 +520,7 @@ test("any gh call that fails for lack of a sign-in prints the same message, nami
   // A real init fails at its first read, which is not repository detection.
   const initRun = offline();
   assert.equal(await init(reviewArgs(f), initRun.io), 2);
-  assert.equal(initRun.stderr(), `mordecai init: ${signedOut(REPO).replace(/\n$/, "")}\n`);
+  assert.equal(initRun.stderr(), `mordecai init: ${signedOut(REPO, SIGNED_OUT_STATUS_SAID).replace(/\n$/, "")}\n`);
   assert.doesNotMatch(initRun.stderr(), /Usage:/);
   assert.deepEqual(world.called("secret"), [], "nothing was changed");
 
@@ -508,7 +541,7 @@ test("a dry run says when a real run could not start, and still exits 0", async 
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 0, run.stderr());
   assert.match(run.stdout(), new RegExp(`nothing was changed\\.\ngh: not signed in\\. A real run needs \`gh auth login\` as an administrator of ${REPO}\\.\ngh said: `));
   assert.deepEqual(out.calls(), [["auth", "status"]]);
-  assert.match(run.stdout(), /\ngh said: To get started with GitHub CLI, please run: gh auth login\n\n/);
+  assert.match(run.stdout(), /\ngh said: You are not logged into any GitHub hosts\. To log in, run: gh auth login\n\n/);
   assert.equal(run.stdout().match(/gh said:/g)?.length, 1, "only the first line of what gh said");
   out.cleanup();
 
@@ -739,13 +772,29 @@ test("a dry run finds factory.yaml in the working tree even when gh is signed ou
   assert.doesNotMatch(legacy.stdout(), new RegExp(KEPT));
 });
 
-test("the existing-file message names every chosen module: already enabled, or the line to add yourself", async (context) => {
+test("a dry run refuses a factory.yaml that lacks a chosen module before printing any plan, and gives the lines to add", async (context) => {
   const world = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  pullRequestReview: {}\n" } });
   context.after(() => world.cleanup());
   const run = offline();
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--module", "dailyReview"], run.io), 0, run.stderr());
-  assert.match(run.stdout(), /\nnote: factory\.yaml exists; init keeps it unchanged\. pullRequestReview is already enabled; dailyReview is not in it: add `dailyReview: \{\}` under modules yourself\n/);
-  assert.deepEqual(filesListed(run.stdout()), ["factory.yaml", ".github/workflows/mordecai.yml"], "a file that lacks a module is not 'kept': the plan stays as it was");
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--module", "dailyReview"], run.io), 2);
+  // (the pin is looked up first, so a "pinning ..." note may precede the message; no plan is printed)
+  assert.ok(run.stderr().endsWith("mordecai init: factory.yaml exists and does not enable dailyReview. Add this under modules, then run init again:\n  dailyReview: {}\n"), run.stderr());
+  assert.doesNotMatch(run.stderr(), /Usage:/);
+  assert.equal(run.stdout(), "", "the plan never lists a module factory.yaml does not enable");
+  // Every missing module is named, with its line.
+  const both = offline();
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "dailyReview", "--module", "delivery"], both.io), 2);
+  assert.ok(both.stderr().endsWith("mordecai init: factory.yaml exists and does not enable dailyReview, delivery. Add this under modules, then run init again:\n  dailyReview: {}\n  delivery: {}\n"), both.stderr());
+  assert.equal(both.stdout(), "");
+  // The working tree counts as well as the default branch.
+  const cwd = mkdtempSync(join(tmpdir(), "mordecai-init-wt-"));
+  context.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "factory.yaml"), "version: 1\nmodules:\n  dailyReview: {}\n");
+  const local = offline({ cwd });
+  world.update((state) => { delete state.files["factory.yaml"]; });
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], local.io), 2);
+  assert.match(local.stderr(), /(?:^|\n)mordecai init: factory\.yaml exists and does not enable pullRequestReview\./);
+  assert.equal(local.stdout(), "");
 });
 
 test("a real run says it keeps an existing factory.yaml and the pull request body does not claim to add it", async (context) => {
@@ -832,7 +881,7 @@ test("a real run asks gh whether it is signed in before it reads anything, and s
   const run = offline({ fetch: noFetch(context) });
   assert.equal(await init(reviewArgs(f), run.io), 2);
   assert.deepEqual(world.calls(), [["auth", "status"]], "the sign-in probe is the first and only gh call");
-  assert.equal(run.stderr(), `mordecai init: ${signedOut(REPO).replace(/\n$/, "")}\n`);
+  assert.equal(run.stderr(), `mordecai init: ${signedOut(REPO, SIGNED_OUT_STATUS_SAID).replace(/\n$/, "")}\n`);
   assert.doesNotMatch(run.stderr(), /Usage:/);
   assert.deepEqual(world.branches(), ["main"]);
 
@@ -860,6 +909,45 @@ test("a dry run lists the inputs a real run would still need, and only the missi
   assert.deepEqual(await needed("--create-app", "--key-file", "k.pem"), line("--model-key-file PATH"));
   assert.deepEqual(await needed("--app-id", "42", "--key-file", "k.pem"), line("--model-key-file PATH"));
   assert.deepEqual(await needed("--app-id", "42", "--key-file", "k.pem", "--model-key-file", "m.key"), [], "nothing missing, nothing said");
+});
+
+test("a dry run leaves out the inputs the repository already has, and says `(if not already configured)` when gh cannot tell", async (context) => {
+  const dry = ["--dry-run", "--repo", REPO, "--module", "pullRequestReview"];
+  const needed = async (...more: string[]) => {
+    const run = offline();
+    assert.equal(await init([...dry, ...more], run.io), 0, run.stderr());
+    return run.stdout().split("\n").filter((line) => line.startsWith("Inputs still needed"));
+  };
+
+  // The App is set up (its ID variable and its key secret in factory-publish): no App inputs. The model key is not.
+  const app = createWorld({ variables: { FACTORY_APP_ID: "42" }, secrets: { "factory-publish": ["FACTORY_APP_KEY"] }, environments: { "factory-publish": { custom: true, policies: [] }, "factory-model": { custom: true, policies: [] } } });
+  context.after(() => app.cleanup());
+  assert.deepEqual(await needed(), ["Inputs still needed for a real run: --model-key-file PATH"]);
+  app.cleanup();
+
+  // The model secret exists in factory-model: no --model-key-file. The App is not.
+  const model = createWorld({ secrets: { "factory-model": ["OPENCODE_API_KEY"] }, environments: { "factory-publish": { custom: true, policies: [] }, "factory-model": { custom: true, policies: [] } } });
+  context.after(() => model.cleanup());
+  assert.deepEqual(await needed(), ["Inputs still needed for a real run: --app-id ID --key-file PATH (or --create-app)"]);
+  assert.deepEqual(await needed("--app-id", "42", "--key-file", "k.pem"), [], "nothing missing, nothing said");
+  model.cleanup();
+
+  // A key secret without the ID variable (or the other way round) is not an App.
+  const half = createWorld({ variables: { FACTORY_APP_ID: "42" }, secrets: { "factory-model": ["OPENCODE_API_KEY"] }, environments: { "factory-publish": { custom: true, policies: [] }, "factory-model": { custom: true, policies: [] } } });
+  context.after(() => half.cleanup());
+  assert.deepEqual(await needed(), ["Inputs still needed for a real run: --app-id ID --key-file PATH (or --create-app)"], "the ID variable alone is not the App: its key is missing");
+  half.cleanup();
+
+  // Everything configured: the line is gone.
+  const all = createWorld({ variables: { FACTORY_APP_ID: "42" }, secrets: { "factory-publish": ["FACTORY_APP_KEY"], "factory-model": ["OPENCODE_API_KEY"] }, environments: { "factory-publish": { custom: true, policies: [] }, "factory-model": { custom: true, policies: [] } } });
+  context.after(() => all.cleanup());
+  assert.deepEqual(await needed(), []);
+  all.cleanup();
+
+  // Signed out, gh cannot say: everything is listed, and the line says that it may already be set up.
+  const out = createWorld({ signedOut: true });
+  context.after(() => out.cleanup());
+  assert.deepEqual(await needed(), ["Inputs still needed for a real run (if not already configured): --app-id ID --key-file PATH (or --create-app), --model-key-file PATH"]);
 });
 
 test("a dry run plans the pin the repository records, like a real run, and names its release", async (context) => {

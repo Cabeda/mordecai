@@ -39,7 +39,7 @@ import { registerApp } from "../onboarding/github-app.mjs";
 import { DEFAULT_REPOSITORY, GITHUB_WORKFLOW_PATH } from "../sync/generate.mjs";
 import { main as sync } from "../sync/cli.mjs";
 import { callableFiles, choosePin, defaultFetch, releaseTagOf } from "../sync/pin.mjs";
-import { COMMIT, defaultGit } from "../sync/release.mjs";
+import { defaultGit } from "../sync/release.mjs";
 
 export const INIT_MODULES = ["pullRequestReview", "dailyReview", "delivery"];
 export const ADOPTION_BRANCH = "mordecai/adopt";
@@ -61,7 +61,7 @@ const USAGE = `Usage: mordecai init [options]
     --organization ORG     register it under an organization
   --model PROVIDER/MODEL   default: ${RELEASE_DEFAULTS.runtime.modelChain[0]}
   --model-key-file PATH    the model provider key; read from a file, never from a flag
-  --runtime-ref TAG        Mordecai release to pin (default: the newest vX.Y.Z release that accepts workflow_call)
+  --runtime-ref TAG        Mordecai release to pin (default: the newest vX.Y.Z release that accepts workflow_call; none qualifies yet, so pass --sha and --runtime)
   --sha SHA                pin this commit instead (with --runtime-ref TAG, --runtime checks that TAG is this commit)
   --runtime PATH           a Mordecai checkout: tags resolve there, and the pin is checked for workflow_call there
                            (without it the check reads raw.githubusercontent.com)
@@ -73,8 +73,11 @@ const USAGE = `Usage: mordecai init [options]
 
 class UsageError extends Error {}
 
-/** A failure that is not a mistake in the command line: the message is shown, the usage block is not. */
+/** A failure that is not a mistake in the flags themselves: the message is shown, the usage block is not. Exit code 2 all the same. */
 export class DetectionError extends UsageError {}
+
+/** A flag whose value cannot be used (a bad module, repository, App ID, tag or SHA): one line saying what to fix, no usage block. */
+export class ValueError extends DetectionError {}
 
 export function parseInitArgs(argv) {
   let parsed;
@@ -102,14 +105,18 @@ export function parseInitArgs(argv) {
     yes: v.yes === true, dryRun: v["dry-run"] === true, help: v.help === true,
   };
   for (const name of options.modules) {
-    if (!INIT_MODULES.includes(name)) throw new UsageError(`Unknown module "${name}" (want ${INIT_MODULES.join(", ")})`);
+    if (!INIT_MODULES.includes(name)) throw new ValueError(`Unknown module "${name}" (want ${INIT_MODULES.join(", ")})`);
   }
-  if (options.repo !== undefined && !/^[\w-]+\/[\w.-]+$/.test(options.repo)) throw new UsageError("Specify the repository as OWNER/REPO");
-  if (options.appId !== undefined && !/^\d+$/.test(options.appId)) throw new UsageError("--app-id is the numeric GitHub App ID");
+  if (options.repo !== undefined && !/^[\w-]+\/[\w.-]+$/.test(options.repo)) throw new ValueError("Specify the repository as OWNER/REPO");
+  if (options.appId !== undefined && !/^\d+$/.test(options.appId)) throw new ValueError("--app-id is the numeric GitHub App ID");
   if (options.appId && options.createApp) throw new UsageError("Use either --app-id or --create-app, not both");
   if ((options.name || options.organization) && !options.createApp) throw new UsageError("--name and --organization only apply with --create-app");
-  if (options.runtimeRef !== undefined && !/^[A-Za-z0-9._-]+$/.test(options.runtimeRef)) throw new UsageError("--runtime-ref is not a valid tag");
-  if (options.sha !== undefined && !COMMIT.test(options.sha)) throw new UsageError("--sha must be a full 40-character commit SHA");
+  if (options.runtimeRef !== undefined && !/^[A-Za-z0-9._-]+$/.test(options.runtimeRef)) throw new ValueError("--runtime-ref is not a valid tag");
+  if (options.sha !== undefined) {
+    // Uppercase hex is the same commit; every comparison and the written pin use lowercase.
+    if (!/^[0-9a-f]{40}$/i.test(options.sha)) throw new ValueError("--sha must be a full 40-character commit SHA");
+    options.sha = options.sha.toLowerCase();
+  }
   if (options.rulesets && options.modules.length && !options.modules.includes("delivery")) {
     throw new UsageError("--rulesets only applies to the delivery module");
   }
@@ -152,8 +159,7 @@ const KEPT = "factory.yaml exists; init keeps it unchanged.";
 
 /**
  * What an existing factory.yaml means for this plan: `legacy` (stop), `missing`
- * (it does not enable a chosen module; stop) or `keep`. The message names each chosen
- * module. Throws when it cannot be parsed.
+ * (it does not enable a chosen module; stop, with the lines to add) or `keep`. Throws when it cannot be parsed.
  */
 export function judgeExistingConfig(text, plan) {
   const existing = parseSimpleYaml(text);
@@ -161,10 +167,14 @@ export function judgeExistingConfig(text, plan) {
     return { kind: "legacy", message: `${KEPT} It is the legacy shape: convert it with \`mordecai sync --migrate\` first.` };
   }
   const enabled = (name) => existing.modules && Object.hasOwn(existing.modules, name) && existing.modules[name] !== null;
-  const message = `${KEPT} ${plan.modules.map((name) => (enabled(name)
-    ? `${name} is already enabled`
-    : `${name} is not in it: add \`${name}: {}\` under modules yourself`)).join("; ")}`;
-  return { kind: plan.modules.every(enabled) ? "keep" : "missing", message };
+  const absent = plan.modules.filter((name) => !enabled(name));
+  if (absent.length > 0) {
+    return {
+      kind: "missing",
+      message: `factory.yaml exists and does not enable ${absent.join(", ")}. Add this under modules, then run init again:\n${absent.map((name) => `  ${name}: {}`).join("\n")}`,
+    };
+  }
+  return { kind: "keep", message: `${KEPT} ${plan.modules.map((name) => `${name} is already enabled`).join("; ")}` };
 }
 
 const list = (values) => values.join(", ");
@@ -231,20 +241,40 @@ export function adoptionBody(plan, explainText, checks) {
 /**
  * The flags a real run still needs, from the ones this command line has: `--app-id ID --key-file PATH (or --create-app)`,
  * `--model-key-file PATH`. Empty when the command line already has them all.
+ * `configured`: what the repository already has ({ app, model }), when gh could say; those inputs are not needed again.
  */
-export function missingInputs(options) {
-  const app = [];
-  if (options.appId === undefined && !options.createApp) app.push("--app-id ID");
-  if (options.keyFile === undefined) app.push("--key-file PATH");
-  const text = app.join(" ");
+export function missingInputs(options, configured = {}) {
   const inputs = [];
-  if (options.appId === undefined && !options.createApp) inputs.push(`${text} (or --create-app)`);
-  else if (text) inputs.push(text);
-  if (options.modelKeyFile === undefined) inputs.push("--model-key-file PATH");
+  if (configured.app !== true) {
+    const app = [];
+    if (options.appId === undefined && !options.createApp) app.push("--app-id ID");
+    if (options.keyFile === undefined) app.push("--key-file PATH");
+    const text = app.join(" ");
+    if (options.appId === undefined && !options.createApp) inputs.push(`${text} (or --create-app)`);
+    else if (text) inputs.push(text);
+  }
+  if (configured.model !== true && options.modelKeyFile === undefined) inputs.push("--model-key-file PATH");
   return inputs;
 }
 
-export function renderPlan(plan, body, { dryRun = true, notes = [], needed = [] } = {}) {
+/**
+ * What the repository already has for the inputs a real run asks for: the App (its ID variable and its key secret in
+ * factory-publish) and the model key (its secret in factory-model). `undefined` when gh cannot say.
+ */
+function configuredInputs({ repo, plan }) {
+  try {
+    const variables = enrollment.variables(repo);
+    return {
+      app: Boolean(variables.FACTORY_APP_ID) && environmentSecrets(repo, "factory-publish").has("FACTORY_APP_KEY"),
+      model: environmentSecrets(repo, "factory-model").has(plan.secrets["factory-model"][0]),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** `unsure`: gh could not say what is already configured, so the inputs are listed with that caveat. */
+export function renderPlan(plan, body, { dryRun = true, notes = [], needed = [], unsure = false } = {}) {
   return [
     dryRun ? `mordecai init (dry run) for ${plan.repo}: nothing was changed.` : `mordecai init will set up ${plan.repo}:`,
     ...notes, "",
@@ -260,7 +290,7 @@ export function renderPlan(plan, body, { dryRun = true, notes = [], needed = [] 
     `Branch ${plan.branch} and one pull request with these files:`,
     ...plan.files.map((file) => `  ${file}`),
     "", "Pull request body:", "-----", body.trimEnd(), "-----", "",
-    ...(needed.length ? [`Inputs still needed for a real run: ${needed.join(", ")}`, ""] : []),
+    ...(needed.length ? [`Inputs still needed for a real run${unsure ? " (if not already configured)" : ""}: ${needed.join(", ")}`, ""] : []),
   ].join("\n");
 }
 
@@ -553,10 +583,14 @@ export async function main(argv, io = {}) {
       const notes = status.ready ? [] : [`gh: not signed in. A real run needs \`gh auth login\` as an administrator of ${repo}.`,
         ...(status.said ? [`gh said: ${status.said}`] : [])];
       const existing = existingForPreview({ repo, plan, io, ready: status.ready, notes });
+      // A file that does not enable a chosen module is no plan to show: the plan would list modules it does not enable.
+      if (existing?.kind === "missing") throw new DetectionError(existing.message);
       if (existing?.kind === "keep") plan = planFor(pin, { keepsFactoryYaml: true });
-      if (existing) notes.push(existing.kind === "legacy" || existing.kind === "missing" ? `note: ${existing.message}` : existing.message);
+      if (existing) notes.push(existing.kind === "legacy" ? `note: ${existing.message}` : existing.message);
       const explainText = await explainPlan(plan, io);
-      out(renderPlan(plan, adoptionBody(plan, explainText), { notes, needed: missingInputs(options) }));
+      // gh knows what is set up already; without it every input is listed, with that caveat.
+      const configured = status.ready ? configuredInputs({ repo, plan }) : undefined;
+      out(renderPlan(plan, adoptionBody(plan, explainText), { notes, needed: missingInputs(options, configured), unsure: configured === undefined }));
       return 0;
     }
 
@@ -574,6 +608,7 @@ export async function main(argv, io = {}) {
     let writeConfig = true;
     if (existingYaml !== null) {
       const existing = judgeExistingConfig(existingYaml, { repo, modules: INIT_MODULES.filter((name) => modules.includes(name)) });
+      if (existing.kind === "missing") throw new DetectionError(existing.message);
       if (existing.kind !== "keep") {
         err(`${existing.message}\n`);
         return 1;

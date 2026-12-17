@@ -11,7 +11,7 @@
  * output) can be replaced.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { env as processEnv } from "node:process";
 import { diffStat, unifiedDiff } from "./diff.mjs";
 import {
@@ -28,7 +28,10 @@ import {
   gitlabScheduleCommands,
   gitlabSchedules,
 } from "./generate.mjs";
-import { customExpertWarnings, findConfig, loadConfig, missingInstructionFiles } from "../config.mjs";
+import { customExpertWarnings, findConfig, legacyConfigFrom, loadConfig, missingInstructionFiles } from "../config.mjs";
+import { parseSimpleYaml } from "../factory-yaml.mjs";
+import { normalizeConfig } from "../modules.mjs";
+import { ConversionRefused, classify, convertLegacy, equivalenceDifferences } from "./convert.mjs";
 import { applyPlan, createGitSource, planMigration, renderPlan } from "./migrate.mjs";
 import { TAG, callableFiles, choosePin, defaultFetch, releaseTagOf, resolveTag } from "./pin.mjs";
 import { COMMIT as SHA, defaultGit } from "./release.mjs";
@@ -36,7 +39,9 @@ import { COMMIT as SHA, defaultGit } from "./release.mjs";
 const USAGE = `Usage: mordecai sync [options]
 
   --check                   exit 1 and print the diff when the generated file is out of date
-                            (exit 2, with the diff, when the file would also drop a module and --yes is absent)
+                            (exit 2, with the diff, when the file would also drop a module and --yes is absent).
+                            With --sha or --upgrade it regenerates with that pin, so a file that pins another commit is drift;
+                            without either it validates consistency only: the file against factory.yaml and the pin it records
   --dry-run                 print the diff, write nothing (same exit 2 and diff for a module that would be dropped)
   --forge github|gitlab     default: detected from \`git remote get-url origin\`
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA); refuses an older release than the current pin
@@ -62,7 +67,11 @@ Every pin is checked for workflow_call: with --runtime in that checkout, otherwi
 const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--force", "--yes", "--allow-downgrade", "--no-verify-pin", "--help"]);
 const VALUE_FLAGS = new Set(["--forge", "--upgrade", "--sha", "--runtime", "--from", "--ci-workflow", "--release-workflow"]);
 
+/** A mistake in the flags themselves (unknown, no value, a bad combination): the message is followed by the usage block. */
 class UsageError extends Error {}
+
+/** A flag with a value that cannot be used (a bad --sha, tag or forge): the message alone says what to fix. */
+class ValueError extends Error {}
 
 export function parseArgs(argv) {
   const options = { ci: [], release: [] };
@@ -81,9 +90,14 @@ export function parseArgs(argv) {
       throw new UsageError(`unknown option ${arg}`);
     }
   }
-  if (options.forge !== undefined && !["github", "gitlab"].includes(options.forge)) throw new UsageError("--forge must be github or gitlab");
-  if (options.sha !== undefined && !SHA.test(options.sha)) throw new UsageError("--sha must be a full 40-character commit SHA");
-  if (options.upgrade !== undefined && !TAG.test(options.upgrade)) throw new UsageError(`--upgrade is not a valid tag: ${options.upgrade}`);
+  if (options.forge !== undefined && !["github", "gitlab"].includes(options.forge)) throw new ValueError("--forge must be github or gitlab");
+  // A commit SHA is lowercase hex everywhere it is compared or written; an uppercase one is the same commit.
+  if (options.sha !== undefined) {
+    if (!/^[0-9a-f]{40}$/i.test(options.sha)) throw new ValueError("--sha must be a full 40-character commit SHA");
+    options.sha = options.sha.toLowerCase();
+  }
+  if (options.from !== undefined && /^[0-9a-f]{40}$/i.test(options.from)) options.from = options.from.toLowerCase();
+  if (options.upgrade !== undefined && !TAG.test(options.upgrade)) throw new ValueError(`--upgrade is not a valid tag: ${options.upgrade}`);
   if (options.apply && !options.migrate) {
     throw new UsageError("--apply only exists with --migrate. GitLab pipeline schedules are not created by sync; run the printed glab commands yourself.");
   }
@@ -127,10 +141,51 @@ function detectForge(git, cwd) {
 }
 
 /**
+ * A legacy factory.yaml (or factory.json) as the version 1 file it converts to, and what the conversion needs the plan to say.
+ * `modules` are the converted file's: the caller is generated for what the file will be after --apply.
+ * A file that cannot be converted still gets the modules its legacy keys imply, so a pin can be chosen and the plan printed.
+ */
+function convertConfiguration({ file, text, raw }) {
+  let converted;
+  try {
+    converted = convertLegacy(raw);
+  } catch (error) {
+    if (!(error instanceof ConversionRefused)) throw error;
+    const { modules } = legacyConfigFrom(raw, {});
+    const refusal = error.issues.map((issue) => `${issue.path}: ${issue.message}`);
+    return { modules, conversion: { file, notes: [], action: "refused", refusal } };
+  }
+  const config = normalizeConfig(parseSimpleYaml(converted.yaml));
+  const differences = equivalenceDifferences(legacyConfigFrom(raw, {}), config);
+  const warnings = [...converted.warnings];
+  if (extname(file) !== ".json" && /^\s*#|\s#/m.test(text)) warnings.push("comments are not carried over; git history keeps them");
+  return {
+    modules: config.modules,
+    conversion: {
+      file, notes: [], action: "convert", yaml: converted.yaml, warnings, differences,
+      text: extname(file) === ".json" ? `${JSON.stringify(parseSimpleYaml(converted.yaml), null, 2)}\n` : converted.yaml,
+    },
+  };
+}
+
+/**
  * Never falls back to the Mordecai checkout's own factory.yaml: a missing file is an error.
- * `migrate` reads a legacy-shaped file that has `modules:` as the version 1 file it was meant to be.
+ * `migrate` reads a legacy-shaped file that has `modules:` as the version 1 file it was meant to be, and converts a
+ * legacy file (one the plan then writes as version 1). A test that supplies its own `io.loadConfig` converts nothing.
  */
 async function loadModules(io, cwd, err, { migrate = false } = {}) {
+  if (migrate && !io.loadConfig) {
+    const found = findConfig(undefined, processEnv, { cwdOnly: true, cwd });
+    let text;
+    let raw;
+    try {
+      text = readFileSync(found, "utf8");
+      raw = extname(found).toLowerCase() === ".json" ? JSON.parse(text) : parseSimpleYaml(text);
+    } catch (error) {
+      throw new Error(`Cannot read ${found}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (["legacy", "mixed"].includes(classify(raw))) return convertConfiguration({ file: found, text, raw });
+  }
   const load = io.loadConfig ?? ((dir) => {
     const found = findConfig(undefined, processEnv, { cwdOnly: true, cwd: dir });
     try {
@@ -144,7 +199,11 @@ async function loadModules(io, cwd, err, { migrate = false } = {}) {
   const missing = missingInstructionFiles(config, cwd);
   if (missing.length > 0) throw new Error(missing.join("\n"));
   for (const message of customExpertWarnings(config)) err(`warning: ${message}\n`);
-  return { modules: config.modules, conversion: config.conversion ?? [], configFile: config.configFile, blocked: config.conversionBlocked === true };
+  const versionless = (config.conversion ?? []).length > 0;
+  return {
+    modules: config.modules,
+    conversion: versionless ? { file: config.configFile, notes: config.conversion, action: "add-version" } : null,
+  };
 }
 
 /** Copied `factory-*.yml` workflows (any a module's caller would replace) in the repository. */
@@ -171,7 +230,7 @@ export async function main(argv, io = {}) {
     }
     const forge = options.forge ?? detectForge(git, cwd);
     if (options.migrate && forge !== "github") throw new UsageError("--migrate only applies to GitHub workflows");
-    const { modules, conversion, configFile, blocked } = await loadModules(io, cwd, err, { migrate: options.migrate === true });
+    const { modules, conversion } = await loadModules(io, cwd, err, { migrate: options.migrate === true });
     if (forge === "github" && !options.migrate) {
       const copies = copiedWorkflows(cwd);
       if (copies.length > 0) {
@@ -210,9 +269,9 @@ export async function main(argv, io = {}) {
         text = report.text;
         for (const note of report.notes) err(`note: ${note}\n`);
       } catch (error) {
-        // A file that mixes legacy keys with modules: is blocked: the plan says so (its conversion note comes first)
+        // A file that cannot be converted is blocked: the plan says so (what version 1 cannot say comes first)
         // instead of the generator's complaint about modules it could not read.
-        if (!(options.migrate && blocked)) throw error;
+        if (!(options.migrate && conversion?.action === "refused")) throw error;
       }
     } else {
       text = gitlabCi(modules, {
@@ -241,7 +300,7 @@ export async function main(argv, io = {}) {
       throw new Error(`nothing was written. Pass --yes to remove ${removed.join(", ")}, or enable ${removed.length === 1 ? "it" : "them"} in factory.yaml.`);
     }
 
-    if (options.migrate) return await migrate({ options, io, cwd, out, git, modules, pin, conversion: { notes: conversion, file: configFile, blocked }, generated: { path, text } });
+    if (options.migrate) return await migrate({ options, io, cwd, out, git, modules, pin, conversion, generated: { path, text } });
 
     const diff = unifiedDiff(current ?? "", text, { oldLabel: current === null ? "/dev/null" : `a/${path}`, newLabel: `b/${path}` });
     let code = 0;
@@ -323,6 +382,7 @@ async function migrate({ options, io, cwd, out, git, modules, pin, conversion, g
     });
     out(renderPlan(plan, { notes }));
     if (options.apply && plan.blocked) throw new Error(`nothing was changed. ${plan.blocked}`);
+    if (plan.nothing) return 0;
     if (options.apply) {
       for (const line of applyPlan(plan, { cwd })) out(`${line}\n`);
       out("Review `git status`, then commit. Nothing was committed.\n");

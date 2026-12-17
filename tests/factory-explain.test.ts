@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, describe, it } from "node:test";
 import { loadConfig } from "../scripts/factory/config.mjs";
-import { describeCron, explain, pinnedRelease, releaseLabel, schedulesOf } from "../scripts/factory/cli/explain.mjs";
+import { JOB_PURPOSES, backgroundPasses, describeCron, explain, pinnedRelease, releaseLabel, schedulesOf } from "../scripts/factory/cli/explain.mjs";
 import { githubWorkflow, MODULE_WORKFLOWS } from "../scripts/factory/sync/generate.mjs";
 import { DIGEST_LABEL, EXPLORED_LABEL } from "../scripts/daily-review/labels.mjs";
 import * as publisher from "../scripts/daily-review/lib.mjs";
@@ -126,13 +126,37 @@ describe("mordecai explain", () => {
         for (const item of definition.on.schedule ?? []) {
           const cron = item.cron ?? config.modules[name].schedule;
           assert.ok(generated.includes(`cron: "${cron}"`), `${name}: ${cron} is not in the generated workflow`);
-          assert.ok(text.includes(describeCron(cron)), `${name}: explain does not mention ${cron} (${describeCron(cron)})`);
+          // Delivery lists its fixed-cron passes one per line, as `<cron>  <job id> (<purpose>)`; the others say it in words.
+          if (name === "delivery" && item.cron) {
+            assert.ok(text.includes(`${cron} ${definition.job} (${(JOB_PURPOSES as Record<string, string>)[definition.job]})`), `delivery: explain does not list ${cron} for ${definition.job}`);
+          } else {
+            assert.ok(text.includes(describeCron(cron)), `${name}: explain does not mention ${cron} (${describeCron(cron)})`);
+          }
           checked += 1;
         }
       }
     }
     assert.ok(checked >= 8, "the table must have schedules to check");
     assert.match(text, /pullRequestReview enabled Runs on .*also every 30 minutes, to catch missed events/);
+  });
+  it("lists delivery's background passes one per line, `<cron>  <job id> (<purpose>)`, with a purpose for every delivery job", () => {
+    const lines = render(FULL).split("\n");
+    const start = lines.findIndex((line) => line.startsWith("  Background   "));
+    const passes = (MODULE_WORKFLOWS.delivery as any[]).flatMap((definition) =>
+      (definition.on.schedule ?? []).map((item: { cron: string }) => `${item.cron}  ${definition.job} (${(JOB_PURPOSES as Record<string, string>)[definition.job]})`));
+    assert.equal(passes.length, 6);
+    assert.deepEqual(lines.slice(start, start + passes.length).map((line) => line.slice("  Background   ".length)), passes);
+    assert.match(lines[start + passes.length], /^  Identity /, "the passes end where the next row starts");
+    assert.doesNotMatch(lines.slice(0, start).join("\n"), /background passes/, "no run-on sentence");
+    for (const definition of MODULE_WORKFLOWS.delivery as any[]) {
+      assert.equal(typeof (JOB_PURPOSES as Record<string, string>)[definition.job], "string", `${definition.job} has a purpose`);
+    }
+    assert.deepEqual(Object.values(JOB_PURPOSES), ["issue intake", "repair loop", "janitor", "decisions", "merge", "auto-merge", "sweep"]);
+    // The JSON carries the same list.
+    const json = JSON.parse(explain(loadConfig(FULL, {}), { release: RELEASE, json: true }));
+    assert.deepEqual(json.modules.delivery.backgroundPasses.map((pass: any) => `${pass.cron}  ${pass.job} (${pass.purpose})`), passes);
+    // GitLab has no fixed-cron jobs: nothing is listed there.
+    assert.deepEqual(backgroundPasses("delivery", "gitlab"), []);
   });
   it("names the digest and finding labels from the publisher's constants", () => {
     const dir = mkdtempSync(join(tmpdir(), "explain-labels-"));
