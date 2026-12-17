@@ -118,11 +118,13 @@ Run `mordecai setup` again if you use delivery. Activation requires a setup run 
 mordecai sync --check
 ```
 
-Without a pin argument, `sync --check` checks only that the file matches `factory.yaml` and its own pin. It does not check the pin itself. In CI, pass the pin you expect:
+Without a pin argument, `sync --check` checks that the file matches `factory.yaml` and its own pin. It also checks that the pinned workflow files accept `workflow_call`. It fetches them from `raw.githubusercontent.com` unless you pass `--runtime PATH` (local checkout) or `--no-verify-pin`. In CI, pass the pin you expect:
 
 ```sh
 mordecai sync --check --sha <commit> --runtime PATH
 ```
+
+`sync` accepts `--runtime-ref TAG` as another name for `--upgrade TAG`.
 
 It exits 1 and prints the diff when the file pins something else, or when the generated file differs from what `factory.yaml` and the pin would produce. It also fails on an uncallable pin. Run it in your CI to catch hand edits.
 

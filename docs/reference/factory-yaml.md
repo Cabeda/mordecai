@@ -141,9 +141,9 @@ Role names: `orchestrator`, `implementer`, `repairer`, `integrator`, `reviewer`,
 Permission overrides follow these rules:
 
 - You can lower a scope (`write` to `read`, or `none` to remove it).
-- You cannot raise a scope above what the enabled modules grant that role. The validator names the key.
-- You cannot grant a scope that the role's release profile carries when its module is off. Enable the module instead.
-- You can grant a scope no release profile carries. Convocados grants `orchestrator.discussions: write` this way. The grant is recorded as coming from the file.
+- You can add a scope the role's release profile does not have. Convocados grants `orchestrator.discussions: write` this way for upstream defect reports.
+- You can grant a role up to its release profile even when the module that grants it is off. Conversion uses this for latent grants: a permission no enabled module needs stays as an explicit override, so behaviour does not change. `mordecai explain` shows such a role as `enabled by overrides`.
+- You cannot raise a scope that the role's release profile already has above its release level. The validator names the key.
 - `administration`, `workflows` and `secrets` can never be granted.
 
 See [Permissions](permissions.md) for what each module derives.
@@ -196,7 +196,7 @@ Converting a legacy file maps each legacy key to a version 1 key:
 
 | Legacy key | Version 1 key |
 |---|---|
-| `roles` | `modules` (`pullRequestReview`, `delivery`), with permissions that differ from release defaults under `overrides` |
+| `roles` | `modules` (`pullRequestReview`, `delivery`). Permissions that differ from release defaults, and latent grants that no enabled module needs, become `overrides`. |
 | `experts` | `modules` (`dailyReview`) |
 | `operations` | `modules` (`operations`) |
 | `autonomy` | `delivery.intake`, `delivery.merge`, `delivery.conflicts` |
@@ -204,7 +204,7 @@ Converting a legacy file maps each legacy key to a version 1 key:
 | `workspace.generatedPaths` | `delivery` |
 | `delivery.requiredChecks` | `delivery` |
 | `owner` | `owner` |
-| `identity` | Dropped. `FACTORY_APP_SLUG` provides the login, and the conversion plan warns about it. |
+| `identity` | Dropped. The bot login becomes `FACTORY_APP_SLUG`, which conversion requires in the environment and as a repository variable before it runs. |
 | `runtime` | `overrides`, when it differs from release defaults |
 
 The conversion checks that the converted file behaves the same as the legacy one. If it does not, the plan prints the difference and `--apply` refuses to write.

@@ -135,10 +135,11 @@ Usage: mordecai sync [options]
   --check                   exit 1 and print the diff when the generated file is out of date
                             (exit 2, with the diff, when the file would also drop a module and --yes is absent).
                             With --sha or --upgrade it regenerates with that pin, so a file that pins another commit is drift;
-                            without either it validates consistency only: the file against factory.yaml and the pin it records
+                            without --sha/--upgrade, checks the file against factory.yaml and its own pin; the pin's workflows are fetched from raw.githubusercontent.com unless you pass --runtime PATH or --no-verify-pin
   --dry-run                 print the diff, write nothing (same exit 2 and diff for a module that would be dropped)
   --forge github|gitlab     default: detected from `git remote get-url origin`
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA); refuses an older release than the current pin
+  --runtime-ref TAG         the same as --upgrade TAG (the name "mordecai init" uses)
   --allow-downgrade         with --upgrade or --sha: allow a commit older than the current pin
   --sha SHA                 pin this commit (no tag lookup; with --migrate also pass --runtime to stay offline).
                             With --upgrade TAG, --runtime checks that TAG is this commit; without it the file names no tag
@@ -152,6 +153,8 @@ Usage: mordecai sync [options]
   --migrate                 plan the move from copied factory-*.yml workflows
     --apply                 with --migrate: write the caller and delete identical copies
     --from TAG|SHA          with --migrate: the Mordecai ref the copies were taken from (default: compare against the pin)
+    --accept-defaults       with --migrate: accept differences that exist only because the legacy file omits a key that version 1
+                            fills with the release default (the model chain, a limit); the plan lists them
 
 Without a pin in the file, --sha or --upgrade, sync pins the newest vX.Y.Z release that accepts workflow_call
 (it looks through the newest five; none qualifies yet: pin a commit with --sha).
@@ -174,7 +177,7 @@ When delivery is enabled and you pass no `--ci-workflow`, `sync` warns `assuming
 
 Outside a repository with no `factory.yaml`, `sync` stops with exit code 2 and the same message as `explain` (see above).
 
-Without a flag `sync` reads the existing pin from the generated file. `--sha` or `--upgrade` replaces it. `--sha` is checked to be a commit. The `# tag` comment is resolved from the tags that point at it, and the comment is omitted when none does. With `--runtime`, `sync` checks the pin locally. Without `--runtime`, `sync` fetches the workflow files from `raw.githubusercontent.com` to check it. If that fails, it exits 2 with `could not verify ...; pass --runtime PATH, or --no-verify-pin to skip`. `--no-verify-pin` skips the check. Without any check, `sync` prints a note that the commit was not verified.
+Without a flag `sync` reads the existing pin from the generated file. `--sha` or `--upgrade` replaces it. `--runtime-ref TAG` is another name for `--upgrade TAG` (the name `mordecai init` uses); naming two different tags is a usage error. `--sha` is checked to be a commit. The `# tag` comment is resolved from the tags that point at it, and the comment is omitted when none does. With `--runtime`, `sync` checks the pin locally. Without `--runtime`, `sync` fetches the workflow files from `raw.githubusercontent.com` to check it. If that fails, it exits 2 with `could not verify ...; pass --runtime PATH, or --no-verify-pin to skip`. `--no-verify-pin` skips the check. Without any check, `sync` prints a note that the commit was not verified.
 
 For GitHub, the check also requires that every workflow file the enabled modules call (`delivery` includes the reviewer) has a `workflow_call:` trigger at the pinned commit. An uncallable pin is refused, and `sync` writes nothing:
 
@@ -190,11 +193,13 @@ With `--upgrade` or `--sha`, `sync` refuses to move the pin to an older release 
 
 `sync` refuses to drop a module that the generated workflow still runs unless you pass `--yes`. This applies to write mode, `--dry-run` and `--check`. The message is `warning: <module> is enabled in .github/workflows/mordecai.yml but not in factory.yaml; this sync removes it`.
 
-For `--migrate`, `--from` takes a tag or a full commit SHA. A SHA skips the tag lookup, but the commit is still fetched from GitHub unless `--runtime PATH` points at a local checkout. Use `--runtime` for offline use. `--sha` with `--migrate` sets the pin. It does not change `--from`. Plain `mordecai sync` refuses while copied `factory-*.yml` workflows exist. It exits 2, and its message starts `Found copied Mordecai workflows (` and names `--migrate`. `--force` overrides it. `--dry-run` prints that message as a warning and continues. `--check` prints the warning and exits 1 because `mordecai.yml` is missing or differs. See [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md) for the plan's rules.
+For `--migrate`, `--from` takes a tag or a full commit SHA. A SHA skips the tag lookup, but the commit is still fetched from GitHub unless `--runtime PATH` points at a local checkout. Use `--runtime` for offline use. `--sha` with `--migrate` sets the pin. It does not change `--from`. Plain `mordecai sync` refuses while a copied `factory-*.yml` workflow of an enabled module exists, because it would run twice next to `mordecai.yml`. It exits 2, and its message starts `Found copied Mordecai workflows (`, lists only those copies and names `--migrate`. `--force` overrides it. `--dry-run` prints that message as a warning and continues. `--check` prints the warning and exits 1 because `mordecai.yml` is missing or differs. A copy of a module that is not enabled is not a duplicate: it keeps running on its own triggers, so `sync` writes and prints `note: <files> still run on their own triggers (module <module> is not enabled)`. See [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md) for the plan's rules.
+
+A `--migrate` plan that has a blocked entry exits 2 after printing the plan, with or without `--apply`, and changes nothing. Blocked means: the legacy `factory.yaml` says something version 1 cannot (the plan names each key path); the converted file would behave differently (the plan lists each difference); or a `modules:` block next to legacy keys disagrees with them (`remove the modules: block you added, or make it match the legacy keys`). Two checks use your environment, not the file. Version 1 takes the bot login from `FACTORY_APP_SLUG`: when the legacy login differs from what the converted file resolves to, the plan says `identities.<id>.login is <login>; version 1 takes the login from FACTORY_APP_SLUG. Run again with FACTORY_APP_SLUG=<slug> (and set the repository variable: gh variable set FACTORY_APP_SLUG --body <slug>)`. And a legacy file that omits a key version 1 fills with the release default (the model chain, a limit) differs by that default until you pass `--accept-defaults`, which lists those defaults in the plan instead. A role the legacy file grants but no module enables (a merger without `twoWayDoors`) is kept as an explicit `overrides.roles.<role>.permissions` grant, never dropped, because workflows gate on the role. When only kept copies remain, the plan says `Nothing to delete; <n> kept copies still run alongside mordecai.yml`.
 
 On GitLab, `sync` supports `pullRequestReview` and `dailyReview`. It refuses `delivery` and `operations`. Pipeline schedules are not YAML, so it prints the `glab` commands that create them and never runs them. `--apply` exists only with `--migrate`. `--migrate` is GitHub only.
 
-Exit codes: `0` success, `1` drift under `--check` or copied workflows present under `--check`, `2` usage or generation error, including a refused plain `sync` while copies exist, an uncallable or unverifiable pin, and no `factory.yaml` in the current directory.
+Exit codes: `0` success, `1` drift under `--check` or copied workflows present under `--check`, `2` usage or generation error, including a refused plain `sync` while copies of an enabled module exist, an uncallable or unverifiable pin, a `--migrate` plan with a blocked entry, and no `factory.yaml` in the current directory.
 
 ## `mordecai doctor`
 

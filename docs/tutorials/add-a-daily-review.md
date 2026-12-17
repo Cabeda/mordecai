@@ -17,9 +17,21 @@ modules:
 
 `{}` means "use this release's defaults": every day at 07:17 UTC, all eight built-in experts (`ux`, `security`, `qa`, `tester`, `devops`, `architecture`, `sre`, `product`), and `publish: digest`.
 
-`dailyReview: {}` under `modules` requires `version: 1` at the top of the file. A legacy `factory.yaml` with a `modules:` key fails with `modules: requires version: 1 at the top of factory.yaml. To convert this file, run \`mordecai sync --migrate\`.` `dailyReview: {}` under `modules` requires `version: 1` at the top of the file. A legacy `factory.yaml` with a `modules:` key fails with `modules: requires version: 1 at the top of factory.yaml. To convert this file, run \`mordecai sync --migrate\`.` Legacy installs convert first. Run `mordecai sync --migrate --sha <commit> --runtime PATH` with the pin from [Pin a commit](review-your-first-pull-request.md#pin-a-commit), and apply the plan. It converts `factory.yaml` to version 1 and writes the generated workflow. Then add `dailyReview: {}` as shown above. See [Convert factory.yaml to version 1](../how-to/migrate-from-copied-workflows.md#convert-factoryyaml-to-version-1).
+A legacy `factory.yaml` has no `version` key. With a `modules:` key it fails with:
 
-`init` does not add a module to an existing `factory.yaml`. Add `dailyReview: {}` under `modules` yourself, then run `mordecai sync`.
+```text
+modules: requires version: 1 at the top of factory.yaml; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file.
+```
+
+Convert the file first. Run that command with the pin from [Pin a commit](review-your-first-pull-request.md#pin-a-commit), then apply the plan. It converts `factory.yaml` to version 1 and writes the generated workflow. See [Convert factory.yaml to version 1](../how-to/migrate-from-copied-workflows.md#convert-factoryyaml-to-version-1).
+
+If the legacy file had `experts`, the conversion already writes a `dailyReview:` block under `modules`. Edit that block in place. Do not add a second one. A second `dailyReview:` key fails with:
+
+```text
+duplicate key: dailyReview under modules (line N); it is already enabled above — edit that block instead of adding another
+```
+
+Otherwise, add `dailyReview: {}` under `modules` as shown above.
 
 `init` does not add a module to an existing `factory.yaml`. Add `dailyReview: {}` under `modules` yourself, then run `mordecai sync`.
 

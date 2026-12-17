@@ -2,7 +2,7 @@
 
 Older installs copied `factory-*.yml` workflows into `.github/workflows/`. `mordecai sync --migrate` replaces the identical copies with one generated `mordecai.yml` that calls the same workflows at a pinned commit. Your existing `factory.yaml`, legacy or v1, keeps working during the move.
 
-While copies exist, plain `mordecai sync` refuses to run. It exits 2, and its message starts `Found copied Mordecai workflows (` and names `--migrate`. `--force` overrides that refusal. Use `--migrate` instead. `--dry-run` prints the same message as a warning and continues. `--check` prints the warning and exits 1, because `mordecai.yml` is missing or differs.
+While copies that duplicate an enabled module exist, plain `mordecai sync` refuses to run. It exits 2, and its message starts `Found copied Mordecai workflows (` and names `--migrate`. `--force` overrides that refusal. Use `--migrate` instead. `--dry-run` prints the same message as a warning and continues. `--check` prints the warning and exits 1, because `mordecai.yml` is missing or differs. Copies of disabled modules do not block `sync`. They keep running on their own triggers, and the plan notes them.
 
 A repository pinned to a release that predates `workflow_call` cannot move to `mordecai.yml`. Keep the copies, and do not run `--migrate` until you upgrade. `--migrate` refuses the same way that `sync` does, with the `predates callable workflows` message from [Upgrade Mordecai](upgrade-mordecai.md).
 
@@ -41,7 +41,7 @@ Caller pins <sha> (<tag>); copies were taken from <from>
 
 `(untagged)` in place of `<tag>` means no release tag points at the pinned commit. It is expected until a release includes modular adoption. An untagged commit works.
 
-When the two refs differ, the plan also prints `Applying this also upgrades from <from> to <pin>.` Applying the plan then moves your repository to the pinned commit. Read the release notes between the two before you apply.
+When the two refs differ, the plan also prints `Applying this also upgrades from <from> to <pin>.` The `<pin>` is the tag, or the first 12 characters of the SHA when the pin is untagged. Applying the plan then moves your repository to the pinned commit. Read the release notes between the two before you apply.
 
 Pass `--sha` with a full 40-character SHA to skip the tag lookup. The commit is still fetched from GitHub unless `--runtime PATH` points at a local checkout, so add `--runtime` for offline use. `--sha` sets the pin. It does not change `--from`.
 
@@ -59,19 +59,19 @@ Kept, needs your decision:
   keep      .github/workflows/factory-janitor.yml  (locally modified (+12 -3 lines against the --from ref))
 ```
 
-The first line is the generated caller. `add` means `.github/workflows/mordecai.yml` does not exist yet. After you apply the plan and run it again, the file exists and matches, so the line reads `unchanged  .github/workflows/mordecai.yml`. Nothing is written for it.
+The first line is the generated caller. `add` means `.github/workflows/mordecai.yml` does not exist yet. After you apply the plan, the file exists and matches, so the plan no longer lists it.
 
 Each copy gets one of these outcomes. The reason text in brackets is printed exactly as shown. In each reason, `the --from ref` is `the compared ref` when you pass no `--from`.
 
 - **Identical, module enabled: delete.** The copy is byte-identical to the file at `--from`, and the module that owns it is enabled. The reason names the real job key in `mordecai.yml`, for example `replaced by the pull-request-review job in mordecai.yml`. Each delivery workflow is replaced by its own `delivery-*` job.
-- **Identical, owning module disabled: keep.** Deleting it would stop that module. The reason is `module <module> is disabled in factory.yaml; deleting this copy would stop it`.
+- **Identical, owning module disabled: keep.** The copy keeps running on its own triggers, and the plan notes that.
 - **Identical, no module replaces it: keep.** This covers `factory-setup.yml`, which `mordecai setup` dispatches, and `factory-fix.yml`, which no module owns. The reason is `no module replaces this workflow`.
 - **Modified: keep.** Only you know whether the change should survive. The generated caller runs the upstream workflow, so a kept copy and the caller can both run. Either move your change into configuration, or keep the copy and disable its module. The reason is `locally modified (+N -M lines against the --from ref)`.
 - **Not present at the ref: keep.** The file does not exist at `--from`, so the plan cannot compare it. The reason is `not present in Mordecai at the --from ref`.
 
 Kept copies are listed under `Kept, needs your decision:`. Deleted copies are listed as `delete`. If there are no copies, the plan says `No copied factory-*.yml workflows found.`
 
-When nothing is left to migrate, the plan prints `Nothing to migrate.` followed by the kept list.
+A re-run after `--apply` prints `Nothing to migrate.` when no copies remain. When kept copies remain, it prints `Nothing to delete; <n> kept copies still run alongside mordecai.yml` instead.
 
 ## 2. Apply
 
@@ -111,10 +111,28 @@ The plan prints `convert   factory.yaml (legacy → version 1)` and then the con
 | `workspace.generatedPaths` | `delivery` |
 | `delivery.requiredChecks` | `delivery` |
 | `owner` | `owner` (kept) |
-| `identity` | dropped. `FACTORY_APP_SLUG` provides the login, and the plan warns about it. |
+| `identity` | dropped. The login comes from `FACTORY_APP_SLUG`. Conversion refuses until it is set; see below. |
 | `runtime`, role permissions that differ from release defaults | `overrides` |
 
-The conversion checks that the converted file behaves the same as the legacy one: roles, autonomy, limits, experts, workspace, operations, owner, required checks and runtime. If one differs, the plan prints the difference, and `--apply` refuses to write.
+Latent grants are role permissions that no enabled module needs. For example, `merger` may hold a write permission for manual merges while no delivery module is enabled. The conversion keeps each one as an explicit `overrides.roles.<role>.permissions` entry, so behaviour does not change. An override can grant a role up to its release profile even when its module is off, and never more.
+
+If the legacy file names a bot login (`identities.<id>.login`), conversion refuses until `FACTORY_APP_SLUG` is set in the environment, and as a repository variable:
+
+```text
+identities.<id>.login is <login>; version 1 takes the login from FACTORY_APP_SLUG. Run again with FACTORY_APP_SLUG=<slug> (and set the repository variable: gh variable set FACTORY_APP_SLUG --body <slug>)
+```
+
+The conversion then checks that the converted file behaves the same as the legacy one. It compares which roles are enabled, each role's bot login, the model chain, `promoteIssues`, and the other legacy settings: roles, autonomy, limits, experts, workspace, operations, owner, required checks and runtime. A difference that comes only from a key the legacy file omits (for example, no model chain, so the release chain applies) needs `--accept-defaults`, passed to `sync --migrate`. Any other difference blocks the plan. `--apply` refuses to write, and the plan exits 2.
+
+Some legacy settings cannot be converted at all. The plan refuses them with these reasons, and `--accept-defaults` does not change that:
+
+- a lens that is not built in
+- a non-default `orchestratorPrompt`
+- a feedback key
+- an identity on a role
+- a permission above the release profile
+
+Comments are not carried over. Git history keeps them.
 
 A legacy file with a stray `modules:` block is converted when the block agrees with the legacy settings. It is refused when the block conflicts with them. Remove the conflicting block, or correct it, and run the plan again.
 
@@ -122,7 +140,7 @@ A legacy file with a stray `modules:` block is converted when the block agrees w
 
 - `--migrate` works on GitHub only. It cannot be combined with `--check` or `--upgrade`.
 - A `factory.yaml` with a `modules:` key and no `version: 1` is handled by `--migrate`, in one of two ways:
-  - If `modules:` is the only key, the plan says `factory.yaml has modules: without version: 1; the conversion adds version: 1`. `--apply` adds `version: 1` to `factory.yaml` and to `factory.json` if that file exists.
+  - If `modules:` is the only key, the plan says `factory.yaml has modules: without version: 1; the conversion adds version: 1`. `--apply` adds `version: 1` to the config file in use.
   - If the file also has legacy keys, it is converted as described in [Convert factory.yaml to version 1](#convert-factoryyaml-to-version-1).
 - Pass `--ci-workflow NAME` and `--release-workflow NAME` if your CI and release workflows are not called `CI` and `Release`. The delivery heartbeat and the operations module follow those workflows.
 - The reusable workflows are one-way doors in Mordecai itself (`.github/` is in [one-way paths](../reference/one-way-paths.md)). In your repository, changing `mordecai.yml` is also a workflow change. Review it like one.
