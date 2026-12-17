@@ -25,13 +25,13 @@ Run the commands from any directory. Mordecai asks `gh` for the repository, or y
 
 1. `mordecai init --module pullRequestReview` connects the App, sets up the repository, and opens one adoption pull request with two files.
 2. Review and merge that pull request.
-3. `mordecai try` reviews one open pull request and prints the link to the run.
+3. `mordecai try` asks before it un-pauses Mordecai (sets `FACTORY_PAUSED=false`), then reviews one open pull request and prints the link to the run. With no pull request open, it un-pauses Mordecai and says the next pull request will be reviewed.
 
 Tutorial: [Review your first pull request](docs/tutorials/review-your-first-pull-request.md).
 
 ### Review the codebase daily
 
-1. Add `dailyReview: {}` under `modules` in `factory.yaml`.
+1. Add `dailyReview: {}` under `modules` in `factory.yaml`. This needs `version: 1` at the top of the file. A legacy `factory.yaml` with a `modules:` key fails with `modules: requires version: 1 at the top of factory.yaml. To convert this file, run \`mordecai sync --migrate\`.` Legacy installs must migrate first; see [Migrate from copied workflows](docs/how-to/migrate-from-copied-workflows.md).
 2. `mordecai sync` regenerates the workflow. Commit both files in a pull request.
 3. `mordecai try --module dailyReview` runs the review once in preview mode. Nothing is written to GitHub.
 
@@ -61,6 +61,8 @@ Run `mordecai explain` at any time. It prints what will run, when, with which id
 A `factory.yaml` without `version: 1` is the legacy shape. It keeps working and loads exactly as before. Your copied `factory-*.yml` workflows keep working too.
 
 To move to the module shape, run `mordecai sync --migrate` from your repository. It prints a plan, and `--apply` writes the generated workflow and deletes the copies that are identical to the release they came from. Locally modified copies are kept for you to decide. See [Migrate from copied workflows](docs/how-to/migrate-from-copied-workflows.md).
+
+Legacy installs must migrate before they add a module. Adding `modules:` to a file without `version: 1` fails, so run `mordecai sync --migrate` first. See [Migrate from copied workflows](docs/how-to/migrate-from-copied-workflows.md).
 
 `mordecai init` never overwrites an existing `factory.yaml`. The legacy install path, `scripts/bootstrap.sh`, still works. New installs should use `mordecai init`.
 

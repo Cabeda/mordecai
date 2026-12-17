@@ -24,8 +24,10 @@ version: 1
 modules:
   delivery:
     checks:
-      required: ["CI / test"]   # added to the built-in list, never replaces it
+      required: ["CI / test"]   # enforced by the merge gate, in addition to the built-in checks
 ```
+
+`version: 1` must be the first key of `factory.yaml`. An empty `version:` or `version: "0"` is read as the legacy shape.
 
 Leave `merge: manual`. Mordecai then merges nothing. Set `merge: twoWayDoors` only after you have read [One-way paths](../reference/one-way-paths.md) and agree with that list. Changing a merge setting is an owner decision.
 

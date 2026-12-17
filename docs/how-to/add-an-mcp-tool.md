@@ -17,6 +17,7 @@ Because nothing uses the tool, adding one does not expose a secret. Do not store
 ```yaml
 version: 1
 modules:
+  pullRequestReview: {}
   dailyReview: {}
 
 experts:

@@ -10,13 +10,14 @@ Today the `experts:` section of a v1 `factory.yaml` is configuration only.
 - `mordecai explain` shows each custom expert, its instruction file and its tools.
 - Nothing at run time reads the instruction file or runs the expert. I searched `scripts/`, `.github/` and `.opencode/` for the consumers of `customExperts`: only `mordecai explain` reads it.
 
-Do not rely on a custom expert doing anything yet. One more caution: the names in `modules.dailyReview.experts` become the lens list of the daily run, and each lens runs as an agent called `daily/<name>`. Only the eight built-in names have an agent file. If you list a custom name there, the daily run has no instructions for it. I have not run that case. Test with `publish: preview` first.
+Do not rely on a custom expert doing anything yet. One more caution: the names in `modules.dailyReview.experts` become the lens list of the daily run, and each lens runs as an agent called `daily/<name>`. Only the eight built-in names have an agent file. If you list a custom name there, the daily run has no instructions for it. `mordecai sync` and `mordecai explain` warn when you do.
 
 ## Configure it
 
 ```yaml
 version: 1
 modules:
+  pullRequestReview: {}
   dailyReview:
     experts: [security, architecture]
 
@@ -32,15 +33,22 @@ tools:
     tokenFrom: SERVICE_CATALOG_TOKEN
 ```
 
+Keep `pullRequestReview: {}` under `modules`. An existing install has it, and dropping it changes what runs.
+
+`mordecai sync` refuses to drop a module that the generated workflow still runs unless you pass `--yes`. Without it, `sync` fails with `warning: <module> is enabled in .github/workflows/mordecai.yml but not in factory.yaml; this sync removes it`.
+
 The `tools:` block is required here because `architecture` names `serviceCatalog`. Without it the config fails validation. See [Add an MCP tool](add-an-mcp-tool.md).
 
 Rules the validator enforces:
 
 - The name is lowercase letters and hyphens, at least two characters.
 - `instructions` is required. It is a repository-relative path that ends in `.md`, without `..`, a leading `/`, a drive letter, a backslash or control characters.
+- A missing instructions file is an error. `mordecai sync` and `mordecai explain` exit with code 2 and prints `experts.<name>.instructions: <path> does not exist; create it or correct the path`.
 - `tools` lists names defined under the top-level `tools:` key. See [Add an MCP tool](add-an-mcp-tool.md).
 - Unknown keys are errors. Only `instructions` and `tools` are accepted.
 - An expert key written with no value is an error. Write the map.
+
+A custom name in `dailyReview.experts` is not an error. It prints this warning: `dailyReview.experts: <name> is a custom expert; custom experts are validated but not run in this release`.
 
 ## Security rules for the design
 

@@ -5,7 +5,7 @@
 - **Version 1** (the module shape). It has `version: 1`. You list the modules you want. Everything else comes from the Mordecai release you pin.
 - **Legacy**. It has no `version` key. It loads exactly as before. See [Legacy shape](#legacy-shape).
 
-Detection looks only at `version`, never at the structure, because the top-level `experts:` key means a lens list in the legacy shape and a map of custom experts in version 1.
+Detection looks only at `version`, never at the structure, because the top-level `experts:` key means a lens list in the legacy shape and a map of custom experts in version 1. An empty `version:` or `version: "0"` is read as legacy.
 
 Sources of truth: [`scripts/factory/modules.mjs`](../../scripts/factory/modules.mjs) (validation and normalization), [`scripts/factory/release-defaults.mjs`](../../scripts/factory/release-defaults.mjs) (defaults) and [`scripts/factory/config.mjs`](../../scripts/factory/config.mjs) (loading and precedence). Examples: [`examples/v1/`](../../examples/v1).
 
@@ -86,7 +86,7 @@ Built-in experts: `ux`, `security`, `qa`, `tester`, `devops`, `architecture`, `s
 | `intake` | `off`, `advise`, `handle` | `off` | `off`: a person applies the ready label. `advise`: Mordecai assesses the backlog on the record and applies the label only after the owner comments `/factory agree`. `handle`: Mordecai offers assessed-ready issues itself. |
 | `merge` | `manual`, `twoWayDoors` | `manual` | `manual`: Mordecai never merges. `twoWayDoors`: it merges changes that are green, approved on the exact head, and touch no [one-way path](one-way-paths.md). Setting this is an owner decision. |
 | `conflicts` | `manual`, `resolve` | `manual` | `resolve` lets the integrator repair merge conflicts under the same attempt budget. |
-| `checks.required` | list of check names | `[]` | Added to the built-in list, never replaces it. |
+| `checks.required` | list of check names | `[]` | Enforced by the merge gate in addition to the built-in list. It never replaces the built-in list. |
 | `limits.concurrentChanges` | integer ≥ 1 | `1` | Changes in flight at once. |
 | `limits.concurrentReviews` | integer ≥ 1 | no release default; the code uses 3 | Reviews one run fans out to. |
 | `limits.attemptsPerTask` | integer ≥ 1 | `3` | The repair-round budget per change. See [Round](../factory/CONTEXT.md#round). |

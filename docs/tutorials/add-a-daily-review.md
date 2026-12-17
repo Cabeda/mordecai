@@ -17,6 +17,8 @@ modules:
 
 `{}` means "use this release's defaults": every day at 07:17 UTC, all eight built-in experts (`ux`, `security`, `qa`, `tester`, `devops`, `architecture`, `sre`, `product`), and `publish: digest`.
 
+`dailyReview: {}` under `modules` requires `version: 1` at the top of the file. A legacy `factory.yaml` with a `modules:` key fails with `modules: requires version: 1 at the top of factory.yaml. To convert this file, run \`mordecai sync --migrate\`.` Legacy installs must migrate first. See [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md).
+
 To choose your own schedule, time zone, experts or publishing mode:
 
 ```yaml

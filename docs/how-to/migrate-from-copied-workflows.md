@@ -14,7 +14,19 @@ Run from your repository root:
 mordecai sync --migrate --from v1.5.0
 ```
 
-`--from` takes the Mordecai tag or the full commit SHA that your copies came from. Without it, `sync` uses the pin of an existing `mordecai.yml`, or this package's release. The plan compares each copy with that ref, so a wrong `--from` makes every copy look modified.
+`--from` takes the Mordecai tag or the full commit SHA that your copies came from. The plan compares each copy with that ref, so a wrong `--from` makes every copy look modified. `--from` does not set the pin. The generated caller pins this CLI's release, or the release you choose with `--upgrade TAG` or `--sha`. Without `--from`, `sync` compares against the pin of an existing `mordecai.yml`, or this package's release.
+
+The plan header prints the two refs:
+
+```text
+Caller pins <sha> (<tag>); copies were taken from <from>
+```
+
+When they differ, it also prints `Applying this also upgrades from <from-tag> to <tag>.` Applying the plan then moves your repository to the newer release. Read the release notes between the two before you apply. If you want to stay on the old release, pin it explicitly with the commit of the old tag and a local checkout:
+
+```sh
+mordecai sync --migrate --from v1.5.0 --sha <commit of v1.5.0> --runtime ~/src/mordecai
+```
 
 Pass the commit instead of a tag to skip the tag lookup:
 
@@ -22,7 +34,7 @@ Pass the commit instead of a tag to skip the tag lookup:
 mordecai sync --migrate --sha 0123456789abcdef0123456789abcdef01234567
 ```
 
-`--sha` sets the pin, and the plan uses it as the default `--from`. It does not make the run offline. The commit is still fetched from GitHub. For offline use, pass `--runtime PATH` with a local Mordecai checkout at that commit:
+`--sha` sets the pin. It does not make the run offline. The commit is still fetched from GitHub. For offline use, pass `--runtime PATH` with a local Mordecai checkout at that commit:
 
 ```sh
 mordecai sync --migrate --from v1.5.0 --runtime ~/src/mordecai
@@ -32,6 +44,8 @@ The plan prints one line per file:
 
 ```text
 Migration plan (nothing is committed):
+Caller pins 0123456789ab (v1.6.0); copies were taken from v1.5.0
+Applying this also upgrades from v1.5.0 to v1.6.0.
 
   add       .github/workflows/mordecai.yml
   delete    .github/workflows/factory-reviewer.yml  (identical to the pinned ref; replaced by the pullRequestReview job in mordecai.yml)
