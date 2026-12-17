@@ -3,13 +3,13 @@ Mordecai v1.6.0 · factory.yaml v1
 pullRequestReview  enabled
   Runs on      pull requests opened, updated, reopened or marked ready, from branches in this
                repository (forks are skipped); also every 30 minutes, to catch missed events
-  Identity     not set yet (mordecai init configures it)
+  Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
   Model        opencode-go/muse-ember-1.1-free (release default)
   Publishes    one review comment and a "Factory Review" check per head
   Merges       never. Merges stay with maintainers.
 dailyReview        enabled
   Runs on      every day at 07:17 (UTC), or on demand
-  Identity     not set yet (mordecai init configures it)
+  Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
   Model        opencode-go/muse-ember-1.1-free (release default)
   Experts      ux, architecture, qa, tester, security, devops, sre, product
   Publishes    one issue per finding labelled factory:explored, at most 5 per run, never queued for
@@ -20,7 +20,7 @@ delivery           enabled
                minutes, every 15 minutes, at minutes 2, 17, 32 and 47 of every hour, at minutes 7
                and 37 of every hour, at minutes 23 and 53 of every hour, at minutes 13 and 43 of
                every hour
-  Identity     not set yet (mordecai init configures it)
+  Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
   Model        opencode-go/muse-ember-1.1-free (release default)
   Publishes    Changes on factory/* branches
   Merges       two-way-door Changes that pass review and required checks: CI, Analyze
@@ -30,6 +30,6 @@ delivery           enabled
                database
 operations         enabled
   Runs on      health URL https://convocados.cabeda.dev/api/health every 5 minutes
-  Identity     not set yet (mordecai init configures it)
+  Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
   Recovery     restart-once
   Publishes    health reports; restarts convocados, convocados-scheduler once when a check fails

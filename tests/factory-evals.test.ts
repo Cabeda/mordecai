@@ -401,3 +401,38 @@ describe("the recording gh stub pages like gh api", () => {
     assert.equal(result.stdout, "");
   });
 });
+
+describe("the recording gh stub lists issues like GitHub: open by default, at most 100 a page", () => {
+  const STUB = join(ROOT, "scripts/evals/stubs/gh.mjs");
+  const issues = [
+    ...Array.from({ length: 120 }, (_, index) => ({ number: index + 1, state: "open", title: `open ${index + 1}`, labels: [] })),
+    { number: 500, state: "closed", title: "closed", labels: [] },
+  ];
+  const api = (context: { after: (fn: () => void) => void }, ...args: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "mordecai-stub-"));
+    context.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "state.json"), JSON.stringify({ repo: "eval/repo", issues }));
+    writeFileSync(join(dir, "calls.log"), "");
+    const result = spawnSync(process.execPath, [STUB, "api", ...args], {
+      encoding: "utf8", env: cleanEnv({ FAKE_GH_STATE: join(dir, "state.json"), FAKE_GH_LOG: join(dir, "calls.log") }),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout) as Array<{ number: number; state: string }>;
+  };
+
+  it("lists open issues when no state is asked for", (context) => {
+    const listed = api(context, "repos/eval/repo/issues?per_page=100&page=2");
+    assert.deepEqual(listed.map(({ number }) => number), Array.from({ length: 20 }, (_, index) => 101 + index));
+    assert.ok(listed.every(({ state }) => state === "open"), "the closed issue is not listed");
+    assert.deepEqual(api(context, "repos/eval/repo/issues?state=closed").map(({ number }) => number), [500]);
+    assert.equal(api(context, "repos/eval/repo/issues?state=all&per_page=100&page=2").length, 21);
+  });
+
+  it("never returns more than 100 issues in a page, whatever per_page says", (context) => {
+    assert.equal(api(context, "repos/eval/repo/issues?state=open&per_page=500").length, 100);
+    assert.equal(api(context, "repos/eval/repo/issues?page=1").length, 30);
+    // With --paginate the pages are 100 wide, so 120 open issues take two.
+    const pages = api(context, "--paginate", "--slurp", "repos/eval/repo/issues?state=open&per_page=500") as unknown as Array<unknown[]>;
+    assert.deepEqual(pages.map((page) => page.length), [100, 20]);
+  });
+});

@@ -38,6 +38,7 @@ import * as enrollment from "../onboarding/enrollment.mjs";
 import { registerApp } from "../onboarding/github-app.mjs";
 import { DEFAULT_REPOSITORY, GITHUB_WORKFLOW_PATH } from "../sync/generate.mjs";
 import { main as sync } from "../sync/cli.mjs";
+import { newestRelease } from "../sync/release.mjs";
 
 export const INIT_MODULES = ["pullRequestReview", "dailyReview", "delivery"];
 export const ADOPTION_BRANCH = "mordecai/adopt";
@@ -59,7 +60,7 @@ const USAGE = `Usage: mordecai init [options]
     --organization ORG     register it under an organization
   --model PROVIDER/MODEL   default: ${RELEASE_DEFAULTS.runtime.modelChain[0]}
   --model-key-file PATH    the model provider key; read from a file, never from a flag
-  --runtime-ref TAG        Mordecai release to pin (default: this package's version)
+  --runtime-ref TAG        Mordecai release to pin (default: the newest vX.Y.Z release)
   --rulesets               delivery only: also create the delivery rulesets
   --yes                    do not ask for confirmation
   --dry-run                print the plan and the pull request body; change nothing
@@ -113,14 +114,13 @@ export function modulesYaml(names) {
   return `version: 1\nmodules:\n${names.map((name) => `  ${name}: {}`).join("\n")}\n`;
 }
 
-function packageRef() {
-  const manifest = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8"));
-  return `v${manifest.version}`;
-}
-
-/** Everything `init` would do, without doing it. Throws on an unusable module or model. */
-export function buildPlan({ repo, modules, model = RELEASE_DEFAULTS.runtime.modelChain[0], runtimeRef = packageRef(), rulesets = false }) {
+/**
+ * Everything `init` would do, without doing it. Throws on an unusable module or model.
+ * `keepsFactoryYaml`: the repository already has one, which init keeps and does not add.
+ */
+export function buildPlan({ repo, modules, model = RELEASE_DEFAULTS.runtime.modelChain[0], runtimeRef, rulesets = false, keepsFactoryYaml = false }) {
   if (!modules.length) throw new UsageError("Choose at least one module");
+  if (!runtimeRef) throw new UsageError("buildPlan needs the Mordecai release to pin (runtimeRef)");
   modules = INIT_MODULES.filter((name) => modules.includes(name));
   const yaml = modulesYaml(modules);
   const config = normalizeConfig(parseSimpleYaml(yaml));
@@ -133,9 +133,27 @@ export function buildPlan({ repo, modules, model = RELEASE_DEFAULTS.runtime.mode
     variables: ["FACTORY_APP_ID", "FACTORY_APP_SLUG", "FACTORY_MODEL", "FACTORY_RUNTIME_SHA", "FACTORY_OWNER", "FACTORY_PAUSED=true"],
     labels: delivery ? [...DELIVERY_LABELS] : [],
     rulesets: delivery && rulesets,
-    files: ["factory.yaml", GITHUB_WORKFLOW_PATH],
+    keepsFactoryYaml,
+    files: keepsFactoryYaml ? [GITHUB_WORKFLOW_PATH] : ["factory.yaml", GITHUB_WORKFLOW_PATH],
     branch: ADOPTION_BRANCH,
   };
+}
+
+const KEPT = "factory.yaml exists; init keeps it and does not add it";
+const LEGACY = "factory.yaml is the legacy shape; convert it with `mordecai sync --migrate` first";
+
+/**
+ * What an existing factory.yaml means for this plan: `legacy` (stop), `missing`
+ * (it does not enable a chosen module; stop) or `keep`. Throws when it cannot be parsed.
+ */
+export function judgeExistingConfig(text, plan) {
+  const existing = parseSimpleYaml(text);
+  if (existing?.version !== 1) return { kind: "legacy", message: LEGACY };
+  const missing = plan.modules.filter((name) => !existing.modules || !Object.hasOwn(existing.modules, name) || existing.modules[name] === null);
+  if (missing.length) {
+    return { kind: "missing", message: `${plan.repo} already has a factory.yaml that does not enable ${list(missing)}. Add it under modules, then run \`mordecai sync\`.` };
+  }
+  return { kind: "keep", message: KEPT };
 }
 
 const list = (values) => values.join(", ");
@@ -166,11 +184,15 @@ export async function explainPlan(plan, io = {}, app = {}) {
 export function adoptionBody(plan, explainText, checks) {
   const lines = [
     `## Adopt Mordecai: ${list(plan.modules)}`, "",
-    "This pull request adds the two files Mordecai needs. Nothing runs until it is merged, and the",
+    plan.keepsFactoryYaml
+      ? "This pull request adds the workflow Mordecai needs. Nothing runs until it is merged, and the"
+      : "This pull request adds the two files Mordecai needs. Nothing runs until it is merged, and the",
     "repository stays paused (`FACTORY_PAUSED=true`) until you run `mordecai try`.", "",
     "### What Mordecai will do", "", "```text", explainText.trimEnd(), "```", "",
     "### Files in this pull request", "",
-    "- `factory.yaml`: the modules above and nothing else; every other value comes from the pinned release.",
+    plan.keepsFactoryYaml
+      ? "- `factory.yaml` is already in the repository; this pull request does not touch it."
+      : "- `factory.yaml`: the modules above and nothing else; every other value comes from the pinned release.",
     `- \`${GITHUB_WORKFLOW_PATH}\`: generated by \`mordecai sync\` and pinned to Mordecai ${plan.runtimeRef}. Do not edit it; \`mordecai sync --check\` reports drift.`, "",
     "### Already configured in the repository settings (not in this diff)", "",
     `- Environments: ${list(plan.environments)} (default branch only)`,
@@ -261,13 +283,18 @@ export function detectRepository({ gh = enrollment.gh, origin = gitOrigin } = {}
   throw new DetectionError(`Could not detect the repository (${reason}). Or pass --repo OWNER/REPO.`);
 }
 
-/** Whether `gh auth status` succeeds. Any failure, including a missing gh, means a real run cannot proceed. */
-function ghReady() {
+/**
+ * Whether `gh auth status` succeeds, and the first line gh said when it does not.
+ * Any failure, including a missing gh, means a real run cannot proceed.
+ */
+function ghStatus() {
   try {
     enrollment.gh(["auth", "status"]);
-    return true;
-  } catch {
-    return false;
+    return { ready: true };
+  } catch (error) {
+    const raw = error instanceof enrollment.GhAuthError ? error.raw : String(error?.message ?? "").replace(/^gh \w+ failed:\s*/, "");
+    const said = String(raw ?? "").split("\n").map((line) => line.replace(/\s+/g, " ").trim()).find(Boolean);
+    return { ready: false, said };
   }
 }
 
@@ -337,7 +364,7 @@ async function createAdoptionPullRequest({ repo, branch, plan, writeConfig, sha,
     let diagnostics = "";
     // The tag comment is only honest when the commit was resolved from that tag.
     const code = await sync(["--forge", "github", "--sha", sha, ...(shaIsRef ? ["--upgrade", plan.runtimeRef] : [])], {
-      cwd, stdout: () => {}, stderr: (text) => { diagnostics += text; }, packageTag: () => plan.runtimeRef,
+      cwd, stdout: () => {}, stderr: (text) => { diagnostics += text; },
       git: () => ({ status: 1, stdout: "", stderr: "offline" }),
     });
     if (code !== 0) throw new Error(`mordecai sync failed: ${diagnostics.trim().split("\n")[0]}`);
@@ -416,6 +443,47 @@ function reportStep(out, label, done) {
   out(`  ${done ? "+" : "="} ${label}${done ? "" : " (already present)"}\n`);
 }
 
+/** The release `init` pins when --runtime-ref is not given: the newest vX.Y.Z. */
+function newestReleaseTag(io, err) {
+  let release;
+  try {
+    release = (io.newestRelease ?? newestRelease)({ hint: "pass --runtime-ref TAG" });
+  } catch (error) {
+    throw new DetectionError(error instanceof Error ? error.message : String(error));
+  }
+  err(`pinning ${release.tag} (newest release)\n`);
+  return release.tag;
+}
+
+/**
+ * For a dry run: does the repository already have a factory.yaml, in the working
+ * tree or (when gh can say) on the default branch? Best effort: a lookup that fails says nothing.
+ */
+function existingForPreview({ repo, plan, io, ready, notes }) {
+  const texts = [];
+  const local = join(io.cwd ?? process.cwd(), "factory.yaml");
+  if (existsSync(local)) texts.push(readFileSync(local, "utf8"));
+  if (ready) {
+    try {
+      const remote = enrollment.fileContent(repo, "factory.yaml", enrollment.api(`repos/${repo}`).default_branch);
+      if (remote !== null) texts.push(remote);
+    } catch {
+      // The preview is still useful without it.
+    }
+  }
+  let judged;
+  for (const text of texts) {
+    try {
+      const next = judgeExistingConfig(text, plan);
+      // The most blocking answer wins: legacy, then missing modules, then keep.
+      if (!judged || ["keep", "missing", "legacy"].indexOf(next.kind) > ["keep", "missing", "legacy"].indexOf(judged.kind)) judged = next;
+    } catch (error) {
+      notes.push(`note: factory.yaml could not be read (${error instanceof Error ? error.message : String(error)}); fix it before a real run`);
+    }
+  }
+  return judged;
+}
+
 /** @returns {Promise<number>} exit code */
 export async function main(argv, io = {}) {
   const out = io.stdout ?? ((text) => process.stdout.write(text));
@@ -427,13 +495,18 @@ export async function main(argv, io = {}) {
     if (options.help) { out(USAGE); return 0; }
     const modules = await chooseModules(options, prompter);
     const repo = options.repo ?? (io.defaultRepo ?? defaultRepository)();
-    const plan = buildPlan({ repo, modules, model: options.model, runtimeRef: options.runtimeRef, rulesets: options.rulesets });
+    const runtimeRef = options.runtimeRef ?? newestReleaseTag(io, err);
+    let plan = buildPlan({ repo, modules, model: options.model, runtimeRef, rulesets: options.rulesets });
 
     if (options.dryRun) {
-      const explainText = await explainPlan(plan, io);
       // A dry run changes nothing, but the real run needs a signed-in gh; say so now.
-      const ready = (io.ghReady ?? ghReady)();
-      const notes = ready ? [] : [`gh: not signed in. A real run needs \`gh auth login\` as an administrator of ${repo}.`];
+      const status = (io.ghStatus ?? ghStatus)();
+      const notes = status.ready ? [] : [`gh: not signed in. A real run needs \`gh auth login\` as an administrator of ${repo}.`,
+        ...(status.said ? [`gh said: ${status.said}`] : [])];
+      const existing = existingForPreview({ repo, plan, io, ready: status.ready, notes });
+      if (existing?.kind === "keep") plan = buildPlan({ repo, modules, model: options.model, runtimeRef, rulesets: options.rulesets, keepsFactoryYaml: true });
+      if (existing) notes.push(existing.kind === "legacy" || existing.kind === "missing" ? `note: ${existing.message}` : existing.message);
+      const explainText = await explainPlan(plan, io);
       out(renderPlan(plan, adoptionBody(plan, explainText), { notes }));
       return 0;
     }
@@ -447,17 +520,14 @@ export async function main(argv, io = {}) {
     const existingYaml = enrollment.fileContent(repo, "factory.yaml", branch);
     let writeConfig = true;
     if (existingYaml !== null) {
-      const existing = parseSimpleYaml(existingYaml);
-      if (existing?.version !== 1) {
-        err(`${repo} has a legacy factory.yaml. init never overwrites it; run \`mordecai sync --migrate\` to move to the module configuration.\n`);
+      const existing = judgeExistingConfig(existingYaml, plan);
+      if (existing.kind !== "keep") {
+        err(`${existing.message}\n`);
         return 1;
       }
-      const missing = plan.modules.filter((name) => !existing.modules || !Object.hasOwn(existing.modules, name) || existing.modules[name] === null);
-      if (missing.length) {
-        err(`${repo} already has a factory.yaml that does not enable ${list(missing)}. Add it under modules, then run \`mordecai sync\`.\n`);
-        return 1;
-      }
+      out(`${existing.message}\n`);
       writeConfig = false;
+      plan = buildPlan({ repo, modules, model: options.model, runtimeRef, rulesets: options.rulesets, keepsFactoryYaml: true });
     }
     const adoptionUrl = openAdoptionPullRequest(repo);
     const bootstrap = enrollment.bootstrapFindings(repo);

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { loadConfig } from "../../factory/config.mjs";
 import { GITHUB_WORKFLOW_PATH, GITLAB_CI_PATH } from "../../factory/sync/generate.mjs";
 import { main as sync } from "../../factory/sync/cli.mjs";
-import { EVAL_SHA, EVAL_TAG, fail, pass } from "../lib.mjs";
+import { EVAL_SHA, fail, pass } from "../lib.mjs";
 
 const OLD_TAG = "v1.0.0";
 const NEW_TAG = "v1.1.0";
@@ -23,7 +23,6 @@ async function run(dir, forge, argv) {
     stderr: (text) => { err += text; },
     git: () => ({ status: 1, stdout: "", stderr: "offline" }),
     loadConfig: () => loadConfig(join(dir, "factory.json"), {}),
-    packageTag: () => EVAL_TAG,
   });
   return { code, out, err };
 }

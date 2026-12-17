@@ -15,13 +15,16 @@
  * file is missing, 64 usage error (unknown module or flag), 1 unreadable or
  * invalid configuration.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { env } from "node:process";
-import { isAbsolute, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { customExpertWarnings, findConfig, loadConfig, missingInstructionFiles, NoConfigError } from "../config.mjs";
 import { MODULE_NAMES } from "../modules.mjs";
-import { MODULE_WORKFLOWS } from "../sync/generate.mjs";
+import { BUILTIN_EXPERTS } from "../release-defaults.mjs";
+import { GITHUB_WORKFLOW_PATH, MODULE_WORKFLOWS } from "../sync/generate.mjs";
+import { readExisting } from "../sync/cli.mjs";
+import { describeRelease } from "../sync/release.mjs";
 import { REQUIRED_CHECKS } from "../automerge-eligibility.ts";
 import { DIGEST_LABEL, EXPLORED_LABEL } from "../../daily-review/labels.mjs";
 
@@ -191,7 +194,7 @@ function identityOf(config, { appId, appSlug }, legacy) {
   else if (legacy || fromEnv) slug = login ? login.replace(/\[bot\]$/, "") : null;
   return {
     login: slug ? `${slug}[bot]` : null,
-    text: slug ? `${slug}[bot]` : "not set yet (mordecai init configures it)",
+    text: slug ? `${slug}[bot]` : `not set yet (mordecai init configures it; until then ${login ?? "mordecai-factory[bot]"})`,
     appId: appId ? String(appId) : null,
   };
 }
@@ -212,7 +215,10 @@ function expertsOf(config) {
   const experts = names.map((name) => {
     const entry = custom[name];
     return entry
-      ? { name, source: "custom", instructions: entry.instructions, tools: entry.tools.map(describeTool) }
+      ? {
+          name, source: "custom", instructions: entry.instructions, tools: entry.tools.map(describeTool),
+          ...(BUILTIN_EXPERTS.includes(name) ? { overridesBuiltin: true } : {}),
+        }
       : { name, source: "builtin", instructions: null, tools: [] };
   });
   const used = new Set(experts.flatMap((expert) => expert.tools.map((tool) => tool.name)));
@@ -370,6 +376,10 @@ function renderModule(name, data) {
   if (data.experts) {
     lines.push(...row("Experts", list(data.experts.map((expert) => expert.name))));
     for (const expert of data.experts.filter((entry) => entry.source === "custom")) {
+      if (expert.overridesBuiltin) {
+        lines.push(...row("", `${expert.name}: custom override of the built-in (not executed yet; the built-in runs)`));
+        continue;
+      }
       const tools = expert.tools.length ? `; tools: ${list(expert.tools.map((tool) => tool.name))}` : "";
       lines.push(...row("", `${expert.name}: custom, instructions ${expert.instructions}${tools} ${NOT_RUN}`));
     }
@@ -462,9 +472,24 @@ function parseArgs(argv) {
   return { options };
 }
 
-function releaseVersion() {
-  const file = fileURLToPath(new URL("../../../package.json", import.meta.url));
-  return `v${JSON.parse(readFileSync(file, "utf8")).version}`;
+const RUNTIME_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+
+/**
+ * The release this explanation is about, never from package.json (its version is not kept
+ * in step with the tags): the tag the generated workflow in `cwd` pins, else the exact tag of
+ * the checkout running this command, else `unreleased (<short sha>)`.
+ */
+export function releaseLabel(cwd, runtimeRoot = RUNTIME_ROOT) {
+  const workflow = join(cwd, GITHUB_WORKFLOW_PATH);
+  if (existsSync(workflow)) {
+    try {
+      const tag = readExisting(readFileSync(workflow, "utf8"), "github").tag;
+      if (tag && /^v\d+\.\d+\.\d+$/.test(tag)) return tag;
+    } catch {
+      // An unreadable workflow says nothing about the release.
+    }
+  }
+  return describeRelease(runtimeRoot);
 }
 
 /** As the user named it when relative; relative to the working directory when an absolute file is inside it. */
@@ -515,7 +540,7 @@ export async function main(argv = []) {
     return EX_NO_CONFIG;
   }
   for (const message of customExpertWarnings(config)) process.stderr.write(`warning: ${message}\n`);
-  process.stdout.write(explain(config, { ...options, release: releaseVersion(), configPath }));
+  process.stdout.write(explain(config, { ...options, release: releaseLabel(cwd), configPath }));
   return 0;
 }
 

@@ -12,17 +12,18 @@ Start here:
   try      run the enabled module once on real work (a pull request, a daily preview, one issue)
   explain  what runs, when, with which identity and tools, what it publishes, who merges
   sync     regenerate .github/workflows/mordecai.yml from factory.yaml (--check, --upgrade, --migrate)
-Run \`mordecai <command> --help\` for options.
 
-Lower-level onboarding:
-  register-url [--name NAME] [--no-open] [--dry-run]  open GitHub's pre-filled registration form (URL-parameter template)
-  register [--manifest --name NAME --key-file PATH [--organization ORG]] [--dry-run]  URL template by default; --manifest captures the PEM automatically
-  existing --app-slug SLUG
-  enroll --repo OWNER/REPO [--repo OWNER/REPO] --model PROVIDER/MODEL [--dry-run]
-  enroll --apply --repo OWNER/REPO --model PROVIDER/MODEL --app-id ID --key-file PATH [--model-key-file PATH]
-  doctor --repo OWNER/REPO
-  setup --repo OWNER/REPO
-  activate --repo OWNER/REPO --pilot ISSUE --setup-run RUN_ID
+Lower-level commands (the init/try journeys do not need these):
+  register-url    open GitHub's pre-filled App registration form (--name NAME, --no-open, --dry-run)
+  register        register a GitHub App: the URL template, or --manifest to capture its key (--name NAME, --key-file PATH)
+  existing        print the installation URL of an App you already registered (--app-slug SLUG)
+  enroll          plan, or with --apply enroll, repositories paused (--repo OWNER/REPO (repeatable), --model PROVIDER/MODEL)
+  doctor          check a repository's enrollment and change nothing (--repo OWNER/REPO)
+  setup           run doctor, then dispatch the factory setup check (--repo OWNER/REPO)
+  activate        activate delivery for one pilot issue (--repo OWNER/REPO, --pilot ISSUE, --setup-run RUN_ID)
+  publish-bundle  review a protected delivery candidate and, with --apply, open its draft pull request
+
+Run \`mordecai <command> --help\` for options.
 
 Enrollment uses the signed-in GitHub CLI account. Select each repository
 in GitHub's installation screen. Enrollment starts paused and uses manual merges.`;

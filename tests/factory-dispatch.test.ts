@@ -112,3 +112,24 @@ test("wake.sh treats an empty dispatch target as a hard error before it calls gh
   assert.match(result.stderr, /no dispatch target for factory-/);
   assert.deepEqual(calls, [], "no gh call of any kind");
 });
+
+test("wake.sh exits 1 before any gh call when factory-merge.yml, the last workflow it dispatches, has no target", () => {
+  // dispatch.mjs answers for every workflow but one; each way of failing to answer is refused.
+  for (const [how, body] of [
+    ["exits 1", "process.exit(1);"],
+    ["prints nothing", "process.exit(0);"],
+  ] as const) {
+    const { result, calls } = wake(undefined, undefined, (dir) => {
+      copyFileSync(join(root, "scripts/factory/wake.sh"), join(dir, "wake.sh"));
+      writeFileSync(join(dir, "dispatch.mjs"), [
+        'const [mode, file] = process.argv.slice(2);',
+        `if (file === "factory-merge.yml") { ${body} }`,
+        'console.log(mode === "target" ? file : "");',
+      ].join("\n"));
+      return join(dir, "wake.sh");
+    });
+    assert.equal(result.status, 1, `${how}: ${result.stdout}${result.stderr}`);
+    assert.deepEqual(calls, [], `${how}: no gh call of any kind`);
+    if (how === "prints nothing") assert.match(result.stderr, /no dispatch target for factory-merge\.yml/);
+  }
+});

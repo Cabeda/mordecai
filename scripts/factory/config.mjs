@@ -5,6 +5,7 @@ import { fileURLToPath, URL } from "node:url";
 import { parseSimpleYaml } from "./factory-yaml.mjs";
 import { parseModelChain } from "./model-chain.mjs";
 import { isV1, legacyModules, normalizeConfig } from "./modules.mjs";
+import { BUILTIN_EXPERTS } from "./release-defaults.mjs";
 
 /**
  * Factory configuration, in precedence order (highest first):
@@ -225,16 +226,30 @@ export function findConfig(file, sourceEnv = env, options = {}) {
   return resolveConfigFile(file, sourceEnv, options);
 }
 
+/** What `loadConfig(..., { convertModulesWithoutVersion: true })` records when it adds the missing `version: 1`. */
+export const MODULES_WITHOUT_VERSION = "factory.yaml has modules: without version: 1; the conversion adds version: 1";
+
+function loadV1(raw, sourceEnv) {
+  const config = applyFactoryEnvOverrides(normalizeConfig(raw), sourceEnv);
+  // The modules view reports the effective limits, including env overrides.
+  config.modules.delivery.limits = { ...config.modules.delivery.limits, ...config.limits };
+  return config;
+}
+
+/**
+ * `options.convertModulesWithoutVersion` is for `mordecai sync --migrate` only: a file that has
+ * `modules:` but no `version` is read as the version 1 file its author meant, and the
+ * result carries `conversion` (what the migration will change). Every other caller keeps the rejection.
+ */
 export function loadConfig(file, sourceEnv = env, options = {}) {
   const target = resolveConfigFile(file, sourceEnv, options);
   const text = readFileSync(target, "utf8");
   const extension = extname(String(target)).toLowerCase();
   const raw = extension === ".yaml" || extension === ".yml" ? parseSimpleYaml(text) : JSON.parse(text);
-  if (isV1(raw)) {
-    const config = applyFactoryEnvOverrides(normalizeConfig(raw), sourceEnv);
-    // The modules view reports the effective limits, including env overrides.
-    config.modules.delivery.limits = { ...config.modules.delivery.limits, ...config.limits };
-    return config;
+  if (isV1(raw)) return loadV1(raw, sourceEnv);
+  if (options.convertModulesWithoutVersion === true && raw !== null && typeof raw === "object" && !Array.isArray(raw) &&
+      !Object.hasOwn(raw, "version") && Object.hasOwn(raw, "modules")) {
+    return { ...loadV1({ ...raw, version: 1 }, sourceEnv), conversion: [MODULES_WITHOUT_VERSION], configFile: target };
   }
   // `version` selects the module shape. An absent key, `version:` with no value
   // and `version: 0` / `"0"` are the legacy shape (what a loaded legacy config
@@ -294,14 +309,26 @@ export function missingInstructionFiles(config, root) {
 }
 
 /**
- * Warnings for custom experts that dailyReview.experts selects. Custom experts
- * are validated but not run in this release. Messages are ready to print.
+ * Warnings for custom experts. Custom experts are validated but not run in
+ * this release. A custom expert named like a built-in overrides it by design;
+ * until custom experts run, the built-in still does. Messages are ready to print.
+ *
+ * Only experts the daily review would use are mentioned, and a custom name is
+ * attributed to `dailyReview.experts` only when the file itself lists it there.
  */
 export function customExpertWarnings(config) {
   if (config?.modules?.dailyReview?.enabled !== true) return [];
   const custom = config.customExperts ?? {};
-  return (config.modules.dailyReview.experts ?? [])
-    // A custom definition wins over a built-in of the same name, as explain reports it.
-    .filter((name) => Object.hasOwn(custom, name))
-    .map((name) => `dailyReview.experts: ${name} is a custom expert; custom experts are validated but not run in this release`);
+  const selected = config.modules.dailyReview.experts ?? [];
+  const listed = config.sources?.["modules.dailyReview.experts"] !== "default";
+  const messages = [];
+  for (const name of selected) {
+    if (!Object.hasOwn(custom, name)) continue;
+    if (BUILTIN_EXPERTS.includes(name)) {
+      messages.push(`experts.${name} overrides the built-in ${name} expert; in this release the built-in still runs and ${custom[name].instructions} is not read`);
+    } else if (listed) {
+      messages.push(`dailyReview.experts: ${name} is a custom expert; custom experts are validated but not run in this release`);
+    }
+  }
+  return messages;
 }

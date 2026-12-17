@@ -7,12 +7,12 @@
  * caller replaces it. A modified copy is kept and listed: only the maintainer
  * knows whether the change should survive. The plan never commits anything.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { diffStat, unifiedDiff } from "./diff.mjs";
 import { MODULE_WORKFLOWS } from "./generate.mjs";
+import { defaultGit } from "./release.mjs";
 
 const COPY = /^factory-[A-Za-z0-9._-]+\.ya?ml$/;
 const WORKFLOWS_DIR = ".github/workflows";
@@ -26,10 +26,7 @@ function fileOwners() {
   return owners;
 }
 
-function defaultRun(args, options = {}) {
-  const result = spawnSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...options });
-  return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
-}
+const defaultRun = defaultGit;
 
 /**
  * Reads files as they were at a Mordecai commit via `git show`. With
@@ -73,9 +70,11 @@ export function createGitSource({ runtime, repository, sha, run = defaultRun }) 
  * @param {string} input.cwd consumer repository root
  * @param {{ path: string, text: string }} input.generated the caller `sync` would write
  * @param {object} input.modules the Modules object
- * @param {(file: string) => Promise<string | null>} input.readUpstream the file at the pinned ref
+ * @param {(file: string) => Promise<string | null>} input.readUpstream the file at the compared ref
+ * @param {string} [input.compared] how the plan names that ref: "the --from ref", or "the compared ref" when --from was not given
+ * @param {{ notes: string[], file?: string }} [input.conversion] changes the migration makes to factory.yaml itself
  */
-export async function planMigration({ cwd, generated, modules, readUpstream }) {
+export async function planMigration({ cwd, generated, modules, readUpstream, compared = "the compared ref", conversion }) {
   const owners = fileOwners();
   const directory = join(cwd, WORKFLOWS_DIR);
   const copies = existsSync(directory) ? readdirSync(directory).filter((name) => COPY.test(name)).sort() : [];
@@ -87,7 +86,7 @@ export async function planMigration({ cwd, generated, modules, readUpstream }) {
     const covered = owner !== null && modules[owner]?.enabled === true;
     const base = { file, path: `${WORKFLOWS_DIR}/${file}`, module: owner };
     if (upstream === null) {
-      items.push({ ...base, status: "unknown", action: "keep", reason: "not present in Mordecai at the pinned ref" });
+      items.push({ ...base, status: "unknown", action: "keep", reason: `not present in Mordecai at ${compared}` });
     } else if (upstream === local) {
       items.push(
         covered
@@ -108,7 +107,7 @@ export async function planMigration({ cwd, generated, modules, readUpstream }) {
         ...base,
         status: "modified",
         action: "keep",
-        reason: `locally modified (+${stat.added} -${stat.removed} lines against the pinned ref)`,
+        reason: `locally modified (+${stat.added} -${stat.removed} lines against ${compared})`,
         stat,
         diff: unifiedDiff(upstream, local, { oldLabel: `mordecai/${file}`, newLabel: `local/${file}` }),
       });
@@ -116,7 +115,12 @@ export async function planMigration({ cwd, generated, modules, readUpstream }) {
   }
   const target = join(cwd, generated.path);
   const current = existsSync(target) ? readFileSync(target, "utf8") : null;
+  // factory.yaml has modules: but no version: 1. Only a file this plan can edit by adding a line is edited.
+  const versionless = conversion?.notes?.length > 0 && conversion.file && /\.ya?ml$/.test(conversion.file);
   return {
+    compared,
+    notes: conversion?.notes ?? [],
+    configuration: versionless ? { path: relative(cwd, conversion.file) || conversion.file, action: "add-version" } : null,
     workflow: {
       path: generated.path,
       text: generated.text,
@@ -128,10 +132,11 @@ export async function planMigration({ cwd, generated, modules, readUpstream }) {
 }
 
 export function renderPlan(plan, { notes = [] } = {}) {
-  const lines = ["Migration plan (nothing is committed):", ...notes, ""];
+  const lines = ["Migration plan (nothing is committed):", ...notes, ...plan.notes, ""];
+  if (plan.configuration) lines.push(`  update    ${plan.configuration.path}  (adds version: 1)`);
   lines.push(`  ${plan.workflow.action.padEnd(9)} ${plan.workflow.path}`);
   for (const item of plan.items.filter((entry) => entry.action === "delete")) {
-    lines.push(`  delete    ${item.path}  (identical to the pinned ref; ${item.reason})`);
+    lines.push(`  delete    ${item.path}  (identical to ${plan.compared}; ${item.reason})`);
   }
   if (plan.items.length === 0) lines.push("", "No copied factory-*.yml workflows found.");
   if (plan.needsDecision.length > 0) {
@@ -144,6 +149,11 @@ export function renderPlan(plan, { notes = [] } = {}) {
 /** Write the caller and delete identical copies. Returns what it did. */
 export function applyPlan(plan, { cwd }) {
   const done = [];
+  if (plan.configuration) {
+    const target = join(cwd, plan.configuration.path);
+    writeFileSync(target, `version: 1\n${readFileSync(target, "utf8")}`);
+    done.push(`updated ${plan.configuration.path} (added version: 1)`);
+  }
   if (plan.workflow.action !== "unchanged") {
     const target = join(cwd, plan.workflow.path);
     mkdirSync(dirname(target), { recursive: true });

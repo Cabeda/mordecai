@@ -26,7 +26,7 @@ async function adoptedDirectory(context: { after: (fn: () => void) => void }, ya
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "factory.yaml"), yaml);
   const code = await sync(["--forge", "github", "--sha", SHA], {
-    cwd: dir, stdout: () => {}, stderr: () => {}, packageTag: () => "v1.6.0", git: () => ({ status: 1, stdout: "", stderr: "" }),
+    cwd: dir, stdout: () => {}, stderr: () => {}, git: () => ({ status: 1, stdout: "", stderr: "" }),
   });
   assert.equal(code, 0);
   return dir;

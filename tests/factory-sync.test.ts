@@ -16,6 +16,7 @@ import {
   gitlabSchedules,
 } from "../scripts/factory/sync/generate.mjs";
 import { planMigration } from "../scripts/factory/sync/migrate.mjs";
+import { uncheckedNote as unchecked, writeCallableWorkflows } from "./fixtures/callable.ts";
 import { cleanEnv } from "./fixtures/clean-env.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -343,7 +344,6 @@ function harness(cwd: string, enabled: string[], extra: Record<string, unknown> 
     stdout: (text: string) => out.push(text),
     stderr: (text: string) => err.push(text),
     loadConfig: () => ({ modules: modules(enabled, overrides) }),
-    packageTag: () => "v1.6.0",
     git: (args: string[]) => {
       gitCalls.push(args);
       return { status: 1, stdout: "", stderr: "no network in tests" };
@@ -367,8 +367,8 @@ test("sync writes the file once, then reports it up to date", async () => {
     const written = readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8");
     // --sha names no tag: a `# <tag>` comment must name a tag that points at the commit, and none was looked up.
     assert.equal(written, githubWorkflow(modules(["pullRequestReview"]), { sha: SHA }));
-    assert.match(first.out(), /^--- \/dev\/null\n\+\+\+ b\/\.github\/workflows\/mordecai\.yml\n/);
-    assert.match(first.out(), /wrote \.github\/workflows\/mordecai\.yml/);
+    // A write says what it did in one line; the diff is for --dry-run and --check.
+    assert.equal(first.out(), `wrote .github/workflows/mordecai.yml (new file, ${written.split("\n").length - 1} lines)\n`);
 
     const second = harness(dir, ["pullRequestReview"]);
     assert.equal(await main(["--forge", "github"], second.io), 0);
@@ -509,6 +509,7 @@ test("tags resolve in the --runtime checkout before the network", async () => {
     };
     git("init", "--quiet");
     writeFileSync(join(runtime, "f"), "x");
+    writeCallableWorkflows(runtime);
     git("add", ".");
     git("commit", "--quiet", "-m", "one");
     git("tag", "-a", "v7.1.0", "-m", "annotated");
@@ -532,9 +533,10 @@ test("tags resolve in the --runtime checkout before the network", async () => {
 
     const fresh = scratch();
     try {
-      const byDefault = harness(fresh, ["pullRequestReview"], { git: real, packageTag: () => "v7.1.0" });
+      const byDefault = harness(fresh, ["pullRequestReview"], { git: real });
       assert.equal(await main(["--forge", "github", "--runtime", runtime], byDefault.io), 0);
-      assert.match(readFileSync(join(fresh, ".github/workflows/mordecai.yml"), "utf8"), new RegExp(`@${head} # v7\\.1\\.0`));
+      assert.match(readFileSync(join(fresh, ".github/workflows/mordecai.yml"), "utf8"), new RegExp(`@${head} # v7\\.2\\.0`));
+      assert.equal(byDefault.err(), "pinning v7.2.0 (newest release)\n");
     } finally {
       rmSync(fresh, { recursive: true, force: true });
     }
@@ -586,14 +588,56 @@ test("the pin is never floating: --upgrade resolves a tag to a SHA, peeled tag f
   }
 });
 
-test("without a file or --sha the pin comes from package.json's version, resolved to a SHA", async () => {
+// ---- H1: the default pin is the newest release tag, never package.json ----
+
+const TAGS_OUTPUT = [
+  `${SHA}\trefs/tags/v1.9.0`,
+  `${SHA2}\trefs/tags/v1.22.0`,
+  `${SHA}\trefs/tags/v1.22.0^{}`,
+  `${SHA2}\trefs/tags/v1.21.0`,
+  `${SHA2}\trefs/tags/v2.0.0-rc1`,
+  `${SHA2}\trefs/tags/nightly`,
+  "",
+].join("\n");
+
+test("without a file, --sha or --upgrade the pin is the newest vX.Y.Z tag on the remote, peeled, and says so", async () => {
   const dir = scratch();
   try {
+    const calls: string[][] = [];
     const run = harness(dir, ["pullRequestReview"], {
-      git: (args: string[]) => ({ status: 0, stdout: args[2] === "refs/tags/v1.6.0^{}" ? `${SHA}\trefs/tags/v1.6.0^{}\n` : "", stderr: "" }),
+      git: (args: string[]) => {
+        calls.push(args);
+        return { status: 0, stdout: args[0] === "ls-remote" ? TAGS_OUTPUT : "", stderr: "" };
+      },
     });
     assert.equal(await main(["--forge", "github"], run.io), 0);
-    assert.match(readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"), new RegExp(`@${SHA} # v1\\.6\\.0`));
+    // v1.22.0 beats v1.9.0 numerically (not by name), prereleases and non-release tags are ignored, and the peeled commit is used.
+    assert.match(readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"), new RegExp(`@${SHA} # v1\\.22\\.0`));
+    assert.equal(run.err(), `pinning v1.22.0 (newest release)\n${unchecked(`v1.22.0 (${SHA})`)}`);
+    assert.deepEqual(calls.filter((args) => args[0] === "ls-remote"), [["ls-remote", "--tags", "https://github.com/Cabeda/mordecai"]]);
+    // The package version is not consulted: the repository's own package.json says 1.6.0.
+    assert.doesNotMatch(readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"), /v1\.6\.0/);
+
+    // A pin in the file is kept without a lookup or a message.
+    const again = harness(dir, ["pullRequestReview"]);
+    assert.equal(await main(["--forge", "github"], again.io), 0);
+    assert.equal(again.err(), unchecked(`v1.22.0 (${SHA})`), "only the unchecked-pin note, no release message");
+    assert.equal(again.gitCalls.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failed release lookup says how to pin by hand and writes nothing", async () => {
+  const dir = scratch();
+  try {
+    const run = harness(dir, ["pullRequestReview"]);
+    assert.equal(await main(["--forge", "github"], run.io), 2);
+    assert.match(run.err(), /could not look up the newest Mordecai release: git ls-remote https:\/\/github\.com\/Cabeda\/mordecai failed: no network in tests; pass --upgrade TAG or --sha SHA/);
+    assert.equal(existsSync(join(dir, ".github/workflows/mordecai.yml")), false);
+    const none = harness(dir, ["pullRequestReview"], { git: () => ({ status: 0, stdout: `${SHA}\trefs/tags/nightly\n`, stderr: "" }) });
+    assert.equal(await main(["--forge", "github"], none.io), 2);
+    assert.match(none.err(), /no vX\.Y\.Z release tag was found/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -734,10 +778,10 @@ test("migrate plans: identical copies of enabled modules go, modified and unmana
     assert.equal(await main(["--migrate", "--forge", "github", "--sha", SHA], run.io), 0);
     const out = run.out();
     assert.match(out, /^  add       \.github\/workflows\/mordecai\.yml$/m);
-    assert.match(out, /^  delete    \.github\/workflows\/factory-reviewer\.yml  \(identical to the pinned ref; replaced by the pullRequestReview job/m);
+    assert.match(out, /^  delete    \.github\/workflows\/factory-reviewer\.yml  \(identical to the compared ref; replaced by the pullRequestReview job/m);
     assert.match(out, /keep      \.github\/workflows\/factory-janitor\.yml  \(locally modified \(\+1 -1 lines/);
     assert.match(out, /keep      \.github\/workflows\/factory-issue\.yml  \(module delivery is disabled in factory\.yaml/);
-    assert.match(out, /keep      \.github\/workflows\/factory-setup\.yml  \(not present in Mordecai at the pinned ref\)/);
+    assert.match(out, /keep      \.github\/workflows\/factory-setup\.yml  \(not present in Mordecai at the compared ref\)/);
     assert.doesNotMatch(out, /ci\.yml/);
     assert.match(out, /This was a plan/);
 
@@ -806,13 +850,16 @@ test("migrate reads the pinned files from a git checkout", async () => {
     git("init", "--quiet");
     mkdirSync(join(runtime, ".github/workflows"), { recursive: true });
     cpSync(join(fixtures, "migrate/upstream"), join(runtime, ".github/workflows"), { recursive: true });
+    // Only the reviewer is called by this config; the consumer's copy gets the same trigger so it still matches upstream.
+    writeCallableWorkflows(runtime, { only: ["factory-reviewer.yml"] });
+    writeCallableWorkflows(dir, { only: ["factory-reviewer.yml"] });
     git("add", ".");
     git("commit", "--quiet", "-m", "pin");
     const sha = git("rev-parse", "HEAD");
     const run = harness(dir, ["pullRequestReview"], { git: realGit });
     assert.equal(await main(["--migrate", "--forge", "github", "--sha", sha, "--runtime", runtime], run.io), 0);
     assert.match(run.out(), /delete    \.github\/workflows\/factory-reviewer\.yml/);
-    assert.match(run.out(), /factory-setup\.yml  \(not present in Mordecai at the pinned ref\)/);
+    assert.match(run.out(), /factory-setup\.yml  \(not present in Mordecai at the compared ref\)/);
 
     const missing = harness(dir, ["pullRequestReview"], { git: realGit });
     assert.equal(await main(["--migrate", "--forge", "github", "--sha", SHA, "--runtime", runtime], missing.io), 2);

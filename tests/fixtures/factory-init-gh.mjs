@@ -14,8 +14,21 @@ const argv = process.argv.slice(2);
 const state = JSON.parse(readFileSync(stateFile, "utf8"));
 const save = () => writeFileSync(stateFile, JSON.stringify(state));
 const flag = (name) => { const at = argv.indexOf(name); return at >= 0 ? argv[at + 1] : undefined; };
-const print = (value) => process.stdout.write(`${typeof value === "string" ? value : JSON.stringify(value)}\n`);
 const fail = (message) => { process.stderr.write(`${message}\n`); process.exit(1); };
+// --jq / -q: only `.field` and `.[N].field` exist here; any other expression fails loudly rather than being ignored.
+const jq = flag("--jq") ?? flag("-q");
+const project = (value) => {
+  if (jq === undefined) return value;
+  const direct = /^\.([A-Za-z_]\w*)$/.exec(jq);
+  const indexed = /^\.\[(\d+)\]\.([A-Za-z_]\w*)$/.exec(jq);
+  if (direct) return value?.[direct[1]] ?? null;
+  if (indexed) return value?.[Number(indexed[1])]?.[indexed[2]] ?? null;
+  return fail(`fake gh: unsupported --jq expression ${JSON.stringify(jq)} (only .field and .[N].field)`);
+};
+const print = (value) => {
+  const shown = project(value);
+  process.stdout.write(`${typeof shown === "string" ? shown : JSON.stringify(shown)}\n`);
+};
 const notFound = () => fail("gh: Not Found (HTTP 404)");
 const stdin = () => { try { return readFileSync(0, "utf8"); } catch { return ""; } };
 appendFileSync(logFile, `${JSON.stringify(argv)}\n`);

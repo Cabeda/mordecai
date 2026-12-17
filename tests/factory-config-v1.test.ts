@@ -682,3 +682,20 @@ test("a runtime checked out inside the consumer reads the consumer's factory.yam
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { version: 1, schedule: "5 4 * * 2", enabled: true });
 });
+
+test("top-level unknown keys are reported in the same pass as module and section errors", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-one-pass-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const raw = v1({
+    bogus: 1, identity: "x", owner: "not a login",
+    modules: { delivery: { intake: "sometimes" }, pullRequestReview: { skils: [] } },
+    experts: { architecture: {} }, overrides: { roles: { nope: {} } },
+  });
+  const paths = issuesOf(raw).map((issue: { path: string }) => issue.path);
+  assert.deepEqual(paths, ["bogus", "identity", "owner", "experts.architecture.instructions", "modules.pullRequestReview.skils", "modules.delivery.intake", "overrides.roles.nope"]);
+  // The loader prints every one of them, not the first.
+  writeFileSync(join(dir, "factory.yaml"), "version: 1\nbogus: 1\nmodules:\n  delivery:\n    intake: sometimes\n  pullRequestReview:\n    skils: []\n");
+  assert.throws(() => load(join(dir, "factory.yaml")), (error: Error) =>
+    error.message.split("\n").length === 3 && /^bogus: unknown key/.test(error.message) &&
+    /modules\.pullRequestReview\.skils: unknown key .*did you mean "skills"/.test(error.message) && /modules\.delivery\.intake: expected one of/.test(error.message));
+});

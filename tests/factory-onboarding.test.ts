@@ -280,10 +280,34 @@ test("each lower-level command answers --help with its own usage, and only the b
   for (const command of ["register-url", "register", "existing", "enroll", "doctor", "setup", "activate"]) {
     const text = help(command, "--help");
     assert.ok(text.startsWith(`Usage: mordecai ${command}`), `${command}: ${text.split("\n")[0]}`);
-    assert.doesNotMatch(text, /Start here:|Lower-level onboarding:/, command);
+    assert.doesNotMatch(text, /Start here:|Lower-level commands/, command);
   }
   assert.match(help("doctor", "--help"), /--repo OWNER\/REPO/);
   for (const args of [["--help"], [], ["nonsense", "--help"]]) {
     assert.match(help(...args), /^Mordecai\n\nStart here:/, JSON.stringify(args));
+  }
+});
+
+test("the top-level help names the lower-level block, describes every command in one line, and shows --repo once", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  for (const args of [["--help"], []]) {
+    const result = spawnSync(process.execPath, [join(root, "bin/mordecai.mjs"), ...args], { cwd: root, encoding: "utf8", env: cleanEnv() });
+    assert.equal(result.status, 0, result.stderr);
+    const text = result.stdout;
+    assert.match(text, /^Lower-level commands \(the init\/try journeys do not need these\):$/m);
+    assert.doesNotMatch(text, /Lower-level onboarding/);
+    const commands: [string, string][] = [
+      ["init", "connect a GitHub App"], ["try", "run the enabled module once"], ["explain", "what runs"], ["sync", "regenerate"],
+      ["register-url", "open GitHub's pre-filled"], ["register", "register a GitHub App"], ["existing", "print the installation URL"],
+      ["enroll", "plan, or with --apply enroll"], ["doctor", "check a repository's enrollment"], ["setup", "run doctor"],
+      ["activate", "activate delivery"], ["publish-bundle", "review a protected delivery candidate"],
+    ];
+    for (const [name, description] of commands) {
+      const lines = text.split("\n").filter((line) => new RegExp(`^  ${name} {2,}\\S`).test(line));
+      assert.equal(lines.length, 1, `${name}: exactly one line`);
+      assert.ok(lines[0].includes(description), `${name}: ${lines[0]}`);
+    }
+    assert.equal(text.match(/--repo OWNER\/REPO \(repeatable\)/g)?.length, 1);
+    assert.equal(text.match(/--repo OWNER\/REPO/g)?.length, 4, "enroll, doctor, setup and activate name it once each");
   }
 });

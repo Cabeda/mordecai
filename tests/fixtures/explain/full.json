@@ -14,7 +14,7 @@
       ],
       "identity": {
         "login": null,
-        "text": "not set yet (mordecai init configures it)",
+        "text": "not set yet (mordecai init configures it; until then mordecai-factory[bot])",
         "appId": null
       },
       "model": {
@@ -40,7 +40,7 @@
       "timezone": "Europe/Lisbon",
       "identity": {
         "login": null,
-        "text": "not set yet (mordecai init configures it)",
+        "text": "not set yet (mordecai init configures it; until then mordecai-factory[bot])",
         "appId": null
       },
       "model": {
@@ -59,7 +59,8 @@
               "host": "catalog.internal.example",
               "secret": "SERVICE_CATALOG_TOKEN"
             }
-          ]
+          ],
+          "overridesBuiltin": true
         },
         {
           "name": "security",
@@ -111,7 +112,7 @@
       "intake": "advise",
       "identity": {
         "login": null,
-        "text": "not set yet (mordecai init configures it)",
+        "text": "not set yet (mordecai init configures it; until then mordecai-factory[bot])",
         "appId": null
       },
       "model": {
@@ -149,7 +150,7 @@
       "recovery": "report",
       "identity": {
         "login": null,
-        "text": "not set yet (mordecai init configures it)",
+        "text": "not set yet (mordecai init configures it; until then mordecai-factory[bot])",
         "appId": null
       },
       "publishes": "health reports; apps are never restarted"

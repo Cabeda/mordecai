@@ -13,7 +13,7 @@
  *   gh pr diff N --repo R                     state.diff
  *   gh pr comment N --repo R --body TEXT      appends a comment by state.commentAuthor
  *   gh api --method POST repos/R/check-runs -f k=v ...   records a check run
- *   gh api [--paginate [--slurp]] repos/R/issues?...   issues of the state (state filter, paging). Like gh:
+ *   gh api [--paginate [--slurp]] repos/R/issues?...   issues of the state (state filter, default open; paging, at most 100 per page). Like gh:
  *                                             without --paginate one page (page/per_page, default 30); with it
  *                                             every page from `page` on, printed one array per page, or with
  *                                             --slurp as one array of the page arrays. --slurp alone is an error.
@@ -103,9 +103,10 @@ if (group === "pr" && action === "view") {
     out({ id: state.checkRuns.length });
   } else if (method === "GET" && /^repos\/[^/]+\/[^/]+\/issues\?/.test(route)) {
     const url = new URL(`https://stub/${route}`);
-    const want = url.searchParams.get("state");
+    // Like GitHub: no state means open, and a page holds at most 100.
+    const want = url.searchParams.get("state") ?? "open";
     const first = Number(url.searchParams.get("page") ?? 1);
-    const per = Number(url.searchParams.get("per_page") ?? 30);
+    const per = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
     const rows = (state.issues ?? []).filter((issue) => want === "all" || issue.state === want);
     const pages = [];
     for (let page = first; ; page += 1) {

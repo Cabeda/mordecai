@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, describe, it } from "node:test";
 import { loadConfig } from "../scripts/factory/config.mjs";
-import { describeCron, explain, schedulesOf } from "../scripts/factory/cli/explain.mjs";
+import { describeCron, explain, releaseLabel, schedulesOf } from "../scripts/factory/cli/explain.mjs";
 import { githubWorkflow, MODULE_WORKFLOWS } from "../scripts/factory/sync/generate.mjs";
 import { DIGEST_LABEL, EXPLORED_LABEL } from "../scripts/daily-review/labels.mjs";
 import * as publisher from "../scripts/daily-review/lib.mjs";
@@ -153,16 +153,26 @@ describe("mordecai explain", () => {
   });
   it("marks custom experts and tools as validated but not executed", () => {
     const text = render(FULL).replace(/\s+/g, " ");
-    assert.equal(text.match(/\(validated, not executed yet\)/g)?.length, 2);
+    // The tool row. The expert in the example is named like a built-in, so it is an override, not a custom row.
+    assert.equal(text.match(/\(validated, not executed yet\)/g)?.length, 1);
     assert.equal(text.match(/Custom experts and tools are validated but not run in this release\./g)?.length, 1);
     assert.doesNotMatch(render(REVIEW_ONLY), /validated/);
+  });
+  it("says a custom expert named like a built-in overrides it, and that the built-in still runs", () => {
+    const text = render(FULL).replace(/\s+/g, " ");
+    assert.ok(text.includes("architecture: custom override of the built-in (not executed yet; the built-in runs)"), text);
+    assert.doesNotMatch(text, /architecture: custom, instructions/);
+    const json = JSON.parse(render(FULL, { json: true }));
+    assert.deepEqual(json.modules.dailyReview.experts.map((expert: any) => [expert.name, expert.source, expert.overridesBuiltin]), [
+      ["architecture", "custom", true], ["security", "builtin", undefined], ["qa", "builtin", undefined],
+    ]);
   });
 });
 
 describe("mordecai explain wording", () => {
   it("never names the variable when the identity is not set yet", () => {
     for (const text of [render(REVIEW_ONLY), explain(loadConfig(REVIEW_ONLY, {}), { release: RELEASE, json: true })]) {
-      assert.match(text, /not set yet \(mordecai init configures it\)/);
+      assert.match(text, /not set yet \(mordecai init configures it; until then mordecai-factory\[bot\]\)/);
       assert.doesNotMatch(text, /FACTORY_APP_SLUG/);
     }
   });
@@ -197,7 +207,8 @@ describe("mordecai explain CLI", () => {
   it("reads FACTORY_CONFIG and exits 0", () => {
     const result = run([]);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /^Mordecai v\d+\.\d+\.\d+ · factory\.yaml v1\n/);
+    assert.match(result.stdout, /^Mordecai (?:v\d+\.\d+\.\d+|unreleased(?: \([0-9a-f]+\))?) · factory\.yaml v1\n/);
+    assert.doesNotMatch(result.stdout, /Mordecai v1\.6\.0/, "package.json's version is not the release");
   });
   it("fails with exit 2 when there is no factory.yaml here, never describing Mordecai's own", () => {
     const dir = mkdtempSync(join(tmpdir(), "explain-empty-"));
@@ -228,9 +239,9 @@ describe("mordecai explain CLI", () => {
     writeFileSync(join(dir, ".github/mordecai/architecture.md"), "# architecture\n");
     const again = explainHere();
     assert.equal(again.status, 0, again.stderr);
-    assert.match(again.stdout, /^Mordecai v[\d.]+ · factory\.yaml v1\nConfig: factory\.yaml\n/);
-    // architecture is selected and defined by the file: it is a custom expert, validated but not run.
-    assert.equal(again.stderr, "warning: dailyReview.experts: architecture is a custom expert; custom experts are validated but not run in this release\n");
+    assert.match(again.stdout, /^Mordecai \S+(?: \(\w+\))? · factory\.yaml v1\nConfig: factory\.yaml\n/);
+    // architecture is defined by the file with a built-in's name: an override, and the built-in still runs.
+    assert.equal(again.stderr, "warning: experts.architecture overrides the built-in architecture expert; in this release the built-in still runs and .github/mordecai/architecture.md is not read\n");
   });
   it("exits 64 and lists the modules for an unknown module", () => {
     const result = run(["--module", "nope"]);
@@ -253,5 +264,70 @@ describe("mordecai explain CLI", () => {
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /^Cannot read .*tests\/fixtures\/explain\/missing\.yaml: ENOENT/);
     assert.doesNotMatch(missing.stderr, /factory\.yaml/);
+  });
+});
+
+describe("mordecai explain names the release by tag, never by package.json", () => {
+  const SHA = "ab".repeat(20);
+  const git = (cwd: string, ...args: string[]) => {
+    const result = spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8", env: cleanEnv() });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const scratch = (context: { after: (fn: () => void) => void }) => {
+    const dir = mkdtempSync(join(tmpdir(), "explain-release-"));
+    context.after(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+  };
+  /** A Mordecai checkout whose package.json says 9.9.9, which no output may mention. */
+  const runtime = (context: { after: (fn: () => void) => void }, tag?: string) => {
+    const dir = scratch(context);
+    git(dir, "init", "--quiet");
+    writeFileSync(join(dir, "package.json"), '{"version":"9.9.9"}\n');
+    git(dir, "add", ".");
+    git(dir, "commit", "--quiet", "-m", "c");
+    if (tag) git(dir, "tag", tag);
+    return dir;
+  };
+  const consumer = (context: { after: (fn: () => void) => void }, comment: string) => {
+    const dir = scratch(context);
+    mkdirSync(join(dir, ".github/workflows"), { recursive: true });
+    const text = githubWorkflow(loadConfig(REVIEW_ONLY, {}).modules, { sha: SHA });
+    writeFileSync(join(dir, ".github/workflows/mordecai.yml"), text.replace(`@${SHA}`, `@${SHA}${comment}`));
+    writeFileSync(join(dir, "factory.yaml"), readFileSync(REVIEW_ONLY, "utf8"));
+    return dir;
+  };
+
+  it("is the tag the generated workflow pins, whatever the running checkout is", (context) => {
+    assert.equal(releaseLabel(consumer(context, " # v1.22.0"), runtime(context, "v2.0.0")), "v1.22.0");
+    // A comment that is not a release tag says nothing; the checkout answers.
+    assert.equal(releaseLabel(consumer(context, " # main"), runtime(context, "v2.0.0")), "v2.0.0");
+  });
+
+  it("is the exact tag of the running checkout when the workflow names none, else unreleased (<short sha>)", (context) => {
+    const empty = scratch(context);
+    assert.equal(releaseLabel(empty, runtime(context, "v2.0.0")), "v2.0.0");
+    const untagged = runtime(context);
+    assert.equal(releaseLabel(empty, untagged), `unreleased (${git(untagged, "rev-parse", "--short", "HEAD")})`);
+    // A tag on an older commit is not an exact match for HEAD.
+    const behind = runtime(context, "v1.0.0");
+    writeFileSync(join(behind, "f"), "x");
+    git(behind, "add", ".");
+    git(behind, "commit", "--quiet", "-m", "later");
+    assert.match(releaseLabel(empty, behind), /^unreleased \([0-9a-f]+\)$/);
+    // Not a git checkout at all (an installed copy).
+    assert.equal(releaseLabel(empty, scratch(context)), "unreleased");
+  });
+
+  it("prints that release in the header of the CLI", (context) => {
+    const dir = consumer(context, " # v1.22.0");
+    const result = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], { encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^Mordecai v1\.22\.0 · factory\.yaml v1\n/);
+    const bare = scratch(context);
+    writeFileSync(join(bare, "factory.yaml"), readFileSync(REVIEW_ONLY, "utf8"));
+    const unpinned = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], { encoding: "utf8", cwd: bare, env: cleanEnv({ FACTORY_CONFIG: undefined }) });
+    assert.doesNotMatch(unpinned.stdout, /v1\.6\.0/);
+    assert.match(unpinned.stdout, /^Mordecai (?:v\d+\.\d+\.\d+|unreleased(?: \([0-9a-f]+\))?) · /);
   });
 });

@@ -10,11 +10,10 @@
  * `io` exists so tests run offline: every side effect (config, git, network,
  * output) can be replaced.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { env as processEnv } from "node:process";
-import { unifiedDiff } from "./diff.mjs";
+import { diffStat, unifiedDiff } from "./diff.mjs";
 import {
   DEFAULT_CI_WORKFLOWS,
   DEFAULT_GITLAB_HOST,
@@ -31,6 +30,7 @@ import {
 } from "./generate.mjs";
 import { customExpertWarnings, findConfig, loadConfig, missingInstructionFiles } from "../config.mjs";
 import { applyPlan, createGitSource, planMigration, renderPlan } from "./migrate.mjs";
+import { COMMIT as SHA, defaultGit, newestRelease } from "./release.mjs";
 
 
 const USAGE = `Usage: mordecai sync [options]
@@ -38,21 +38,23 @@ const USAGE = `Usage: mordecai sync [options]
   --check                   exit 1 and print the diff when the generated file is out of date
   --dry-run                 print the diff, write nothing
   --forge github|gitlab     default: detected from \`git remote get-url origin\`
-  --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA)
+  --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA); refuses an older release than the current pin
+  --allow-downgrade         with --upgrade: allow a release older than the current pin
   --sha SHA                 pin this commit (no tag lookup; with --migrate also pass --runtime to stay offline)
   --ci-workflow NAME        name of your CI workflow, for the delivery heartbeat (repeatable)
   --release-workflow NAME   name of your release workflow, for operations (repeatable)
-  --runtime PATH            a Mordecai checkout: tags (--upgrade, --from) resolve there before the network
+  --runtime PATH            a Mordecai checkout: tags (--upgrade, --from, the newest release) resolve there before the network
   --force                   write mordecai.yml even though copied factory-*.yml workflows exist
   --yes                     write even though modules enabled in the current mordecai.yml are no longer enabled in factory.yaml
   --migrate                 plan the move from copied factory-*.yml workflows
     --apply                 with --migrate: write the caller and delete identical copies
-    --from TAG|SHA          with --migrate: the Mordecai ref the copies were taken from (default: the pin)
+    --from TAG|SHA          with --migrate: the Mordecai ref the copies were taken from (default: compare against the pin)
+
+Without a pin in the file, --sha or --upgrade, sync pins the newest vX.Y.Z release.
 `;
 
-const SHA = /^[0-9a-f]{40}$/;
 const TAG = /^[A-Za-z0-9._-]+$/;
-const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--force", "--yes", "--help"]);
+const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--force", "--yes", "--allow-downgrade", "--help"]);
 const VALUE_FLAGS = new Set(["--forge", "--upgrade", "--sha", "--runtime", "--from", "--ci-workflow", "--release-workflow"]);
 
 class UsageError extends Error {}
@@ -81,19 +83,10 @@ export function parseArgs(argv) {
     throw new UsageError("--apply only exists with --migrate. GitLab pipeline schedules are not created by sync; run the printed glab commands yourself.");
   }
   if (options.from && !options.migrate) throw new UsageError("--from only applies with --migrate");
+  if (options.allowDowngrade && options.upgrade === undefined) throw new UsageError("--allow-downgrade only applies with --upgrade");
   if (options.check && options.migrate) throw new UsageError("--check cannot be combined with --migrate");
   if (options.upgrade !== undefined && options.migrate) throw new UsageError("--upgrade cannot be combined with --migrate");
   return options;
-}
-
-function defaultGit(args, options = {}) {
-  const result = spawnSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...options });
-  return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
-}
-
-function packageTag() {
-  const manifest = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8"));
-  return `v${manifest.version}`;
 }
 
 /**
@@ -184,7 +177,9 @@ function resolvePin(options, existing, git, io, err) {
   if (options.upgrade) {
     // The caller says which commit the tag is; with a checkout we can check it.
     if (options.sha && options.runtime) verified(options.sha);
-    return { ...existing, tag: options.upgrade, sha: options.sha ?? resolveTag(git, repository, options.upgrade, options.runtime) };
+    const sha = options.sha ?? resolveTag(git, repository, options.upgrade, options.runtime);
+    if (!options.allowDowngrade) refuseDowngrade({ git, options, existing, sha, err });
+    return { ...existing, tag: options.upgrade, sha };
   }
   let sha;
   let tag;
@@ -195,11 +190,54 @@ function resolvePin(options, existing, git, io, err) {
   } else if (existing.sha) {
     ({ sha, tag } = existing);
   } else {
-    tag = (io.packageTag ?? packageTag)();
-    sha = resolveTag(git, repository, tag, options.runtime);
+    // Never package.json: its version is not kept in step with the release tags.
+    const release = (io.newestRelease ?? newestRelease)({ git, repository, runtime: options.runtime });
+    err(`pinning ${release.tag} (newest release)\n`);
+    ({ tag, sha } = release);
   }
   if (options.runtime && (options.sha || existing.sha)) tag = tagPointingAt(git, options.runtime, sha, tag);
   return { ...existing, sha, tag };
+}
+
+/**
+ * The generated caller only works against a release whose workflows accept
+ * `workflow_call`; older releases (everything before modular adoption) don't.
+ * With a checkout, refuse such a pin. Without one, say it was not checked.
+ */
+function assertCallable({ git, runtime, pin, modules, err }) {
+  const files = [...new Set(Object.entries(MODULE_WORKFLOWS)
+    .filter(([name]) => modules[name]?.enabled === true || (name === "pullRequestReview" && modules.delivery?.enabled === true))
+    .flatMap(([, definitions]) => definitions.map((definition) => definition.file)))];
+  const label = pin.tag ? `${pin.tag} (${pin.sha})` : pin.sha;
+  if (!runtime) {
+    err(`note: could not check that ${label} accepts workflow_call; pass --runtime PATH to check it\n`);
+    return;
+  }
+  const missing = files.filter((file) => {
+    const shown = git(["-C", runtime, "show", `${pin.sha}:.github/workflows/${file}`]);
+    return shown.status !== 0 || !/^\s{2}workflow_call:/m.test(String(shown.stdout ?? ""));
+  });
+  if (missing.length) {
+    throw new Error(`${label} predates callable workflows (${missing.join(", ")} lack workflow_call); pin a release that includes them with --upgrade TAG or --sha SHA`);
+  }
+}
+
+/**
+ * `--upgrade TAG` must not move the pin back by accident. The commit is older
+ * when it is an ancestor of the commit pinned today; that needs a checkout that has both.
+ */
+function refuseDowngrade({ git, options, existing, sha, err }) {
+  if (!existing.sha || existing.sha === sha) return;
+  const skip = (why) => err(`note: could not check whether ${options.upgrade} is older than the current pin (${why}); pass --runtime PATH to check it\n`);
+  if (!options.runtime) return skip("no --runtime checkout");
+  const has = (commit) => git(["-C", options.runtime, "cat-file", "-e", `${commit}^{commit}`]).status === 0;
+  if (!has(existing.sha) || !has(sha)) return skip(`--runtime ${options.runtime} lacks one of the commits`);
+  // Exit 0: the new commit is an ancestor of the pinned one. Exit 1: it is not. Anything else: git could not tell.
+  const ancestry = git(["-C", options.runtime, "merge-base", "--is-ancestor", sha, existing.sha]);
+  if (ancestry.status === 0) {
+    throw new Error(`${options.upgrade} (${sha}) is older than the current pin ${existing.sha}; pass --allow-downgrade to move back`);
+  }
+  if (ancestry.status !== 1) skip(`git merge-base failed: ${ancestry.stderr.trim() || `exit ${ancestry.status}`}`);
 }
 
 function detectForge(git, cwd) {
@@ -207,22 +245,25 @@ function detectForge(git, cwd) {
   return remote.status === 0 && /gitlab/i.test(remote.stdout) ? "gitlab" : "github";
 }
 
-/** Never falls back to the Mordecai checkout's own factory.yaml: a missing file is an error. */
-async function loadModules(io, cwd, err) {
+/**
+ * Never falls back to the Mordecai checkout's own factory.yaml: a missing file is an error.
+ * `migrate` reads a legacy-shaped file that has `modules:` as the version 1 file it was meant to be.
+ */
+async function loadModules(io, cwd, err, { migrate = false } = {}) {
   const load = io.loadConfig ?? ((dir) => {
     const found = findConfig(undefined, processEnv, { cwdOnly: true, cwd: dir });
     try {
-      return loadConfig(found, processEnv);
+      return loadConfig(found, processEnv, { convertModulesWithoutVersion: migrate });
     } catch (error) {
       throw new Error(`Cannot read ${found}: ${error instanceof Error ? error.message : String(error)}`);
     }
   });
-  const config = load(cwd);
+  const config = load(cwd, { migrate });
   if (!config?.modules) throw new Error("factory.yaml did not produce config.modules; update Mordecai (config loader without module support)");
   const missing = missingInstructionFiles(config, cwd);
   if (missing.length > 0) throw new Error(missing.join("\n"));
   for (const message of customExpertWarnings(config)) err(`warning: ${message}\n`);
-  return config.modules;
+  return { modules: config.modules, conversion: config.conversion ?? [], configFile: config.configFile };
 }
 
 /** Copied `factory-*.yml` workflows (any a module's caller would replace) in the repository. */
@@ -249,7 +290,7 @@ export async function main(argv, io = {}) {
     }
     const forge = options.forge ?? detectForge(git, cwd);
     if (options.migrate && forge !== "github") throw new UsageError("--migrate only applies to GitHub workflows");
-    const modules = await loadModules(io, cwd, err);
+    const { modules, conversion, configFile } = await loadModules(io, cwd, err, { migrate: options.migrate === true });
     if (forge === "github" && !options.migrate) {
       const copies = copiedWorkflows(cwd);
       if (copies.length > 0) {
@@ -265,6 +306,10 @@ export async function main(argv, io = {}) {
     const current = readIfExists(file);
     const existing = readExisting(current, forge);
     const pin = resolvePin(options, existing, git, io, err);
+    if (forge === "github") assertCallable({ git, runtime: options.runtime, pin, modules, err });
+    if (forge === "github" && modules.delivery?.enabled === true && options.ci.length === 0 && existing.ci === undefined) {
+      err(`warning: assuming your CI workflow is named ${DEFAULT_CI_WORKFLOWS.map((name) => `"${name}"`).join(", ")}; pass --ci-workflow NAME if it differs (delivery's heartbeat listens for it)\n`);
+    }
 
     let text;
     if (forge === "github") {
@@ -298,7 +343,7 @@ export async function main(argv, io = {}) {
       throw new Error(`nothing was written. Pass --yes to remove ${removed.join(", ")}, or enable ${removed.length === 1 ? "it" : "them"} in factory.yaml.`);
     }
 
-    if (options.migrate) return await migrate({ options, io, cwd, out, git, modules, pin, generated: { path, text } });
+    if (options.migrate) return await migrate({ options, io, cwd, out, git, modules, pin, conversion: { notes: conversion, file: configFile }, generated: { path, text } });
 
     const diff = unifiedDiff(current ?? "", text, { oldLabel: current === null ? "/dev/null" : `a/${path}`, newLabel: `b/${path}` });
     let code = 0;
@@ -317,8 +362,12 @@ export async function main(argv, io = {}) {
     } else if (diff) {
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, text);
-      out(diff);
-      out(`wrote ${path}\n`);
+      // The diff is for --dry-run and --check; a write says what it did in one line.
+      if (current === null) out(`wrote ${path} (new file, ${text.split("\n").length - (text.endsWith("\n") ? 1 : 0)} lines)\n`);
+      else {
+        const { added, removed } = diffStat(current, text);
+        out(`updated ${path} (+${added} -${removed} lines)\n`);
+      }
     } else {
       out(`${path} is up to date.\n`);
     }
@@ -345,7 +394,7 @@ function printGitlabNotes({ modules, cwd, out }) {
   }
 }
 
-async function migrate({ options, io, cwd, out, git, modules, pin, generated }) {
+async function migrate({ options, io, cwd, out, git, modules, pin, conversion, generated }) {
   const from = options.from ?? pin.sha;
   const repository = pin.repository ?? DEFAULT_REPOSITORY;
   const sha = SHA.test(from)
@@ -355,7 +404,10 @@ async function migrate({ options, io, cwd, out, git, modules, pin, generated }) 
   const fromTag = SHA.test(from)
     ? (options.runtime ? tagPointingAt(git, options.runtime, sha) : undefined) ?? (sha === pin.sha ? pin.tag : undefined)
     : from;
-  const notes = [`Caller pins ${pin.sha} (${pin.tag ?? "untagged"}); copies were taken from ${from}`];
+  // Without --from nobody said where the copies came from: say what they were compared against, no more.
+  const notes = options.from
+    ? [`Caller pins ${pin.sha} (${pin.tag ?? "untagged"}); copies were taken from ${from}`]
+    : [`Copies compared against ${sha} (${fromTag ?? "untagged"}); pass --from to name the release they came from`];
   if (sha !== pin.sha) {
     notes.push(`Applying this also upgrades from ${fromTag ?? sha.slice(0, 12)} to ${pin.tag ?? pin.sha.slice(0, 12)}.`);
   }
@@ -363,7 +415,10 @@ async function migrate({ options, io, cwd, out, git, modules, pin, generated }) 
     io.migrateSource ??
     createGitSource({ runtime: options.runtime, repository, sha, run: io.run });
   try {
-    const plan = await planMigration({ cwd, generated, modules, readUpstream: (name) => source.read(name) });
+    const plan = await planMigration({
+      cwd, generated, modules, readUpstream: (name) => source.read(name),
+      compared: options.from ? "the --from ref" : "the compared ref", conversion,
+    });
     out(renderPlan(plan, { notes }));
     if (options.apply) {
       for (const line of applyPlan(plan, { cwd })) out(`${line}\n`);

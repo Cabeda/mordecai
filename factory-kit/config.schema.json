@@ -62,7 +62,7 @@
     },
     "experts": {
       "type": "object",
-      "description": "Custom experts. A custom expert replaces the built-in one of the same name.",
+      "description": "Custom experts. A custom expert named like a built-in overrides it by design; custom experts are validated but not run yet, so the built-in still runs.",
       "propertyNames": { "$ref": "#/$defs/expertName" },
       "additionalProperties": {
         "type": "object",

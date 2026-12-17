@@ -71,7 +71,21 @@ function commitsBehind(base: string, head: string): number {
   return Number.isNaN(n) ? Number.MAX_SAFE_INTEGER : n;
 }
 
-async function collectFacts(pr: RawPr): Promise<PullRequestFacts> {
+/**
+ * The delivery module's configured required checks, read once per run. A
+ * configuration that cannot be read must not crash the run with a stack trace:
+ * it holds every bump, with the reason printed.
+ */
+function configuredRequiredChecks(): { checks: string[] } | { unreadable: string } {
+  try {
+    // Additive to the built-in list.
+    return { checks: loadConfig().modules?.delivery?.requiredChecks ?? [] };
+  } catch (error) {
+    return { unreadable: `factory.yaml could not be read: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+async function collectFacts(pr: RawPr, requiredChecks: string[]): Promise<PullRequestFacts> {
   const runs = ghJson<{ check_runs: Array<{ name: string; conclusion: string | null }> }>([
     "api",
     `repos/${REPO}/commits/${pr.headRefName}/check-runs?per_page=100`,
@@ -89,8 +103,7 @@ async function collectFacts(pr: RawPr): Promise<PullRequestFacts> {
     commitsBehindBase: commitsBehind(pr.baseRefName, pr.headRefName),
     labels: pr.labels.map((l) => l.name),
     checks,
-    // Additive to the built-in list; a config that cannot be read stops the run.
-    requiredChecks: loadConfig().modules?.delivery?.requiredChecks ?? [],
+    requiredChecks,
   };
 }
 
@@ -138,7 +151,7 @@ async function arm(pr: PullRequestFacts): Promise<boolean> {
   return armed.ok;
 }
 
-async function main(): Promise<void> {
+async function main(): Promise<number> {
   const prs = ghJson<RawPr[]>([
     "pr",
     "list",
@@ -154,12 +167,19 @@ async function main(): Promise<void> {
 
   if (prs.length === 0) {
     console.log("No open PRs.");
-    return;
+    return 0;
+  }
+
+  const configured = configuredRequiredChecks();
+  if ("unreadable" in configured) {
+    for (const raw of prs) console.log(`#${raw.number} (${raw.headRefName}) — not eligible: ${configured.unreadable} (held)`);
+    console.error(configured.unreadable);
+    return 1;
   }
 
   let armed = 0;
   for (const raw of prs) {
-    const facts = await collectFacts(raw);
+    const facts = await collectFacts(raw, configured.checks);
     const verdict = decideAutomerge(facts);
     console.log(explain(facts, verdict));
 
@@ -174,6 +194,7 @@ async function main(): Promise<void> {
   }
 
   console.log(DRY_RUN ? "Dry run: nothing armed." : `Armed auto-merge on ${armed} PR(s).`);
+  return 0;
 }
 
-await main();
+process.exitCode = await main();

@@ -2,13 +2,20 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { appPermissions } from "../scripts/factory/modules.mjs";
 import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import { normalizeConfig } from "../scripts/factory/modules.mjs";
 import { adoptionBody, buildPlan, DetectionError, detectRepository, githubRepoFromRemote, main as init, modulesYaml, parseInitArgs } from "../scripts/factory/cli/init.mjs";
 import { main as tryIt, parseTryArgs } from "../scripts/factory/cli/try.mjs";
+import { GhAuthError, gh as runGh, isAuthFailure } from "../scripts/factory/onboarding/enrollment.mjs";
+import { spawnSync } from "node:child_process";
+import { cleanEnv } from "./fixtures/clean-env.ts";
 import { REPO, SHA, capture, createWorld } from "./fixtures/factory-init-world.ts";
+
+// The directory init runs "in": empty, so Mordecai's own factory.yaml (the test process's cwd) is never mistaken for the repository's.
+const HERE = mkdtempSync(join(tmpdir(), "mordecai-init-cwd-"));
+after(() => rmSync(HERE, { recursive: true, force: true }));
 
 const PEM = "-----BEGIN RSA PRIVATE KEY-----\nPEMSECRETVALUE\n-----END RSA PRIVATE KEY-----\n";
 const MODEL_KEY = "MODELSECRETVALUE123";
@@ -27,8 +34,9 @@ function offline(extra: Record<string, unknown> = {}) {
   const output = capture();
   const apps: unknown[][] = [];
   const io = {
-    ...output.io, interactive: false, ask: async () => { throw new Error("unexpected prompt"); },
+    ...output.io, cwd: HERE, interactive: false, ask: async () => { throw new Error("unexpected prompt"); },
     resolveRuntimeSha: () => SHA,
+    newestRelease: () => ({ tag: "v1.22.0", sha: SHA, source: "remote" }),
     verifyApp: async (...args: unknown[]) => { apps.push(args); return { id: Number(args[1]), slug: "acme-bot" }; },
     ...extra,
   };
@@ -55,25 +63,30 @@ test("dry-run plans each module: permissions, files and a pull request body with
     assert.match(text, new RegExp(`${module}\\s+enabled`), "the explain output is in the pull request body");
     assert.match(text, /nothing was changed/);
   }
-  assert.deepEqual(world.calls(), Array(3).fill(["auth", "status"]), "a dry run's only gh call, with --repo given, is the sign-in probe");
+  // The sign-in probe, then two reads to see whether the repository already has a factory.yaml.
+  assert.equal(world.called("auth", "status").length, 3);
+  assert.equal(world.calls().filter((call) => call[0] === "api").length, 6);
+  assert.deepEqual(world.called("secret"), []);
+  assert.deepEqual(world.called("pr"), []);
   assert.deepEqual(world.branches(), ["main"]);
 });
 
 test("review-only requests the least App permissions; delivery adds write scopes", () => {
-  const review = buildPlan({ repo: REPO, modules: ["pullRequestReview"] });
+  const review = buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: "v1.22.0" });
   assert.deepEqual(review.permissions, { contents: "read", pull_requests: "write", issues: "read", checks: "write" });
-  const delivery = buildPlan({ repo: REPO, modules: ["delivery"] });
+  const delivery = buildPlan({ repo: REPO, modules: ["delivery"], runtimeRef: "v1.22.0" });
   assert.equal(delivery.permissions.contents, "write");
   assert.deepEqual(delivery.labels.includes("needs-human"), true);
   assert.deepEqual(review.labels, []);
-  assert.throws(() => buildPlan({ repo: REPO, modules: ["pullRequestReview"], model: "nobody/model" }), /supported provider/);
+  assert.throws(() => buildPlan({ repo: REPO, modules: ["pullRequestReview"], model: "nobody/model", runtimeRef: "v1.22.0" }), /supported provider/);
+  assert.throws(() => buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: undefined as unknown as string }), /needs the Mordecai release to pin/);
 });
 
 test("the pull request body lists the CI checks for delivery, or says none were found", () => {
-  const plan = buildPlan({ repo: REPO, modules: ["delivery"] });
+  const plan = buildPlan({ repo: REPO, modules: ["delivery"], runtimeRef: "v1.22.0" });
   assert.match(adoptionBody(plan, "explain", ["CI / test", "lint"]), /- CI \/ test\n- lint/);
   assert.match(adoptionBody(plan, "explain", []), /no CI checks found — configure them before enabling delivery/);
-  assert.doesNotMatch(adoptionBody(buildPlan({ repo: REPO, modules: ["pullRequestReview"] }), "explain", []), /no CI checks found/);
+  assert.doesNotMatch(adoptionBody(buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: "v1.22.0" }), "explain", []), /no CI checks found/);
 });
 
 test("init rejects unknown modules, a missing module, and conflicting App flags", async () => {
@@ -140,8 +153,7 @@ test("init never overwrites a legacy factory.yaml and writes nothing", async (co
   const f = files(context);
   const run = offline();
   assert.equal(await init(reviewArgs(f), run.io), 1);
-  assert.match(run.stderr(), /legacy factory\.yaml/);
-  assert.match(run.stderr(), /mordecai sync --migrate/);
+  assert.equal(run.stderr(), "factory.yaml is the legacy shape; convert it with `mordecai sync --migrate` first\n");
   for (const write of [["secret", "set"], ["variable", "set"], ["pr", "create"], ["repo", "clone"]]) {
     assert.deepEqual(world.called(...write), [], `${write.join(" ")} must not run`);
   }
@@ -434,7 +446,7 @@ test("init and try print the gh failure without the usage block", async () => {
 });
 
 test("the adoption pull request names the real repository in its try step", () => {
-  const body = adoptionBody(buildPlan({ repo: REPO, modules: ["pullRequestReview"] }), "explain", []);
+  const body = adoptionBody(buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: "v1.22.0" }), "explain", []);
   assert.match(body, new RegExp(`Run \`mordecai try --repo ${REPO}\` to see Mordecai work`));
   assert.doesNotMatch(body, /mordecai try --module/);
 });
@@ -472,16 +484,18 @@ test("a dry run says when a real run could not start, and still exits 0", async 
   context.after(() => out.cleanup());
   const run = offline();
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 0, run.stderr());
-  assert.match(run.stdout(), new RegExp(`nothing was changed\\.\ngh: not signed in\\. A real run needs \`gh auth login\` as an administrator of ${REPO}\\.\n\n`));
+  assert.match(run.stdout(), new RegExp(`nothing was changed\\.\ngh: not signed in\\. A real run needs \`gh auth login\` as an administrator of ${REPO}\\.\ngh said: `));
   assert.deepEqual(out.calls(), [["auth", "status"]]);
+  assert.match(run.stdout(), /\ngh said: To get started with GitHub CLI, please run: gh auth login\n\n/);
+  assert.equal(run.stdout().match(/gh said:/g)?.length, 1, "only the first line of what gh said");
   out.cleanup();
 
   const ready = createWorld();
   context.after(() => ready.cleanup());
   const again = offline();
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], again.io), 0, again.stderr());
-  assert.doesNotMatch(again.stdout(), /not signed in/);
-  assert.deepEqual(ready.calls(), [["auth", "status"]]);
+  assert.doesNotMatch(again.stdout(), /not signed in|gh said/);
+  assert.equal(ready.called("auth", "status").length, 1);
 });
 
 test("a fake world whose setup throws leaves no directory and no PATH change behind", (context) => {
@@ -497,4 +511,136 @@ test("a fake world whose setup throws leaves no directory and no PATH change beh
   assert.throws(() => createWorld({ files: { "bad\0name": "x" } }));
   assert.deepEqual(readdirSync(scratch), []);
   assert.equal(process.env.PATH, saved.PATH);
+});
+
+// ---- H1: the default release is the newest tag ----
+
+test("without --runtime-ref init pins the newest release, says so, and uses it for the pin and the plan", async (context) => {
+  const world = createWorld();
+  context.after(() => world.cleanup());
+  const f = files(context);
+  const asked: unknown[] = [];
+
+  const dry = offline({ newestRelease: (options: unknown) => { asked.push(options); return { tag: "v1.22.0", sha: SHA }; } });
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], dry.io), 0, dry.stderr());
+  assert.equal(dry.stderr(), "pinning v1.22.0 (newest release)\n");
+  assert.match(dry.stdout(), /pinned to Mordecai v1\.22\.0/);
+  assert.match(dry.stdout(), /Mordecai v1\.22\.0 · factory\.yaml v1/);
+  assert.doesNotMatch(dry.stdout(), /v1\.6\.0/, "the package version is not the release");
+
+  const pinned: string[] = [];
+  const real = offline({ resolveRuntimeSha: (ref: string) => { pinned.push(ref); return SHA; } });
+  const args = reviewArgs(f).filter((arg, index, all) => arg !== "--runtime-ref" && all[index - 1] !== "--runtime-ref");
+  assert.equal(await init(args, real.io), 0, real.stderr());
+  assert.deepEqual(pinned, ["v1.22.0"]);
+  assert.equal(real.stderr(), "pinning v1.22.0 (newest release)\n");
+
+  // An explicit ref is taken as given, with no lookup and no message.
+  const explicit = offline({ newestRelease: () => { throw new Error("must not look up"); } });
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--runtime-ref", "v1.5.0"], explicit.io), 0, explicit.stderr());
+  assert.equal(explicit.stderr(), "");
+  assert.match(explicit.stdout(), /pinned to Mordecai v1\.5\.0/);
+});
+
+test("init says how to pin by hand when the newest release cannot be looked up", async () => {
+  const run = offline({ newestRelease: () => { throw new Error("could not look up the newest Mordecai release: offline; pass --runtime-ref TAG"); } });
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 2);
+  assert.equal(run.stderr(), "mordecai init: could not look up the newest Mordecai release: offline; pass --runtime-ref TAG\n");
+  assert.doesNotMatch(run.stderr(), /Usage:/);
+});
+
+// ---- H3: an existing factory.yaml is kept, and the preview says so ----
+
+const KEPT = "factory.yaml exists; init keeps it and does not add it";
+const filesListed = (text: string) => text.slice(text.indexOf("with these files:"), text.indexOf("Pull request body:")).split("\n").map((line) => line.trim()).filter((line) => /\.ya?ml$/.test(line));
+
+test("a dry run says an existing factory.yaml is kept and leaves it out of the file list", async (context) => {
+  const onBranch = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  pullRequestReview: {}\n" } });
+  context.after(() => onBranch.cleanup());
+  const run = offline();
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 0, run.stderr());
+  assert.match(run.stdout(), new RegExp(`nothing was changed\\.\\n${KEPT}\\n`));
+  assert.deepEqual(filesListed(run.stdout()), [".github/workflows/mordecai.yml"]);
+  assert.match(run.stdout(), /- `factory\.yaml` is already in the repository; this pull request does not touch it\./);
+  assert.doesNotMatch(run.stdout(), /adds the two files/);
+  onBranch.cleanup();
+
+  // Nothing there: both files are added, and nothing is said.
+  const empty = createWorld();
+  context.after(() => empty.cleanup());
+  const fresh = offline();
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], fresh.io), 0, fresh.stderr());
+  assert.doesNotMatch(fresh.stdout(), /exists; init keeps it/);
+  assert.deepEqual(filesListed(fresh.stdout()), ["factory.yaml", ".github/workflows/mordecai.yml"]);
+});
+
+test("a dry run finds factory.yaml in the working tree even when gh is signed out, and flags a legacy one", async (context) => {
+  const world = createWorld({ signedOut: true });
+  context.after(() => world.cleanup());
+  const cwd = mkdtempSync(join(tmpdir(), "mordecai-init-wt-"));
+  context.after(() => rmSync(cwd, { recursive: true, force: true }));
+
+  writeFileSync(join(cwd, "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\n");
+  const kept = offline({ cwd });
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], kept.io), 0, kept.stderr());
+  assert.match(kept.stdout(), new RegExp(`\\n${KEPT}\\n`));
+  assert.deepEqual(filesListed(kept.stdout()), [".github/workflows/mordecai.yml"]);
+
+  writeFileSync(join(cwd, "factory.yaml"), LEGACY_YAML);
+  const legacy = offline({ cwd });
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], legacy.io), 0, "a preview still succeeds");
+  assert.match(legacy.stdout(), /\nnote: factory\.yaml is the legacy shape; convert it with `mordecai sync --migrate` first\n/);
+  assert.doesNotMatch(legacy.stdout(), new RegExp(KEPT));
+});
+
+test("a real run says it keeps an existing factory.yaml and the pull request body does not claim to add it", async (context) => {
+  const world = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  pullRequestReview: {}\n" } });
+  context.after(() => world.cleanup());
+  const f = files(context);
+  const run = offline();
+  assert.equal(await init(reviewArgs(f), run.io), 0, run.stderr());
+  assert.ok(run.stdout().includes(`${KEPT}\n`), run.stdout());
+  assert.match(world.state().createdBody, /- `factory\.yaml` is already in the repository; this pull request does not touch it\./);
+  assert.doesNotMatch(world.state().createdBody, /the modules above and nothing else/);
+});
+
+// ---- H15: what gh says is shown, except next to a secret ----
+
+test("an auth failure on `secret set` never repeats what gh said; other calls do", async (context) => {
+  const world = createWorld({ signedOut: true });
+  context.after(() => world.cleanup());
+  const secret = () => runGh(["secret", "set", "FACTORY_APP_KEY", "--env", "factory-publish", "--repo", REPO], "SECRETVALUE");
+  assert.throws(secret, (error: Error) => error instanceof GhAuthError && !error.message.includes("gh said:") && error.message.startsWith("gh is not signed in. Run `gh auth login` as an administrator of acme/widgets"));
+  assert.throws(() => runGh(["variable", "list", "--repo", REPO]), (error: Error) => error instanceof GhAuthError && /\ngh said: To get started/.test(error.message));
+});
+
+test("gh's own wordings of 'not signed in' are all recognised, and ordinary failures are not", () => {
+  for (const said of [
+    "HTTP 401: Bad credentials (https://api.github.com/user)", "gh: HTTP 401", "bad credentials", "Bad Credentials",
+    "To get started with GitHub CLI, please run:  gh auth login", "You are not logged into any GitHub hosts", "not signed in",
+    "authentication required", "authentication failed", "this command requires authentication",
+  ]) assert.equal(isAuthFailure(said), true, said);
+  for (const said of ["HTTP 404: Not Found", "HTTP 403: Resource not accessible by integration", "rate limit exceeded", "", undefined]) {
+    assert.equal(isAuthFailure(said), false, String(said));
+  }
+});
+
+// ---- H18: the fake gh implements the --jq forms it is asked for and refuses the rest ----
+
+test("the fake gh answers --jq .field and --jq '.[0].field', and fails loudly for any other expression", (context) => {
+  const world = createWorld({ labels: ["first", "second"] });
+  context.after(() => world.cleanup());
+  const gh = (...args: string[]) => spawnSync("gh", args, { encoding: "utf8", env: cleanEnv() });
+  const field = gh("api", `repos/${REPO}`, "--jq", ".default_branch");
+  assert.deepEqual([field.status, field.stdout], [0, "main\n"]);
+  const first = gh("api", `repos/${REPO}/labels`, "--jq", ".[0].name");
+  assert.deepEqual([first.status, first.stdout], [0, "first\n"]);
+  const missing = gh("api", `repos/${REPO}/labels`, "--jq", ".[5].name");
+  assert.deepEqual([missing.status, missing.stdout], [0, "null\n"]);
+  for (const expression of [".[] | .name", ".default_branch | length", "map(.name)", ".a.b", ".[0]"]) {
+    const refused = gh("api", `repos/${REPO}`, "--jq", expression);
+    assert.equal(refused.status, 1, expression);
+    assert.match(refused.stderr, /unsupported --jq expression/, expression);
+    assert.equal(refused.stdout, "", expression);
+  }
 });

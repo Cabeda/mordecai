@@ -38,7 +38,8 @@ modules:
     apps: [web]
     recovery: report        # report | restart-once
 
-# A custom expert replaces the built-in one of the same name.
+# A custom expert named like a built-in overrides it by design. Custom experts are validated but
+# not run yet, so for now the built-in still runs and this file is not read.
 experts:
   architecture:
     instructions: .github/mordecai/architecture.md

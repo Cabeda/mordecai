@@ -3,12 +3,16 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ownerOffered } from "../scripts/factory/issue-authority.ts";
 import { completedVerdict } from "../scripts/factory/review-publication.ts";
 import { verifyOwnerBundle } from "../scripts/factory/owner-publication.ts";
 import { guardRetainedHandoff, inspectHandoff, issueBranch, stageHandoff, assertPublishable } from "../scripts/factory/trusted-handoff.ts";
+import { scrubProcessEnv } from "./fixtures/clean-env.ts";
+
+// The git the handoff code runs in-process must not follow a developer shell's GIT_DIR into another repository.
+after(scrubProcessEnv());
 
 function fixture(context: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-trust-"));

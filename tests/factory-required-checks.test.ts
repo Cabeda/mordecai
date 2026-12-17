@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import {
   type FactoryFacts, type PullRequestFacts,
 } from "../scripts/factory/automerge-eligibility.ts";
 import { signedMessage, signedVerifier } from "../scripts/factory/verdict-ledger.ts";
+import { loadConfig } from "../scripts/factory/config.mjs";
 import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
 
 // decideFactoryMerge reads the configured roles in-process; a shell's FACTORY_* must not steer it.
@@ -157,4 +158,141 @@ test("factory-merge-run will not merge a Change whose configured checks are miss
 
   const passing = outcome([CONFIGURED], [{ name: CONFIGURED, conclusion: "SUCCESS" }]);
   assert.match(passing.stdout, /would merge #33/);
+});
+
+// ---- the merge gate always requires the Factory Review check ----
+
+test("a factory Change without a passing Factory Review check is never eligible, with or without configured checks", () => {
+  const base = factory();
+  const without = (names: string[]) => base.checks.filter((check) => !names.includes(check.name));
+  for (const requiredChecks of [undefined, [], [CONFIGURED]]) {
+    const configured = requiredChecks?.includes(CONFIGURED) ? green([CONFIGURED]) : [];
+    const absent = decideFactoryMerge({ ...base, requiredChecks, checks: [...without(["Factory Review"]), ...configured] });
+    assert.equal(absent.eligible, false, JSON.stringify(requiredChecks));
+    assert.deepEqual(absent.reasons, ['required check "Factory Review" never ran'], JSON.stringify(requiredChecks));
+    const red = decideFactoryMerge({ ...base, requiredChecks, checks: [...without(["Factory Review"]), { name: "Factory Review", conclusion: "failure" }, ...configured] });
+    assert.deepEqual(red.reasons, ['required check "Factory Review" concluded failure']);
+    const ok = decideFactoryMerge({ ...base, requiredChecks, checks: [...base.checks, ...configured] });
+    assert.equal(ok.eligible, true, ok.reasons.join("; "));
+  }
+});
+
+// ---- a legacy file's delivery.requiredChecks reaches the gate ----
+
+const CONVOCADOS_LEGACY = join(ROOT, "examples/convocados.factory.yaml");
+const LEGACY_REQUIRED = "CI / legacy";
+const legacyYaml = (checks: string[]) =>
+  `${readFileSync(CONVOCADOS_LEGACY, "utf8")}\ndelivery:\n  requiredChecks: [${checks.map((name) => `"${name}"`).join(", ")}]\n`;
+
+test("a legacy file's delivery.requiredChecks becomes modules.delivery.requiredChecks", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "mordecai-legacy-checks-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "factory.yaml"), legacyYaml([LEGACY_REQUIRED, "lint"]));
+  const config = loadConfig(join(dir, "factory.yaml"), {});
+  assert.equal(config.version, 0, "still the legacy shape");
+  assert.deepEqual(config.modules.delivery.requiredChecks, [LEGACY_REQUIRED, "lint"]);
+  writeFileSync(join(dir, "none.yaml"), readFileSync(CONVOCADOS_LEGACY, "utf8"));
+  assert.deepEqual(loadConfig(join(dir, "none.yaml"), {}).modules.delivery.requiredChecks, []);
+});
+
+test("factory-merge-run refuses a Change that lacks the check a legacy file requires", (context) => {
+  const signature = createHmac("sha256", KEY).update(signedMessage(HEAD, "approve")).digest("hex");
+  const prs = [{ number: 33, author: { login: "app/acme-bot" }, baseRefName: "main", headRefName: "factory/21-x", headRefOid: HEAD, isDraft: false, mergeable: "MERGEABLE", labels: [] }];
+  const detail = {
+    files: [{ path: "README.md" }], reviews: [],
+    comments: [{ author: { login: "app/acme-bot" }, createdAt: "2026-01-03T12:00:00Z", body: `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${HEAD}:${signature} -->` }],
+  };
+  const outcome = (extra: unknown[]) =>
+    world(context, legacyYaml([LEGACY_REQUIRED]), { prs, detail, rollup: [...green([...REQUIRED_CHECKS, "Factory Review"]), ...extra] })("scripts/factory/factory-merge-run.ts");
+
+  const missing = outcome([]);
+  assert.equal(missing.status, 0, missing.stderr);
+  assert.match(missing.stdout, new RegExp(`not eligible: .*required check "${LEGACY_REQUIRED}" never ran`));
+  assert.doesNotMatch(missing.stdout, /would merge/);
+  const passing = outcome([{ name: LEGACY_REQUIRED, conclusion: "SUCCESS" }]);
+  assert.match(passing.stdout, /would merge #33/);
+});
+
+// ---- an unreadable factory.yaml holds every bump instead of crashing the run ----
+
+test("automerge-run holds every bump, prints why and exits non-zero when factory.yaml cannot be read", (context) => {
+  const prs = [5, 6].map((number) => ({ number, author: { login: "app/dependabot", is_bot: true }, baseRefName: "main", headRefName: `dependabot/npm/x${number}`, isDraft: false, mergeable: "MERGEABLE", labels: [] }));
+  const state = { prs, checkRuns: green(REQUIRED_CHECKS) };
+  // A legacy-shaped file with a modules: key: the loader refuses it.
+  const unreadable = "owner: acme\nmodules:\n  delivery: {}\n";
+  const result = world(context, unreadable, state)("scripts/factory/automerge-run.ts");
+  const reason = "factory.yaml could not be read: modules: requires version: 1 at the top of factory.yaml. To convert this file, run `mordecai sync --migrate`.";
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, `${reason}\n`, "one line, no stack trace");
+  assert.equal(result.stdout, [5, 6].map((number) => `#${number} (dependabot/npm/x${number}) — not eligible: ${reason} (held)\n`).join(""));
+
+  // A readable file still reports eligible bumps and exits 0.
+  const fine = world(context, yamlWith([]), state)("scripts/factory/automerge-run.ts");
+  assert.equal(fine.status, 0, fine.stderr);
+  assert.match(fine.stdout, /#5 \(dependabot\/npm\/x5\) — eligible/);
+});
+
+// ---- the fake gh is as strict as gh about `pr list` ----
+
+test("the fake gh projects pr list onto --json, filters by --state and rejects unknown fields", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "mordecai-fake-gh-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const prs = [
+    { number: 1, headRefName: "factory/1", headRefOid: HEAD, labels: [], mergeable: "MERGEABLE" },
+    { number: 2, headRefName: "factory/2", headRefOid: HEAD, labels: [], mergeable: "MERGEABLE", state: "CLOSED" },
+    { number: 3, headRefName: "factory/3", headRefOid: HEAD, labels: [], mergeable: "MERGEABLE", state: "MERGED" },
+  ];
+  writeFileSync(join(dir, "state.json"), JSON.stringify({ prs }));
+  const list = (...args: string[]) => spawnSync(process.execPath, [STUB, "pr", "list", ...args], { encoding: "utf8", env: cleanEnv({ FAKE_MERGE_GH: join(dir, "state.json") }) });
+
+  const open = list("--json", "number,headRefOid");
+  assert.equal(open.status, 0, open.stderr);
+  assert.deepEqual(JSON.parse(open.stdout), [{ number: 1, headRefOid: HEAD }], "projected, and the closed and merged ones are ignored");
+  assert.deepEqual(JSON.parse(list("--state", "closed", "--json", "number").stdout), [{ number: 2 }]);
+  assert.deepEqual(JSON.parse(list("--state", "all", "--json", "number,state").stdout), [{ number: 1, state: "OPEN" }, { number: 2, state: "CLOSED" }, { number: 3, state: "MERGED" }]);
+  for (const args of [["--json", "number,bogus"], ["--state", "open"], ["--state", "nope", "--json", "number"], ["--json", "number,author"]]) {
+    const refused = list(...args);
+    assert.equal(refused.status, 1, args.join(" "));
+    assert.equal(refused.stdout, "", args.join(" "));
+  }
+});
+
+test("a closed pull request in the fixture is ignored by the runners; the runners ask for the fields they use", (context) => {
+  const signature = createHmac("sha256", KEY).update(signedMessage(HEAD, "approve")).digest("hex");
+  const pr = (number: number, state?: string) => ({
+    number, author: { login: "app/acme-bot" }, baseRefName: "main", headRefName: `factory/${number}-x`, headRefOid: HEAD, isDraft: false,
+    mergeable: "MERGEABLE", labels: [], ...(state ? { state } : {}),
+  });
+  const detail = {
+    files: [{ path: "README.md" }], reviews: [],
+    comments: [{ author: { login: "app/acme-bot" }, createdAt: "2026-01-03T12:00:00Z", body: `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${HEAD}:${signature} -->` }],
+  };
+  const rollup = green([...REQUIRED_CHECKS, "Factory Review"]);
+  const run = world(context, yamlWith([]), { prs: [pr(40, "CLOSED"), pr(41)], detail, rollup })("scripts/factory/factory-merge-run.ts");
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /would merge #41/);
+  assert.doesNotMatch(run.stdout, /#40/, "the closed pull request is never looked at");
+
+  // The fake sends only the fields asked for. Each fact below changes the verdict, so a runner that stops
+  // asking for its field stops seeing the fact and one of these reasons disappears.
+  const variants = [
+    { number: 50, isDraft: true }, { number: 51, mergeable: "CONFLICTING" }, { number: 52, labels: [{ name: "needs-human" }] },
+    { number: 53, baseRefName: "develop" }, { number: 54, author: { login: "someone-else" } },
+  ].map((change) => ({ ...pr(change.number), ...change, headRefName: `factory/${change.number}-x` }));
+  const reasons = world(context, yamlWith([]), { prs: variants, detail, rollup })("scripts/factory/factory-merge-run.ts").stdout;
+  for (const [number, why] of [[50, "is a draft"], [51, "has conflicts"], [52, "is labelled needs-human"], [53, "base is develop, not main"], [54, "author is someone-else"]]) {
+    assert.match(reasons, new RegExp(`#${number} \\(factory/${number}-x\\) — not eligible: .*${why}`), `#${number}: ${why}\n${reasons}`);
+  }
+  assert.doesNotMatch(reasons, /would merge/);
+
+  const bump = (number: number, change: Record<string, unknown>) => ({
+    number, author: { login: "app/dependabot", is_bot: true }, baseRefName: "main", headRefName: `dependabot/npm/x${number}`, isDraft: false,
+    mergeable: "MERGEABLE", labels: [], ...change,
+  });
+  const bumps = [bump(60, { isDraft: true }), bump(61, { mergeable: "CONFLICTING" }), bump(62, { labels: [{ name: "needs-human" }] }),
+    bump(63, { baseRefName: "develop" }), bump(64, { author: { login: "someone-else" } })];
+  const held = world(context, yamlWith([]), { prs: bumps, checkRuns: green(REQUIRED_CHECKS) })("scripts/factory/automerge-run.ts").stdout;
+  for (const [number, why] of [[60, "is a draft"], [61, "has conflicts"], [62, "is labelled needs-human"], [63, "base is develop, not main"], [64, "author is someone-else"]]) {
+    assert.match(held, new RegExp(`#${number} \\(dependabot/npm/x${number}\\) — not eligible: .*${why}`), `#${number}: ${why}\n${held}`);
+  }
 });
