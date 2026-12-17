@@ -19,7 +19,7 @@ jobs:
       FACTORY_MODEL: ${{ vars.FACTORY_MODEL }}
     steps:
       - name: Require an immutable runtime revision
-        run: '[[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]]'
+        run: '[[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=Runtime::the runtime revision (FACTORY_RUNTIME_SHA or runtime-ref) must be a full 40-character commit SHA"; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.RUNTIME_SHA }}

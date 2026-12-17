@@ -9,10 +9,11 @@ import { applyFactoryEnvOverrides, customExpertWarnings, loadConfig, resolveRole
 import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import {
   appPermissions, ConfigV1Error, cronProblem, isV1, legacyModules, modulePermissions, MODULE_NAMES, normalizeConfig,
-  V1_KEYS, validateConfigV1,
+  rolesEnabledByOverrides, V1_KEYS, validateConfigV1,
 } from "../scripts/factory/modules.mjs";
+import { explain } from "../scripts/factory/cli/explain.mjs";
 import { BUILTIN_EXPERTS, RELEASE_DEFAULTS, ROLE_NAMES } from "../scripts/factory/release-defaults.mjs";
-import { permissionExceeds } from "../scripts/factory/role-permissions.mjs";
+import { permissionExceeds, roleEnabled } from "../scripts/factory/role-permissions.mjs";
 import { ConfigError, readConfig } from "../factory-kit/src/config.ts";
 import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
 
@@ -517,7 +518,9 @@ test("overrides can only lower role permissions or add a scope no release profil
   assert.deepEqual(issuesOf(roleOverride("sweeper", { pull_requests: "read" })), []);
   assert.deepEqual(issuesOf(roleOverride("orchestrator", { discussions: "write" })), []);
   expectIssue(roleOverride("reviewer", { contents: "write" }), "overrides.roles.reviewer.permissions.contents", /cannot raise/);
-  expectIssue(roleOverride("merger", { contents: "write" }), "overrides.roles.merger.permissions.contents", /enable the module/);
+  // A merger no module enables (delivery with merge: manual) may be granted, up to its release profile and no further.
+  assert.deepEqual(issuesOf(roleOverride("merger", { contents: "write", pull_requests: "write", issues: "read" })), []);
+  expectIssue(roleOverride("merger", { issues: "write" }), "overrides.roles.merger.permissions.issues", /cannot raise issues above read, the release profile for merger/);
   expectIssue(roleOverride("reviewer", { administration: "write" }), "overrides.roles.reviewer.permissions.administration", /never be granted/);
   expectIssue(roleOverride("reviewer", { workflows: "read" }), "overrides.roles.reviewer.permissions.workflows", /never be granted/);
   expectIssue(roleOverride("reviewer", { Contents: "read" }), "overrides.roles.reviewer.permissions.Contents", /scope/);
@@ -741,4 +744,54 @@ test("customExpertWarnings says nothing when the daily review is disabled, howev
   assert.deepEqual(customExpertWarnings({ customExperts: custom, modules: {} }), []);
   assert.deepEqual(customExpertWarnings({ customExperts: custom }), []);
   assert.deepEqual(customExpertWarnings(undefined), []);
+});
+
+// ---- a role no module derives can be kept by an override, up to its release profile ----
+
+test("overrides.roles grants a role no enabled module derives, up to the release profile; explain marks it `enabled by overrides`", () => {
+  const modules = { pullRequestReview: {}, delivery: {} }; // merge: manual, so nothing derives the merger; no operations, so nothing derives the operator
+  const plain = normalizeConfig(v1({ modules }));
+  assert.equal(roleEnabled(plain, "merger"), false);
+  assert.deepEqual(rolesEnabledByOverrides(plain), []);
+  assert.doesNotMatch(explain(plain, { release: "v1.6.0" }), /enabled by overrides/);
+
+  const kept = normalizeConfig(v1({
+    modules,
+    overrides: { roles: { merger: { permissions: { ...RELEASE_DEFAULTS.roles.merger.permissions } }, operator: { permissions: { actions: "read" } } } },
+  }));
+  assert.deepEqual(kept.roles.merger.permissions, RELEASE_DEFAULTS.roles.merger.permissions);
+  assert.deepEqual(kept.roles.operator.permissions, { actions: "read" }, "lower than the profile is fine");
+  // factory-automerge.yml gates on `role-permissions enabled merger`: this is what keeps it running.
+  assert.equal(roleEnabled(kept, "merger"), true);
+  assert.deepEqual(rolesEnabledByOverrides(kept), ["merger", "operator"]);
+  assert.deepEqual(rolesEnabledByOverrides({ ...kept, version: 0 }), [], "a legacy config's roles are the file's own");
+  const text = explain(kept, { release: "v1.6.0" });
+  assert.match(text, /^Roles\n {2}merger {7}enabled by overrides \(contents:write, pull_requests:write, issues:read\)/m);
+  assert.match(text, /^ {2}operator {5}enabled by overrides \(actions:read\)/m);
+  assert.deepEqual(JSON.parse(explain(kept, { release: "v1.6.0", json: true })).rolesEnabledByOverrides.merger, RELEASE_DEFAULTS.roles.merger.permissions);
+
+  // Never above the profile (a level, or administration/workflows/secrets); a derived role keeps its own rule.
+  const grant = (role: string, permissions: Record<string, string>, extra: Record<string, unknown> = modules) =>
+    v1({ modules: extra, overrides: { roles: { [role]: { permissions } } } });
+  expectIssue(grant("merger", { issues: "write" }), "overrides.roles.merger.permissions.issues", /cannot raise issues above read, the release profile for merger/);
+  expectIssue(grant("operator", { actions: "write" }), "overrides.roles.operator.permissions.actions", /cannot raise actions above read/);
+  for (const scope of ["administration", "workflows", "secrets"]) {
+    expectIssue(grant("merger", { [scope]: "read" }), `overrides.roles.merger.permissions.${scope}`, /never be granted/);
+  }
+  expectIssue(grant("reviewer", { contents: "write" }), "overrides.roles.reviewer.permissions.contents", /cannot raise contents above read, which the enabled modules grant reviewer/);
+  // `none` on a role nothing derives changes nothing.
+  assert.deepEqual(issuesOf(grant("merger", { contents: "none" })), []);
+});
+
+// ---- a duplicate key says where and what to do about it ----
+
+test("a duplicate module under modules names the module, the line and the fix; other duplicates name their parent", () => {
+  assert.throws(
+    () => parseSimpleYaml("version: 1\nmodules:\n  dailyReview: {}\n  delivery: {}\n  dailyReview:\n    publish: issue\n"),
+    { message: "duplicate key: dailyReview under modules (line 5); it is already enabled above — edit that block instead of adding another" },
+  );
+  assert.throws(() => parseSimpleYaml("modules:\n  delivery:\n    merge: manual\n    merge: twoWayDoors\n"), { message: "duplicate key: merge under modules.delivery (line 4)" });
+  assert.throws(() => parseSimpleYaml("owner: a\nowner: b\n"), { message: "duplicate key: owner (line 2)" });
+  // A list under a key is not a map: the parent path still follows the key that opened the block.
+  assert.throws(() => parseSimpleYaml("version: 1\nmodules:\n  delivery:\n    generatedPaths:\n      - a\n  delivery: {}\n"), { message: /^duplicate key: delivery under modules \(line 6\)/ });
 });

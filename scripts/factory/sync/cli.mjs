@@ -1,11 +1,11 @@
 /**
  * `mordecai sync [--check] [--dry-run] [--upgrade TAG] [--forge github|gitlab]
  *                [--sha SHA] [--runtime PATH] [--no-verify-pin] [--ci-workflow NAME] [--release-workflow NAME] [--yes]
- *                [--migrate [--apply] [--from TAG|SHA]]`
+ *                [--migrate [--apply] [--from TAG|SHA] [--accept-defaults]]`
  *
  * Regenerates the forge caller from factory.yaml, prints the diff, and writes
  * the file unless --check or --dry-run. Exit codes: 0 ok, 1 drift under
- * --check, 2 usage or generation error.
+ * --check, 2 usage or generation error (and a --migrate plan with a blocked entry).
  *
  * `io` exists so tests run offline: every side effect (config, git, network,
  * output) can be replaced.
@@ -28,10 +28,10 @@ import {
   gitlabScheduleCommands,
   gitlabSchedules,
 } from "./generate.mjs";
-import { customExpertWarnings, findConfig, legacyConfigFrom, loadConfig, missingInstructionFiles } from "../config.mjs";
+import { applyFactoryEnvOverrides, customExpertWarnings, findConfig, legacyConfigFrom, loadConfig, missingInstructionFiles } from "../config.mjs";
 import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { normalizeConfig } from "../modules.mjs";
-import { ConversionRefused, classify, convertLegacy, equivalenceDifferences } from "./convert.mjs";
+import { ConversionRefused, classify, convertLegacy, equivalenceReport, loginRefusal } from "./convert.mjs";
 import { applyPlan, createGitSource, planMigration, renderPlan } from "./migrate.mjs";
 import { TAG, callableFiles, choosePin, defaultFetch, releaseTagOf, resolveTag } from "./pin.mjs";
 import { COMMIT as SHA, defaultGit } from "./release.mjs";
@@ -41,10 +41,11 @@ const USAGE = `Usage: mordecai sync [options]
   --check                   exit 1 and print the diff when the generated file is out of date
                             (exit 2, with the diff, when the file would also drop a module and --yes is absent).
                             With --sha or --upgrade it regenerates with that pin, so a file that pins another commit is drift;
-                            without either it validates consistency only: the file against factory.yaml and the pin it records
+                            without --sha/--upgrade, checks the file against factory.yaml and its own pin; the pin's workflows are fetched from raw.githubusercontent.com unless you pass --runtime PATH or --no-verify-pin
   --dry-run                 print the diff, write nothing (same exit 2 and diff for a module that would be dropped)
   --forge github|gitlab     default: detected from \`git remote get-url origin\`
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA); refuses an older release than the current pin
+  --runtime-ref TAG         the same as --upgrade TAG (the name "mordecai init" uses)
   --allow-downgrade         with --upgrade or --sha: allow a commit older than the current pin
   --sha SHA                 pin this commit (no tag lookup; with --migrate also pass --runtime to stay offline).
                             With --upgrade TAG, --runtime checks that TAG is this commit; without it the file names no tag
@@ -58,14 +59,16 @@ const USAGE = `Usage: mordecai sync [options]
   --migrate                 plan the move from copied factory-*.yml workflows
     --apply                 with --migrate: write the caller and delete identical copies
     --from TAG|SHA          with --migrate: the Mordecai ref the copies were taken from (default: compare against the pin)
+    --accept-defaults       with --migrate: accept differences that exist only because the legacy file omits a key that version 1
+                            fills with the release default (the model chain, a limit); the plan lists them
 
 Without a pin in the file, --sha or --upgrade, sync pins the newest vX.Y.Z release that accepts workflow_call
 (it looks through the newest five; none qualifies yet: pin a commit with --sha).
 Every pin is checked for workflow_call: with --runtime in that checkout, otherwise on raw.githubusercontent.com.
 `;
 
-const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--force", "--yes", "--allow-downgrade", "--no-verify-pin", "--help"]);
-const VALUE_FLAGS = new Set(["--forge", "--upgrade", "--sha", "--runtime", "--from", "--ci-workflow", "--release-workflow"]);
+const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--accept-defaults", "--force", "--yes", "--allow-downgrade", "--no-verify-pin", "--help"]);
+const VALUE_FLAGS = new Set(["--forge", "--upgrade", "--runtime-ref", "--sha", "--runtime", "--from", "--ci-workflow", "--release-workflow"]);
 
 /** A mistake in the flags themselves (unknown, no value, a bad combination): the message is followed by the usage block. */
 class UsageError extends Error {}
@@ -74,6 +77,7 @@ class UsageError extends Error {}
 class ValueError extends Error {}
 
 export function parseArgs(argv) {
+  /** @type {Record<string, any>} */
   const options = { ci: [], release: [] };
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
@@ -85,7 +89,13 @@ export function parseArgs(argv) {
       if (value === undefined || value.startsWith("--")) throw new UsageError(`${flag} needs a value`);
       if (flag === "--ci-workflow") options.ci.push(value);
       else if (flag === "--release-workflow") options.release.push(value);
-      else options[flag.slice(2)] = value;
+      else if (flag === "--runtime-ref") {
+        // The name `mordecai init` gives the same option.
+        if (options.upgrade !== undefined && options.upgrade !== value) throw new UsageError("--runtime-ref is another name for --upgrade; pass one tag");
+        options.upgrade = value;
+      } else if (flag === "--upgrade" && options.upgrade !== undefined && options.upgrade !== value) {
+        throw new UsageError("--runtime-ref is another name for --upgrade; pass one tag");
+      } else options[flag.slice(2)] = value;
     } else {
       throw new UsageError(`unknown option ${arg}`);
     }
@@ -98,6 +108,7 @@ export function parseArgs(argv) {
   }
   if (options.from !== undefined && /^[0-9a-f]{40}$/i.test(options.from)) options.from = options.from.toLowerCase();
   if (options.upgrade !== undefined && !TAG.test(options.upgrade)) throw new ValueError(`--upgrade is not a valid tag: ${options.upgrade}`);
+  if (options.acceptDefaults && !options.migrate) throw new UsageError("--accept-defaults only applies with --migrate");
   if (options.apply && !options.migrate) {
     throw new UsageError("--apply only exists with --migrate. GitLab pipeline schedules are not created by sync; run the printed glab commands yourself.");
   }
@@ -144,25 +155,34 @@ function detectForge(git, cwd) {
  * A legacy factory.yaml (or factory.json) as the version 1 file it converts to, and what the conversion needs the plan to say.
  * `modules` are the converted file's: the caller is generated for what the file will be after --apply.
  * A file that cannot be converted still gets the modules its legacy keys imply, so a pin can be chosen and the plan printed.
+ * Both sides are loaded under `env` (the process environment): the bot login and every FACTORY_* override must agree.
  */
-function convertConfiguration({ file, text, raw }) {
+function convertConfiguration({ file, text, raw, env, acceptDefaults }) {
   let converted;
+  const refused = (refusal, hint) => {
+    const { modules } = legacyConfigFrom(raw, {});
+    return { modules, conversion: { file, notes: [], action: "refused", refusal, ...(hint ? { hint } : {}) } };
+  };
   try {
     converted = convertLegacy(raw);
   } catch (error) {
     if (!(error instanceof ConversionRefused)) throw error;
-    const { modules } = legacyConfigFrom(raw, {});
-    const refusal = error.issues.map((issue) => `${issue.path}: ${issue.message}`);
-    return { modules, conversion: { file, notes: [], action: "refused", refusal } };
+    return refused(error.issues.map((issue) => `${issue.path}: ${issue.message}`), error.hint);
   }
-  const config = normalizeConfig(parseSimpleYaml(converted.yaml));
-  const differences = equivalenceDifferences(legacyConfigFrom(raw, {}), config);
+  const config = applyFactoryEnvOverrides(normalizeConfig(parseSimpleYaml(converted.yaml)), env);
+  const legacy = legacyConfigFrom(raw, env);
+  const login = loginRefusal(legacy, config);
+  if (login !== null) return refused([login]);
+  const { differences, defaults } = equivalenceReport(legacy, config);
   const warnings = [...converted.warnings];
   if (extname(file) !== ".json" && /^\s*#|\s#/m.test(text)) warnings.push("comments are not carried over; git history keeps them");
   return {
     modules: config.modules,
     conversion: {
-      file, notes: [], action: "convert", yaml: converted.yaml, warnings, differences,
+      file, notes: [], action: "convert", yaml: converted.yaml, warnings,
+      // Defaults the release fills in for keys the legacy file omits are differences until --accept-defaults says otherwise.
+      differences: acceptDefaults ? differences : [...differences, ...defaults],
+      defaults, acceptedDefaults: acceptDefaults ? defaults : [],
       text: extname(file) === ".json" ? `${JSON.stringify(parseSimpleYaml(converted.yaml), null, 2)}\n` : converted.yaml,
     },
   };
@@ -173,9 +193,10 @@ function convertConfiguration({ file, text, raw }) {
  * `migrate` reads a legacy-shaped file that has `modules:` as the version 1 file it was meant to be, and converts a
  * legacy file (one the plan then writes as version 1). A test that supplies its own `io.loadConfig` converts nothing.
  */
-async function loadModules(io, cwd, err, { migrate = false } = {}) {
+async function loadModules(io, cwd, err, { migrate = false, acceptDefaults = false } = {}) {
+  const env = io.env ?? processEnv;
   if (migrate && !io.loadConfig) {
-    const found = findConfig(undefined, processEnv, { cwdOnly: true, cwd });
+    const found = findConfig(undefined, env, { cwdOnly: true, cwd });
     let text;
     let raw;
     try {
@@ -184,12 +205,12 @@ async function loadModules(io, cwd, err, { migrate = false } = {}) {
     } catch (error) {
       throw new Error(`Cannot read ${found}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (["legacy", "mixed"].includes(classify(raw))) return convertConfiguration({ file: found, text, raw });
+    if (["legacy", "mixed"].includes(classify(raw))) return convertConfiguration({ file: found, text, raw, env, acceptDefaults });
   }
   const load = io.loadConfig ?? ((dir) => {
-    const found = findConfig(undefined, processEnv, { cwdOnly: true, cwd: dir });
+    const found = findConfig(undefined, env, { cwdOnly: true, cwd: dir });
     try {
-      return loadConfig(found, processEnv, { convertModulesWithoutVersion: migrate });
+      return loadConfig(found, env, { convertModulesWithoutVersion: migrate });
     } catch (error) {
       throw new Error(`Cannot read ${found}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -206,10 +227,26 @@ async function loadModules(io, cwd, err, { migrate = false } = {}) {
   };
 }
 
-/** Copied `factory-*.yml` workflows (any a module's caller would replace) in the repository. */
-function copiedWorkflows(cwd) {
-  const names = new Set(Object.values(MODULE_WORKFLOWS).flatMap((definitions) => definitions.map((definition) => definition.file)));
-  return [...names].filter((name) => existsSync(join(cwd, ".github/workflows", name))).sort();
+/**
+ * Copied `factory-*.yml` workflows (any a module's caller would replace) in the repository, split by whether the
+ * module that owns them is enabled: an enabled module's copy would run twice next to mordecai.yml (`duplicates`);
+ * a disabled module's copy is the only thing running that job and keeps its own triggers (`running`).
+ * @returns {{ duplicates: string[], running: { module: string, files: string[] }[] }}
+ */
+function copiedWorkflows(cwd, modules) {
+  const duplicates = [];
+  const running = new Map();
+  for (const [module, definitions] of Object.entries(MODULE_WORKFLOWS)) {
+    for (const { file } of definitions) {
+      if (!existsSync(join(cwd, ".github/workflows", file))) continue;
+      if (modules[module]?.enabled === true) duplicates.push(file);
+      else running.set(module, [...(running.get(module) ?? []), file]);
+    }
+  }
+  return {
+    duplicates: [...new Set(duplicates)].sort(),
+    running: [...running].map(([module, files]) => ({ module, files: files.sort() })),
+  };
 }
 
 function readIfExists(path) {
@@ -230,12 +267,16 @@ export async function main(argv, io = {}) {
     }
     const forge = options.forge ?? detectForge(git, cwd);
     if (options.migrate && forge !== "github") throw new UsageError("--migrate only applies to GitHub workflows");
-    const { modules, conversion } = await loadModules(io, cwd, err, { migrate: options.migrate === true });
+    const { modules, conversion } = await loadModules(io, cwd, err, { migrate: options.migrate === true, acceptDefaults: options.acceptDefaults === true });
     if (forge === "github" && !options.migrate) {
-      const copies = copiedWorkflows(cwd);
-      if (copies.length > 0) {
+      const copies = copiedWorkflows(cwd, modules);
+      // A copy of a module factory.yaml does not enable is not a duplicate: it is the only thing running that module.
+      for (const { module, files } of copies.running) {
+        err(`note: ${files.join(", ")} still ${files.length === 1 ? "runs" : "run"} on ${files.length === 1 ? "its" : "their"} own triggers (module ${module} is not enabled)\n`);
+      }
+      if (copies.duplicates.length > 0) {
         const message =
-          `Found copied Mordecai workflows (${copies.join(", ")}). Writing mordecai.yml next to them would run reviews and delivery twice. ` +
+          `Found copied Mordecai workflows (${copies.duplicates.join(", ")}). Writing mordecai.yml next to them would run reviews and delivery twice. ` +
           "Run `mordecai sync --migrate` to replace them, or pass --force.";
         if (!options.force && !options.check && !options.dryRun) throw new Error(message);
         if (!options.force) err(`warning: ${message}\n`);
@@ -381,12 +422,13 @@ async function migrate({ options, io, cwd, out, git, modules, pin, conversion, g
       compared: options.from ? "the --from ref" : "the compared ref", conversion,
     });
     out(renderPlan(plan, { notes }));
-    if (options.apply && plan.blocked) throw new Error(`nothing was changed. ${plan.blocked}`);
+    // A blocked plan is a failed one: exit 2, whether or not --apply was asked for.
+    if (plan.blocked) throw new Error(`nothing was changed. ${plan.blocked}`);
     if (plan.nothing) return 0;
     if (options.apply) {
       for (const line of applyPlan(plan, { cwd })) out(`${line}\n`);
       out("Review `git status`, then commit. Nothing was committed.\n");
-    } else if (!plan.blocked) {
+    } else {
       out("\nThis was a plan. Re-run with --apply to write and delete these files locally.\n");
     }
     return 0;

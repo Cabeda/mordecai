@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, test } from "node:test";
-import { loadConfig } from "../scripts/factory/config.mjs";
+import { applyFactoryEnvOverrides, legacyConfigFrom, loadConfig, resolveRole } from "../scripts/factory/config.mjs";
 import { explain } from "../scripts/factory/cli/explain.mjs";
 import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import { ConfigV1Error, MIGRATE_HINT, normalizeConfig } from "../scripts/factory/modules.mjs";
+import { roleEnabled } from "../scripts/factory/role-permissions.mjs";
 import { main as realMain } from "../scripts/factory/sync/cli.mjs";
-import { ConversionRefused, classify, convertLegacy, equivalenceDifferences } from "../scripts/factory/sync/convert.mjs";
+import { ConversionRefused, classify, convertLegacy, emitYaml, equivalenceDifferences, equivalenceReport, loginRefusal } from "../scripts/factory/sync/convert.mjs";
 import { callableFetch } from "./fixtures/callable.ts";
 import { scrubProcessEnv } from "./fixtures/clean-env.ts";
 
@@ -25,6 +26,13 @@ type Context = { after: (fn: () => void) => void };
 const EXAMPLES = ["examples/convocados.factory.yaml", "examples/dotfiles.factory.yaml", "factory.yaml"];
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 const parse = (path: string) => parseSimpleYaml(read(path));
+
+/** What a maintainer exports before converting: version 1 takes the bot login from FACTORY_APP_SLUG. */
+const slugEnv = (login: string) => ({ FACTORY_APP_SLUG: login.replace(/\[bot\]$/, "") });
+const DOTFILES_ENV = slugEnv("your-app[bot]");
+const exampleEnv = (example: string) => slugEnv(loadConfig(join(ROOT, example), {}).identities.master.login);
+/** The converted file as the runtime loads it: normalized, then the environment applied. */
+const convertedFrom = (yaml: string, env: Record<string, string> = DOTFILES_ENV) => applyFactoryEnvOverrides(normalizeConfig(parseSimpleYaml(yaml)), env);
 
 function scratch(context: Context): string {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-convert-"));
@@ -59,9 +67,16 @@ for (const example of EXAMPLES) {
     assert.equal(convertLegacy(raw).yaml, yaml, "deterministic");
 
     // The existing parser reads it, and it is a valid version 1 file.
-    const converted = normalizeConfig(parseSimpleYaml(yaml));
-    const legacy = loadConfig(join(ROOT, example), {});
+    const env = exampleEnv(example);
+    const converted = convertedFrom(yaml, env);
+    const legacy = loadConfig(join(ROOT, example), env);
     assert.deepEqual(equivalenceDifferences(legacy, converted), []);
+    // Every role the legacy file enables stays enabled (the workflows gate on this, not on the module), and logs in as before.
+    for (const role of Object.keys(legacy.roles)) {
+      assert.equal(roleEnabled(converted, role), roleEnabled(legacy, role), `${example}: ${role} enabled`);
+      assert.equal(resolveRole(converted, role).login, resolveRole(legacy, role).login, `${example}: ${role} login`);
+    }
+    assert.deepEqual(converted.roles, legacy.roles);
 
     // Every key the legacy file says survives, role by role (the gate is not the only witness).
     assert.deepEqual(converted.limits, { ...legacy.limits, ...(legacy.limits.riskLabels ? {} : { riskLabels: [] }) });
@@ -70,6 +85,7 @@ for (const example of EXAMPLES) {
     assert.equal(converted.owner, legacy.owner);
     assert.deepEqual(converted.runtime, legacy.runtime);
     assert.deepEqual(converted.operations, legacy.operations);
+    assert.deepEqual(converted.autonomy.promoteIssues, legacy.autonomy.promoteIssues === true);
 
     // The identity goes, and the warning names the login and where it comes from now.
     const login = legacy.identities.master.login;
@@ -129,13 +145,27 @@ overrides:
   }
 });
 
-test("a grant no enabled module would use is dropped with a warning, not carried and not refused", () => {
-  const { warnings } = convertLegacy(parse("examples/dotfiles.factory.yaml"));
-  assert.ok(warnings.some((line) => line.startsWith("roles.merger grants contents:write, pull_requests:write, issues:read, but autonomy.mergeTwoWayDoors is not true;")), warnings.join("\n"));
-  assert.ok(warnings.some((line) => line.startsWith("roles.operator grants issues:write, actions:read, but there is no operations: block")), warnings.join("\n"));
-  const converted = normalizeConfig(parseSimpleYaml(convertLegacy(parse("examples/dotfiles.factory.yaml")).yaml));
-  assert.deepEqual(converted.roles.merger.permissions, {});
-  assert.deepEqual(converted.roles.operator.permissions, {});
+test("a grant no enabled module would use is carried as an explicit override, never dropped: the workflows gate on the role", () => {
+  for (const example of ["examples/dotfiles.factory.yaml", "factory.yaml"]) {
+    const raw = parse(example);
+    const { yaml, warnings } = convertLegacy(raw);
+    assert.deepEqual(warnings.filter((line) => /dropped/.test(line) && !/identit/.test(line)), [], "no grant is dropped");
+    const overrides = parseSimpleYaml(yaml).overrides.roles;
+    // The merger holds what the release profile gives it although autonomy.mergeTwoWayDoors is false; so does the operator without operations.
+    assert.deepEqual(overrides.merger, { permissions: { contents: "write", issues: "read", pull_requests: "write" } }, example);
+    assert.deepEqual(overrides.operator, { permissions: { actions: "read", issues: "write" } }, example);
+    const converted = convertedFrom(yaml, exampleEnv(example));
+    assert.deepEqual(converted.roles.merger.permissions, raw.roles.merger.permissions);
+    assert.deepEqual(converted.roles.operator.permissions, raw.roles.operator.permissions);
+    assert.equal(roleEnabled(converted, "merger"), true, `${example}: factory-automerge.yml gates on \`role-permissions enabled merger\``);
+    assert.equal(converted.modules.delivery.merge, "manual", "the module still says manual: the role is the owner's explicit grant");
+  }
+});
+
+test("a latent grant above the release profile is refused, one the release profile does not carry is an explicit grant", () => {
+  assert.deepEqual(refusalPaths(legacyDocument({}, { merger: { contents: "write", pull_requests: "write", issues: "write" } })), ["roles.merger.permissions.issues"]);
+  const { yaml } = convertLegacy(legacyDocument({}, { operator: { issues: "write", discussions: "read" } }));
+  assert.deepEqual(parseSimpleYaml(yaml).overrides.roles.operator, { permissions: { discussions: "read", issues: "write" } });
 });
 
 // ---- roles and runtime: only what differs from what the modules derive ----
@@ -151,19 +181,20 @@ test("role permissions become overrides only where they differ: lowered, removed
   assert.deepEqual(overrides.reviewer, { permissions: { checks: "read" } });
   assert.deepEqual(overrides.repairer, { permissions: { actions: "none" } });
   assert.deepEqual(overrides.orchestrator, { permissions: { discussions: "write" } });
-  assert.deepEqual(Object.keys(overrides).sort(), ["orchestrator", "repairer", "reviewer", "sweeper"]);
-  const converted = normalizeConfig(parseSimpleYaml(yaml));
+  // merger and operator are held by the legacy file though no module uses them: explicit grants.
+  assert.deepEqual(Object.keys(overrides).sort(), ["merger", "operator", "orchestrator", "repairer", "reviewer", "sweeper"]);
+  const converted = convertedFrom(yaml);
   assert.deepEqual(converted.roles.repairer.permissions, { contents: "write", pull_requests: "write", issues: "write" });
   assert.deepEqual(equivalenceDifferences({ ...loadFrom(raw) }, converted), []);
 });
 
-/** The legacy config a parsed file describes, without touching the disk. */
-function loadFrom(raw: any) {
+/** The legacy config a parsed file describes, without touching the disk, under the environment the migration runs in. */
+function loadFrom(raw: any, env: Record<string, string> = DOTFILES_ENV) {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-convert-load-"));
   try {
     const file = join(dir, "factory.json");
     writeFileSync(file, JSON.stringify(raw));
-    return loadConfig(file, {});
+    return loadConfig(file, env);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -189,7 +220,7 @@ test("a role model carries over, and a runtime pin is written only where it diff
     compaction: { keepTokens: 8000 },
   });
   assert.deepEqual(document.overrides.roles.reviewer, { model: "acme/reviewer-1" });
-  const converted = normalizeConfig(document);
+  const converted = convertedFrom(yaml);
   assert.deepEqual(equivalenceDifferences(loadFrom(raw), converted), []);
   assert.equal(converted.runtime.compaction.buffer, "15%");
 });
@@ -207,7 +238,7 @@ test("limits, checks and generated paths follow delivery; without delivery limit
   const review = parseSimpleYaml(convertLegacy(reviewOnly).yaml);
   assert.equal(review.modules.delivery, undefined);
   assert.deepEqual(review.overrides.limits, { concurrentChanges: 2, attemptsPerTask: 4, issuesPerDay: 5 });
-  assert.deepEqual(equivalenceDifferences(loadFrom(reviewOnly), normalizeConfig(review)), []);
+  assert.deepEqual(equivalenceDifferences(loadFrom(reviewOnly), applyFactoryEnvOverrides(normalizeConfig(review), DOTFILES_ENV)), []);
 
   reviewOnly.workspace = { generatedPaths: ["dist/x.js"] };
   reviewOnly.delivery = { requiredChecks: ["Build"] };
@@ -281,11 +312,23 @@ test("a stray modules: block that agrees with the conversion is kept as the auth
 
 // ---- the plan and --apply, through the real CLI code path ----
 
-function run(dir: string, argv: string[], main: Main = realMain) {
+/** The environment a maintainer runs in: FACTORY_APP_SLUG is the slug of the login the repository's file names. */
+function envOf(dir: string): Record<string, string> {
+  for (const name of ["factory.yaml", "factory.json"]) {
+    const file = join(dir, name);
+    if (!existsSync(file)) continue;
+    const raw = name.endsWith(".json") ? JSON.parse(readFileSync(file, "utf8")) : parseSimpleYaml(readFileSync(file, "utf8"));
+    const login = raw.identities?.[raw.identity ?? "master"]?.login;
+    if (typeof login === "string") return slugEnv(login);
+  }
+  return {};
+}
+
+function run(dir: string, argv: string[], main: Main = realMain, env: Record<string, string> = envOf(dir)) {
   const out: string[] = [];
   const err: string[] = [];
   return main(["--forge", "github", "--sha", SHA, ...argv], {
-    cwd: dir, stdout: (text: string) => out.push(text), stderr: (text: string) => err.push(text),
+    cwd: dir, stdout: (text: string) => out.push(text), stderr: (text: string) => err.push(text), env,
     git: () => ({ status: 1, stdout: "", stderr: "" }), fetch: callableFetch().fetch, migrateSource: { read: async () => null },
   } as any).then((status: number) => ({ status, out: out.join(""), err: err.join("") }));
 }
@@ -339,7 +382,8 @@ test("a factory.json converts to JSON, parsed back to exactly the YAML conversio
   const text = readFileSync(join(dir, "factory.json"), "utf8");
   assert.equal(text, `${JSON.stringify(parseSimpleYaml(expected.yaml), null, 2)}\n`);
   assert.deepEqual(Object.keys(JSON.parse(text)).slice(0, 2), ["version", "owner"], "version first");
-  assert.deepEqual(equivalenceDifferences(loadFrom(legacy), loadConfig(join(dir, "factory.json"), {})), []);
+  const env = exampleEnv("examples/convocados.factory.yaml");
+  assert.deepEqual(equivalenceDifferences(loadFrom(legacy, env), loadConfig(join(dir, "factory.json"), env)), []);
   assert.equal(existsSync(join(dir, "factory.yaml")), false, "no YAML file appears");
   assert.equal((await run(dir, ["--check"])).status, 0);
 });
@@ -355,10 +399,13 @@ async function refusesWhatWouldDiffer(main: Main, context: Context) {
   const text = JSON.stringify(legacy, null, 2);
   writeFileSync(join(dir, "factory.json"), text);
 
+  // A plan with a blocked entry fails: exit 2, the plan still printed.
   const plan = await run(dir, ["--migrate"], main);
-  assert.equal(plan.status, 0, plan.err);
+  assert.equal(plan.status, 2, plan.err);
+  assert.match(plan.err, /^mordecai sync: nothing was changed\. the converted factory\.json does not behave like the legacy one \(1 difference above\)$/m);
   assert.match(plan.out, /^ {2}convert {3}factory\.json \(legacy → version 1\)$/m);
   assert.match(plan.out, /The converted factory\.json does not behave like the legacy one:\n {2}- limits\.attemptsPerTask: legacy none, converted 3\n/);
+  assert.match(plan.out, /1 of these exist only because the legacy file omits the key.*pass --accept-defaults to accept it\./);
   assert.doesNotMatch(plan.out, /Re-run with --apply/);
 
   const apply = await run(dir, ["--migrate", "--apply"], main);
@@ -384,7 +431,7 @@ async function mutantMain(context: Context, file: string, from: string, to: stri
 }
 
 test("mutant: a gate that finds no difference fails the refusal test", async (context) => {
-  const mutant = await mutantMain(context, "convert.mjs", "  return differences;\n}", "  return [];\n}");
+  const mutant = await mutantMain(context, "convert.mjs", "  return { differences, defaults };", "  return { differences: [], defaults: [] };");
   await assert.rejects(() => refusesWhatWouldDiffer(mutant, context), { name: "AssertionError" });
 });
 
@@ -400,7 +447,7 @@ async function appliesDotfiles(main: Main, context: Context) {
 
 test("the dotfiles example applies; a conversion that forgets role overrides is caught by the gate", async (context) => {
   await appliesDotfiles(realMain, context);
-  const mutant = await mutantMain(context, "convert.mjs", "if (Object.keys(permissions).length > 0) entry.permissions = sorted(permissions);", "");
+  const mutant = await mutantMain(context, "convert.mjs", "      if (Object.keys(permissions).length > 0) entry.permissions = sorted(permissions);\n    }\n    if (Object.keys(entry)", "    }\n    if (Object.keys(entry)");
   await assert.rejects(() => appliesDotfiles(mutant, context), { name: "AssertionError" });
 });
 
@@ -411,7 +458,8 @@ test("a legacy file that cannot be converted prints the key paths, blocks the ca
   writeFileSync(join(dir, "factory.yaml"), text);
 
   const plan = await run(dir, ["--migrate"]);
-  assert.equal(plan.status, 0, plan.err);
+  assert.equal(plan.status, 2, "a plan with a blocked entry exits 2");
+  assert.match(plan.err, /^mordecai sync: nothing was changed\. factory\.yaml cannot be converted to version 1: roles\.reviewer\.permissions\.contents: /m);
   assert.match(plan.out, /^ {2}blocked {3}factory\.yaml \(legacy → version 1; cannot be converted\)\n {14}roles\.reviewer\.permissions\.contents: write is above the read/m);
   assert.match(plan.out, /^ {2}blocked {3}\.github\/workflows\/mordecai\.yml \(fix factory\.yaml first\)$/m);
   assert.doesNotMatch(plan.out, /Re-run with --apply|Converted factory/);
@@ -444,7 +492,8 @@ test("a legacy file with a stray modules: key: an agreeing block is kept and app
   const mixed = `${legacy}modules:\n  pullRequestReview: {}\n`;
   writeFileSync(join(bad, "factory.yaml"), mixed);
   const plan = await run(bad, ["--migrate"]);
-  assert.equal(plan.status, 0, plan.err);
+  assert.equal(plan.status, 2, plan.err);
+  assert.match(plan.err, /; remove the modules: block you added, or make it match the legacy keys$/m);
   for (const key of ["modules.dailyReview", "modules.delivery", "modules.operations"]) {
     assert.match(plan.out, new RegExp(`^ {14}${key.replace(".", "\\.")}: the legacy keys enable it, but the modules: block does not$`, "m"));
   }
@@ -452,7 +501,7 @@ test("a legacy file with a stray modules: key: an agreeing block is kept and app
   assert.doesNotMatch(plan.out, /Re-run with --apply/);
   const refused = await run(bad, ["--migrate", "--apply"]);
   assert.equal(refused.status, 2);
-  assert.match(refused.err, /nothing was changed\. factory\.yaml cannot be converted to version 1: modules\.dailyReview: /);
+  assert.match(refused.err, /nothing was changed\. factory\.yaml cannot be converted to version 1: modules\.dailyReview: .*; remove the modules: block you added, or make it match the legacy keys$/m);
   assert.equal(files(bad).config, mixed);
   assert.equal(files(bad).hasWorkflow, false);
 
@@ -470,7 +519,10 @@ test("the plain conversion warns about nothing but the identity when the legacy 
   const { yaml, warnings } = convertLegacy(minimal);
   assert.equal(yaml, "version: 1\nowner: acme\nmodules:\n  pullRequestReview: {}\n");
   assert.deepEqual(warnings, []);
-  assert.deepEqual(equivalenceDifferences(loadFrom(minimal), normalizeConfig(parseSimpleYaml(yaml))), []);
+  // The file states no model chain: version 1 writes the release's, which is a default, not a difference.
+  const report = equivalenceReport(loadFrom(minimal, {}), normalizeConfig(parseSimpleYaml(yaml)));
+  assert.deepEqual(report.differences, []);
+  assert.deepEqual(report.defaults, ['runtime.modelChain: legacy none, converted ["opencode-go/muse-ember-1.1-free","opencode-go/deepseek-v4.1-flash"]']);
 });
 
 test("the YAML the conversion writes reads back exactly, whatever the strings are", () => {
@@ -481,4 +533,147 @@ test("the YAML the conversion writes reads back exactly, whatever the strings ar
   const document = parseSimpleYaml(convertLegacy(raw).yaml);
   assert.deepEqual(document.modules.delivery.checks.required, ["Analyze (javascript-typescript)", "true", "a, b", "x: y", "# not a comment", "12", "say \"hi\"", " lead"]);
   assert.deepEqual(document.modules.delivery.generatedPaths, ["a b/c.ts", "d/e#f.ts", ".astro/types.d.ts"]);
+});
+
+// ---- P10: a file's `version` key says what it is only when it is a real one ----
+
+test("version: 0, version: \"0\" and a version key with no value are legacy files: --migrate converts them to version 1", async (context) => {
+  const legacy = read("examples/dotfiles.factory.yaml");
+  assert.equal(classify({ version: 0 }), "legacy");
+  assert.equal(classify({ version: "0" }), "legacy");
+  assert.equal(classify({ version: null }), "legacy");
+  assert.equal(classify({ version: 1 }), "v1");
+  assert.equal(classify({ version: "1" }), "other");
+  assert.equal(classify({ version: 2 }), "other");
+  assert.equal(classify({ version: null, modules: {} }), "versionless");
+  assert.equal(classify({ version: "0", modules: {}, ...parse("examples/dotfiles.factory.yaml") }), "mixed");
+
+  const expected = convertLegacy(parse("examples/dotfiles.factory.yaml")).yaml;
+  for (const first of ['version: "0"\n', "version: 0\n", "version:\n"]) {
+    const dir = scratch(context);
+    writeFileSync(join(dir, "factory.yaml"), `${first}${legacy}`);
+    const plan = await run(dir, ["--migrate"]);
+    assert.equal(plan.status, 0, `${first.trim()}: ${plan.err}`);
+    assert.match(plan.out, /^ {2}convert {3}factory\.yaml \(legacy → version 1\)$/m, first);
+    const apply = await run(dir, ["--migrate", "--apply"]);
+    assert.equal(apply.status, 0, `${first.trim()}: ${apply.err}`);
+    assert.equal(files(dir).config, expected, `${first.trim()}: the converted file has no trace of the old version key`);
+  }
+  const json = scratch(context);
+  writeFileSync(join(json, "factory.json"), JSON.stringify({ version: null, ...parse("examples/dotfiles.factory.yaml") }));
+  const applied = await run(json, ["--migrate", "--apply"]);
+  assert.equal(applied.status, 0, applied.err);
+  assert.equal(JSON.parse(readFileSync(join(json, "factory.json"), "utf8")).version, 1);
+});
+
+test("emitYaml writes only what the parser reads back as the same document, and throws for anything else", () => {
+  const document = { version: 1, owner: "acme", modules: { delivery: { limits: { riskLabels: ["a b", "true", "x: y"] }, generatedPaths: [] } }, empty: {} };
+  assert.deepEqual(parseSimpleYaml(emitYaml(document)), document);
+  // A value the subset cannot spell: a null (it would come back as the string "null"), a list in a list, a number that is not one.
+  for (const bad of [{ a: null }, { a: [["x"]] }, { a: [{ b: 1 }] }, { a: Number.NaN }, { a: [null] }]) {
+    assert.throws(() => emitYaml(bad), { message: "the converted file does not read back as written" }, JSON.stringify(bad));
+  }
+  assert.throws(() => emitYaml({ "bad key": 1 }), /cannot write the key "bad key"/);
+});
+
+// ---- P1: the login, the model chain and promoteIssues are part of the gate ----
+
+test("Convocados without FACTORY_APP_SLUG is refused naming the login and the fix; with it, it converts", async (context) => {
+  const dir = scratch(context);
+  writeFileSync(join(dir, "factory.yaml"), read("examples/convocados.factory.yaml"));
+  const message = "identities.master.login is convocados-master[bot]; version 1 takes the login from FACTORY_APP_SLUG. " +
+    "Run again with FACTORY_APP_SLUG=convocados-master (and set the repository variable: gh variable set FACTORY_APP_SLUG --body convocados-master)";
+
+  const refused = await run(dir, ["--migrate"], realMain, {});
+  assert.equal(refused.status, 2, refused.out);
+  assert.match(refused.out, /^ {2}blocked {3}factory\.yaml \(legacy → version 1; cannot be converted\)$/m);
+  assert.ok(refused.out.includes(`              ${message}\n`), refused.out);
+  assert.ok(refused.err.includes(`factory.yaml cannot be converted to version 1: ${message}`), refused.err);
+  const applied = await run(dir, ["--migrate", "--apply"], realMain, {});
+  assert.equal(applied.status, 2);
+  assert.equal(files(dir).config, read("examples/convocados.factory.yaml"), "nothing was written");
+  assert.equal(files(dir).hasWorkflow, false);
+
+  // A different slug in the environment changes both files alike, so nothing differs.
+  const other = await run(dir, ["--migrate"], realMain, { FACTORY_APP_SLUG: "someone-else" });
+  assert.equal(other.status, 0, "both files log in as someone-else under this environment: nothing differs");
+
+  const ok = await run(dir, ["--migrate", "--apply"], realMain, { FACTORY_APP_SLUG: "convocados-master" });
+  assert.equal(ok.status, 0, ok.err);
+  assert.equal(files(dir).config, convertLegacy(parse("examples/convocados.factory.yaml")).yaml);
+
+  // The gate itself: the login every role resolves to.
+  const raw = parse("examples/convocados.factory.yaml");
+  const legacy = legacyConfigFrom(raw, {});
+  const converted = convertedFrom(convertLegacy(raw).yaml, {});
+  assert.equal(loginRefusal(legacy, converted), message);
+  assert.equal(loginRefusal(legacyConfigFrom(raw, slugEnv("convocados-master[bot]")), convertedFrom(convertLegacy(raw).yaml, slugEnv("convocados-master[bot]"))), null);
+  assert.ok(equivalenceDifferences(legacy, converted).some((line) => line.startsWith("roles.reviewer.login: legacy")));
+});
+
+test("a legacy file with no model chain is blocked until --accept-defaults, and the plan lists what the release fills in", async (context) => {
+  const dir = scratch(context);
+  const legacy = parse("examples/dotfiles.factory.yaml");
+  delete legacy.runtime.modelChain;
+  const text = JSON.stringify(legacy, null, 2);
+  writeFileSync(join(dir, "factory.json"), text);
+  const line = 'runtime.modelChain: legacy none, converted ["opencode-go/muse-ember-1.1-free","opencode-go/deepseek-v4.1-flash"]';
+
+  const plan = await run(dir, ["--migrate"]);
+  assert.equal(plan.status, 2, plan.out);
+  assert.ok(plan.out.includes(`The converted factory.json does not behave like the legacy one:\n  - ${line}\n`), plan.out);
+  assert.match(plan.out, /pass --accept-defaults to accept it\./);
+  assert.match(plan.err, /nothing was changed\. the converted factory\.json does not behave like the legacy one \(1 difference above\)/);
+  const apply = await run(dir, ["--migrate", "--apply"]);
+  assert.equal(apply.status, 2);
+  assert.equal(readFileSync(join(dir, "factory.json"), "utf8"), text);
+
+  const accepted = await run(dir, ["--migrate", "--accept-defaults"]);
+  assert.equal(accepted.status, 0, accepted.err);
+  assert.ok(accepted.out.includes(`Release defaults the converted factory.json adds, because the legacy file omits them (accepted with --accept-defaults):\n  - ${line}\n`), accepted.out);
+  assert.doesNotMatch(accepted.out, /does not behave like the legacy one/);
+  assert.match(accepted.out, /Re-run with --apply/);
+  const done = await run(dir, ["--migrate", "--apply", "--accept-defaults"]);
+  assert.equal(done.status, 0, done.err);
+  assert.equal(JSON.parse(readFileSync(join(dir, "factory.json"), "utf8")).version, 1);
+
+  // --accept-defaults never excuses a real difference.
+  const real = scratch(context);
+  const differing = parse("examples/dotfiles.factory.yaml");
+  delete differing.runtime.modelChain;
+  differing.autonomy = { triageMode: "advise", promoteIssues: true, mergeTwoWayDoors: false, resolveConflicts: false };
+  writeFileSync(join(real, "factory.json"), JSON.stringify(differing));
+  const blocked = await run(real, ["--migrate", "--accept-defaults"]);
+  assert.equal(blocked.status, 2, blocked.out);
+  assert.match(blocked.out, /^ {2}- autonomy\.promoteIssues: legacy true, converted false$/m);
+  assert.doesNotMatch(blocked.out, /accept-defaults to accept/, "the real difference is not a default");
+  assert.match(blocked.out, /Release defaults the converted factory\.json adds/, "the accepted default is still listed");
+});
+
+test("autonomy.promoteIssues is compared: triageMode: advise with promoteIssues: true converts to a file that does not offer issues", () => {
+  const raw = legacyDocument({ autonomy: { triageMode: "advise", promoteIssues: true, mergeTwoWayDoors: false, resolveConflicts: false } });
+  const converted = convertedFrom(convertLegacy(raw).yaml);
+  assert.equal(converted.autonomy.promoteIssues, false);
+  const report = equivalenceReport(loadFrom(raw), converted);
+  assert.deepEqual(report.differences, ["autonomy.promoteIssues: legacy true, converted false"]);
+  // The converse: handle with promoteIssues left false.
+  const handle = legacyDocument({ autonomy: { triageMode: "handle", promoteIssues: false, mergeTwoWayDoors: false, resolveConflicts: false } });
+  assert.deepEqual(equivalenceReport(loadFrom(handle), convertedFrom(convertLegacy(handle).yaml)).differences, ["autonomy.promoteIssues: legacy false, converted true"]);
+});
+
+test("the gate compares, per role, whether it is enabled and the login it resolves to", () => {
+  const raw = legacyDocument();
+  const legacy = loadFrom(raw);
+  const converted = convertedFrom(convertLegacy(raw).yaml);
+  assert.deepEqual(equivalenceDifferences(legacy, converted), []);
+  const off = structuredClone(converted);
+  off.roles.merger.permissions = {};
+  const lines = equivalenceDifferences(legacy, off);
+  assert.ok(lines.includes("roles.merger.enabled: legacy true, converted false"), lines.join("\n"));
+  assert.ok(lines.some((line) => line.startsWith("roles.merger.permissions:")));
+  const login = structuredClone(converted);
+  login.roles.sweeper.identity = "other";
+  login.identities.other = { login: "other-bot[bot]" };
+  assert.ok(equivalenceDifferences(legacy, login).includes('roles.sweeper.login: legacy "your-app[bot]", converted "other-bot[bot]"'));
+  assert.ok(resolveRole(legacy, "sweeper"));
 });

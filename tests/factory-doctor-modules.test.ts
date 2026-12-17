@@ -10,7 +10,7 @@ import {
 } from "../scripts/factory/doctor.mjs";
 import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import { appPermissions, normalizeConfig } from "../scripts/factory/modules.mjs";
-import { doctor, ensureLabels, paged } from "../scripts/factory/onboarding/enrollment.mjs";
+import { activate, doctor, ensureLabels, gh as runGh, paged, secrets } from "../scripts/factory/onboarding/enrollment.mjs";
 import { main as sync } from "../scripts/factory/sync/cli.mjs";
 import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
 import { callableFetch } from "./fixtures/callable.ts";
@@ -301,6 +301,77 @@ test("doctor reads every file it needs from the default branch, creating nothing
   const writes = world.calls().filter((call) => ["secret set", "variable set", "pr create", "workflow run"].includes(`${call[0]} ${call[1]}`)
     || call.includes("--method") && call[call.indexOf("--method") + 1] !== "GET");
   assert.deepEqual(writes, []);
+});
+
+// ---- secrets belong to an app: only Actions secrets count ----
+
+test("a dependabot-only secret with a required name is not the Actions secret: it neither satisfies doctor nor reads as a bootstrap install", async (context) => {
+  const world = await moduleWorld(context, { secrets: {
+    "factory-publish": ["FACTORY_APP_KEY", { name: "FACTORY_REVIEW_KEY", app: "dependabot" }], "factory-model": ["OPENCODE_API_KEY"],
+    repo: [{ name: "FACTORY_APP_KEY", app: "dependabot" }],
+  } });
+  assert.deepEqual([...secrets(REPO, "factory-publish")], ["FACTORY_APP_KEY"]);
+  assert.deepEqual([...secrets(REPO)], [], "no Actions secret at repository level");
+  // The review key exists only for dependabot, so it is missing; the repository-level dependabot copy is not a bootstrap install.
+  assert.throws(() => doctor(REPO), (error: Error) => {
+    assert.match(error.message, /Set the FACTORY_REVIEW_KEY secret in the factory-publish environment/);
+    assert.doesNotMatch(error.message, /bootstrap\.sh install/);
+    return true;
+  });
+  world.update((state) => { state.secrets["factory-publish"] = ["FACTORY_APP_KEY", "FACTORY_REVIEW_KEY"]; });
+  assert.doesNotThrow(() => doctor(REPO));
+  // The same name as an Actions secret at repository level is the bootstrap install.
+  world.update((state) => { state.secrets.repo = ["FACTORY_APP_KEY"]; });
+  assert.throws(() => doctor(REPO), /bootstrap\.sh install \(repository secrets FACTORY_APP_KEY\)/);
+  // Every listing asked for Actions secrets explicitly.
+  const lists = world.called("secret", "list");
+  assert.ok(lists.length > 0);
+  for (const call of lists) assert.equal(call[call.indexOf("--app") + 1], "actions", JSON.stringify(call));
+});
+
+// ---- activate: a setting changed after the setup run started is not what the run checked ----
+
+const SETUP_RUN = "5";
+/** A paused review-only repository with a successful setup run on the current main, started 2026-02-01, and an open pilot issue. */
+async function activationWorld(context: { after: (fn: () => void) => void }) {
+  return moduleWorld(context, {
+    actionRuns: { [SETUP_RUN]: {
+      run_started_at: "2026-02-01T00:00:00Z", path: ".github/workflows/factory-setup.yml", head_branch: "main",
+      head_sha: "c".repeat(40), event: "workflow_dispatch", conclusion: "success",
+    } },
+    runJobs: { [SETUP_RUN]: [
+      { name: "model", conclusion: "success" },
+      ...Array.from({ length: 9 }, (_, index) => ({ name: `doctor (role-${index})`, conclusion: "success" })),
+    ] },
+    issueDetails: { 12: { state: "open", labels: [] } },
+  });
+}
+
+test("activate refuses when a setting was updated after the setup run started, and writes no FACTORY_PAUSED", async (context) => {
+  const world = await activationWorld(context);
+  // The fake's clock stamps what is set: the model variable is changed (to the same value) well after the run began.
+  world.update((state) => { state.clock = "2026-03-01T00:00:00Z"; });
+  runGh(["variable", "set", "FACTORY_MODEL", "--repo", REPO, "--body", world.state().variables.FACTORY_MODEL]);
+  assert.throws(() => activate(REPO, "12", SETUP_RUN), /Run setup again after changing the runtime or credentials/);
+  assert.deepEqual(world.called("variable", "set").filter((call) => call.includes("FACTORY_PAUSED")), [], "FACTORY_PAUSED was not written");
+  assert.deepEqual(world.called("variable", "set").filter((call) => call.includes("FACTORY_PILOT_ISSUE")), []);
+  assert.equal(world.state().variables.FACTORY_PAUSED, "true");
+
+  // A credential counts as much as a variable: the model key was rotated after the run.
+  const credential = await activationWorld(context);
+  credential.update((state) => { state.stamps = { "secret/factory-model/OPENCODE_API_KEY": "2026-03-01T00:00:00Z" }; });
+  assert.throws(() => activate(REPO, "12", SETUP_RUN), /Run setup again/);
+  assert.equal(credential.state().variables.FACTORY_PAUSED, "true");
+});
+
+test("activate passes when every setting is older than the setup run, and pauses nothing else", async (context) => {
+  const world = await activationWorld(context);
+  assert.deepEqual(activate(REPO, "12", SETUP_RUN), { repo: REPO, issue: "12", active: true });
+  assert.equal(world.state().variables.FACTORY_PAUSED, "false");
+  assert.equal(world.state().variables.FACTORY_PILOT_ISSUE, "12");
+  // Each setting is read with its timestamp, so the comparison is real.
+  assert.ok(world.called("variable", "list").some((call) => call.includes("name,value,updatedAt")));
+  assert.ok(world.called("secret", "list").every((call) => call[call.indexOf("--app") + 1] === "actions"));
 });
 
 // ---- paginated reads: the fake serves per_page/page like gh does ----

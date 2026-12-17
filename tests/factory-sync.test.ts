@@ -492,11 +492,13 @@ test("copied factory-*.yml workflows block a plain sync unless --force; --check 
     writeFileSync(join(dir, ".github/workflows/factory-reviewer.yml"), "name: copy\n");
     writeFileSync(join(dir, ".github/workflows/factory-daily.yml"), "name: copy\n");
     writeFileSync(join(dir, ".github/workflows/ci.yml"), "name: CI\n");
-    const message = "Found copied Mordecai workflows (factory-daily.yml, factory-reviewer.yml). Writing mordecai.yml next to them would run reviews and delivery twice. Run `mordecai sync --migrate` to replace them, or pass --force.";
+    // factory-daily.yml belongs to dailyReview, which is not enabled: it is not a duplicate, so it is not in the message.
+    const message = "Found copied Mordecai workflows (factory-reviewer.yml). Writing mordecai.yml next to them would run reviews and delivery twice. Run `mordecai sync --migrate` to replace them, or pass --force.";
 
     const blocked = harnessNet(dir, ["pullRequestReview"]);
     assert.equal(await main(["--forge", "github", "--sha", SHA], blocked.io), 2);
     assert.ok(blocked.err().includes(message), blocked.err());
+    assert.ok(blocked.err().includes("note: factory-daily.yml still runs on its own triggers (module dailyReview is not enabled)\n"), blocked.err());
     assert.doesNotMatch(blocked.err(), /Usage:/);
     assert.equal(existsSync(join(dir, ".github/workflows/mordecai.yml")), false);
 
@@ -510,6 +512,15 @@ test("copied factory-*.yml workflows block a plain sync unless --force; --check 
     const forced = harnessNet(dir, ["pullRequestReview"]);
     assert.equal(await main(["--forge", "github", "--sha", SHA, "--force"], forced.io), 0);
     assert.doesNotMatch(forced.err(), /warning/);
+    assert.equal(existsSync(join(dir, ".github/workflows/mordecai.yml")), true);
+
+    // Only copies of modules that are not enabled: nothing would run twice, so the sync writes, and says what still runs.
+    rmSync(join(dir, ".github/workflows/mordecai.yml"));
+    rmSync(join(dir, ".github/workflows/factory-reviewer.yml"));
+    const idle = harnessNet(dir, ["pullRequestReview"]);
+    assert.equal(await main(["--forge", "github", "--sha", SHA], idle.io), 0, idle.err());
+    assert.match(idle.err(), /^note: factory-daily\.yml still runs on its own triggers \(module dailyReview is not enabled\)$/m);
+    assert.doesNotMatch(idle.err(), /Found copied|warning/);
     assert.equal(existsSync(join(dir, ".github/workflows/mordecai.yml")), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -826,13 +837,15 @@ test("migrate --apply writes the caller, deletes identical copies and nothing el
     // A second run has nothing left to migrate: it says so, lists what was kept, and offers no upgrade note or --apply.
     const again = harnessNet(dir, ["pullRequestReview"], { migrateSource });
     assert.equal(await main(["--migrate", "--forge", "github"], again.io), 0);
-    assert.equal(again.out().split("\n")[0], "Nothing to migrate.");
+    // Kept copies still run next to the caller: the move is not finished, and the first line says so.
+    assert.equal(again.out().split("\n")[0], "Nothing to delete; 3 kept copies still run alongside mordecai.yml");
+    assert.doesNotMatch(again.out(), /Nothing to migrate/);
     assert.match(again.out(), /\nKept, needs your decision:\n[^]*  keep {6}\.github\/workflows\/factory-janitor\.yml /);
     assert.doesNotMatch(again.out(), /  delete |Migration plan|Applying this also upgrades|Copies compared|This was a plan|--apply|Review `git status`/);
     // --apply on nothing writes nothing and says nothing more.
     const applied = harnessNet(dir, ["pullRequestReview"], { migrateSource });
     assert.equal(await main(["--migrate", "--apply", "--forge", "github"], applied.io), 0);
-    assert.equal(applied.out().split("\n")[0], "Nothing to migrate.");
+    assert.equal(applied.out().split("\n")[0], "Nothing to delete; 3 kept copies still run alongside mordecai.yml");
     assert.doesNotMatch(applied.out(), /Nothing was committed/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

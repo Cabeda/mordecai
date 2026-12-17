@@ -766,10 +766,21 @@ test("a dry run finds factory.yaml in the working tree even when gh is signed ou
   assert.deepEqual(filesListed(kept.stdout()), [".github/workflows/mordecai.yml"]);
 
   writeFileSync(join(cwd, "factory.yaml"), LEGACY_YAML);
+  // A dry run behaves like the real run: exit 1 with the convert message, no plan body.
   const legacy = offline({ cwd });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], legacy.io), 0, "a preview still succeeds");
-  assert.match(legacy.stdout(), /\nnote: factory\.yaml exists; init keeps it unchanged\. It is the legacy shape: convert it with `mordecai sync --migrate` first\.\n/);
-  assert.doesNotMatch(legacy.stdout(), new RegExp(KEPT));
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], legacy.io), 1, legacy.stderr());
+  assert.ok(legacy.stderr().endsWith("factory.yaml exists; init keeps it unchanged. It is the legacy shape: convert it with `mordecai sync --migrate` first.\n"), legacy.stderr());
+  assert.doesNotMatch(legacy.stderr(), /Usage:/);
+  assert.equal(legacy.stdout(), "", "no plan, no pull request body");
+
+  // Exactly what the real run says and returns for the same file.
+  writeFileSync(join(cwd, "factory.yaml"), LEGACY_YAML);
+  const onBranch = createWorld({ files: { "factory.yaml": LEGACY_YAML } });
+  context.after(() => onBranch.cleanup());
+  const f = files(context);
+  const real = offline();
+  assert.equal(await init(reviewArgs(f), real.io), 1);
+  assert.ok(legacy.stderr().endsWith(real.stderr()), `${legacy.stderr()} vs ${real.stderr()}`);
 });
 
 test("a dry run refuses a factory.yaml that lacks a chosen module before printing any plan, and gives the lines to add", async (context) => {
@@ -808,6 +819,32 @@ test("a real run says it keeps an existing factory.yaml and the pull request bod
   assert.doesNotMatch(world.state().createdBody, /the modules above and nothing else/);
 });
 
+// The explanation of a kept factory.yaml is what that file enables, never what this command line asked for.
+const WIDER_YAML = "version: 1\nmodules:\n  pullRequestReview: {}\n  dailyReview: {}\n";
+const enabledLine = (text: string, module: string) => new RegExp(`^${module}\\s+enabled`, "m").test(text);
+
+test("a kept factory.yaml is explained from the file: a module it enables is never reported as disabled (dry run and real run)", async (context) => {
+  const world = createWorld({ files: { "factory.yaml": WIDER_YAML } });
+  context.after(() => world.cleanup());
+  const dry = offline();
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], dry.io), 0, dry.stderr());
+  assert.ok(enabledLine(dry.stdout(), "pullRequestReview"), dry.stdout());
+  assert.ok(enabledLine(dry.stdout(), "dailyReview"), "dailyReview is enabled in the kept file");
+  assert.doesNotMatch(dry.stdout(), /^dailyReview\s+disabled/m);
+
+  const f = files(context);
+  const run = offline();
+  assert.equal(await init(reviewArgs(f), run.io), 0, run.stderr());
+  const body = world.state().createdBody;
+  assert.ok(enabledLine(body, "dailyReview"), body);
+  assert.doesNotMatch(body, /^dailyReview\s+disabled/m);
+
+  // The plan carries the text, only when the file is kept; a new file is still explained from the chosen modules.
+  const kept = buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: "v1.22.0", keepsFactoryYaml: true, existingYaml: WIDER_YAML });
+  assert.equal(kept.existingYaml, WIDER_YAML);
+  assert.equal(buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: "v1.22.0", existingYaml: WIDER_YAML }).existingYaml, undefined);
+});
+
 // ---- H15: what gh says is shown, except next to a secret ----
 
 test("an auth failure on `secret set` never repeats what gh said; other calls do", async (context) => {
@@ -827,6 +864,51 @@ test("gh's own wordings of 'not signed in' are all recognised, and ordinary fail
   for (const said of ["HTTP 404: Not Found", "HTTP 403: Resource not accessible by integration", "rate limit exceeded", "", undefined]) {
     assert.equal(isAuthFailure(said), false, String(said));
   }
+});
+
+// ---- the fake gh keeps secrets per app and stamps updatedAt from a settable clock ----
+
+test("the fake gh lists only the secrets of the app asked for, and every init and doctor listing asks for Actions", async (context) => {
+  const world = createWorld({
+    environments: { "factory-publish": { custom: true, policies: [{ name: "main", type: "branch" }] } },
+    secrets: { repo: ["ACTIONS_ONE", { name: "DEPENDABOT_ONE", app: "dependabot" }], "factory-publish": ["FACTORY_APP_KEY"] },
+    variables: { FACTORY_APP_ID: "42" },
+  });
+  context.after(() => world.cleanup());
+  const gh = (...args: string[]) => spawnSync("gh", args, { encoding: "utf8", env: cleanEnv() });
+  const names = (...args: string[]) => JSON.parse(gh("secret", "list", "--repo", REPO, "--json", "name,updatedAt", ...args).stdout).map((entry: { name: string }) => entry.name);
+  assert.deepEqual(names("--app", "actions"), ["ACTIONS_ONE"]);
+  assert.deepEqual(names("--app", "dependabot"), ["DEPENDABOT_ONE"]);
+  assert.deepEqual(names(), ["ACTIONS_ONE"], "gh lists Actions secrets unless told otherwise");
+  assert.deepEqual(names("--app", "actions", "--env", "factory-publish"), ["FACTORY_APP_KEY"]);
+  assert.equal(gh("secret", "list", "--repo", REPO, "--app", "dependabot", "--env", "factory-publish").status, 1, "environment secrets are Actions only");
+  assert.equal(gh("secret", "list", "--repo", REPO, "--app", "nope").status, 1);
+
+  // updatedAt comes from the clock at the time of the write, and a stamp can be set for one entry.
+  const stamps = () => Object.fromEntries(JSON.parse(gh("variable", "list", "--repo", REPO, "--json", "name,value,updatedAt").stdout).map((entry: { name: string; updatedAt: string }) => [entry.name, entry.updatedAt]));
+  assert.equal(stamps().FACTORY_APP_ID, "2026-01-01T00:00:00Z");
+  world.update((state) => { state.clock = "2026-06-01T12:00:00Z"; });
+  gh("variable", "set", "FACTORY_MODEL", "--repo", REPO, "--body", "x/y");
+  assert.deepEqual(stamps(), { FACTORY_APP_ID: "2026-01-01T00:00:00Z", FACTORY_MODEL: "2026-06-01T12:00:00Z" });
+  const set = spawnSync("gh", ["secret", "set", "FACTORY_REVIEW_KEY", "--repo", REPO, "--env", "factory-publish"], { input: "v", encoding: "utf8", env: cleanEnv() });
+  assert.equal(set.status, 0, set.stderr);
+  const listed = JSON.parse(gh("secret", "list", "--repo", REPO, "--app", "actions", "--env", "factory-publish", "--json", "name,updatedAt").stdout);
+  assert.deepEqual(Object.fromEntries(listed.map((entry: { name: string; updatedAt: string }) => [entry.name, entry.updatedAt])),
+    { FACTORY_APP_KEY: "2026-01-01T00:00:00Z", FACTORY_REVIEW_KEY: "2026-06-01T12:00:00Z" });
+  world.update((state) => { state.stamps["variable/FACTORY_APP_ID"] = "2027-01-01T00:00:00Z"; });
+  assert.equal(stamps().FACTORY_APP_ID, "2027-01-01T00:00:00Z");
+
+  // A real run and a dry run list secrets for Actions explicitly, every time.
+  const fresh = createWorld({ environments: { "factory-publish": { custom: true, policies: [{ name: "main", type: "branch" }] } },
+    secrets: { "factory-publish": [{ name: "FACTORY_APP_KEY", app: "dependabot" }] }, variables: { FACTORY_APP_ID: "42" } });
+  context.after(() => fresh.cleanup());
+  const run = offline();
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 0, run.stderr());
+  const lists = fresh.called("secret", "list");
+  assert.ok(lists.length > 0);
+  for (const call of lists) assert.equal(call[call.indexOf("--app") + 1], "actions", JSON.stringify(call));
+  // The only FACTORY_APP_KEY is a dependabot one, so the App is not configured and the dry run still asks for it.
+  assert.match(run.stdout(), /Inputs still needed for a real run: --app-id ID --key-file PATH \(or --create-app\), --model-key-file PATH/);
 });
 
 // ---- H18: the fake gh implements the --jq forms it is asked for and refuses the rest ----

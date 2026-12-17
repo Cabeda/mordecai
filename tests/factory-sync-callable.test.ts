@@ -795,7 +795,7 @@ test("--check --sha X regenerates with X: a file that pins another commit is dri
   const plain = harness(dir, ["pullRequestReview"]);
   assert.equal(await realMain(["--forge", "github", "--check", "--no-verify-pin"], plain.io), 0, plain.err());
   assert.match(plain.out(), /is up to date/);
-  assert.match(readHelp(), /--check +exit 1 and print the diff[^]*With --sha or --upgrade it regenerates with that pin[^]*without either it validates consistency only/);
+  assert.match(readHelp(), /--check +exit 1 and print the diff[^]*With --sha or --upgrade it regenerates with that pin[^]*without --sha\/--upgrade, checks the file against factory\.yaml and its own pin; the pin's workflows are fetched from raw\.githubusercontent\.com unless you pass --runtime PATH or --no-verify-pin/);
 });
 
 function readHelp(): string {

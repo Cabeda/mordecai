@@ -125,7 +125,8 @@ test("publish-bundle refuses a token override with one line and exit 1, before i
 test("init --help says what to do while no release qualifies; sync --help says what --check checks; doctor --help says where --repo comes from", () => {
   assert.match(help("init"), /^ {2}--runtime-ref TAG {8}Mordecai release to pin \(default: the newest vX\.Y\.Z release that accepts workflow_call; none qualifies yet, so pass --sha and --runtime\)$/m);
   const sync = help("sync");
-  assert.match(sync, /With --sha or --upgrade it regenerates with that pin, so a file that pins another commit is drift;\n\s+without either it validates consistency only/);
+  assert.match(sync, /With --sha or --upgrade it regenerates with that pin, so a file that pins another commit is drift;\n\s+without --sha\/--upgrade, checks the file against factory\.yaml and its own pin; the pin's workflows are fetched from raw\.githubusercontent\.com unless you pass --runtime PATH or --no-verify-pin/);
+  assert.match(sync, /^ {2}--runtime-ref TAG {9}the same as --upgrade TAG/m);
   const doctor = help("doctor");
   assert.match(doctor, /^Usage: mordecai doctor \[--repo OWNER\/REPO\]\n/);
   assert.match(doctor, /Without --repo it checks the repository `gh repo view` reports \(else the github\.com origin remote\), as init and try do\./);

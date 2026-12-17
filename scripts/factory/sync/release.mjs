@@ -53,7 +53,7 @@ export function parseRemoteTags(output) {
  * first so a user who has the tags needs no network; a checkout with no vX.Y.Z tag
  * falls through to the remote.
  */
-export function listReleases({ git = defaultGit, repository = DEFAULT_REPOSITORY, runtime, hint = "pin a commit instead: --sha SHA --runtime PATH" } = {}) {
+export function listReleases({ git = defaultGit, repository = DEFAULT_REPOSITORY, runtime = /** @type {string | undefined} */ (undefined), hint = "pin a commit instead: --sha SHA --runtime PATH" } = {}) {
   if (runtime) {
     const listed = git(["-C", runtime, "tag", "--list", "v*"]);
     const tags = listed.status === 0 ? listed.stdout.split("\n").map((line) => line.trim()).filter((tag) => RELEASE_TAG.test(tag)) : [];

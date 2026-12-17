@@ -103,7 +103,7 @@ export function parseSimpleYaml(text) {
     lines.push({ indent, content: stripped.trim(), number: index + 1 });
   });
 
-  const parseBlock = (start, indent) => {
+  const parseBlock = (start, indent, path = "") => {
     if (start >= lines.length || lines[start].indent < indent) return [null, start];
     if (lines[start].content === "-" || lines[start].content.startsWith("- ")) {
       const items = [];
@@ -128,17 +128,23 @@ export function parseSimpleYaml(text) {
       if (!key || !/^[A-Za-z0-9_-]+$/.test(key)) {
         throw new Error(`Expected a key: value line (line ${number}): ${content}`);
       }
-      if (Object.hasOwn(map, key)) throw new Error(`duplicate key: ${key} (line ${number})`);
+      if (Object.hasOwn(map, key)) {
+        // A module written twice is the mistake a maintainer actually makes (a second block pasted from a tutorial).
+        if (path === "modules") {
+          throw new Error(`duplicate key: ${key} under modules (line ${number}); it is already enabled above — edit that block instead of adding another`);
+        }
+        throw new Error(`duplicate key: ${key}${path ? ` under ${path}` : ""} (line ${number})`);
+      }
       const inline = colon + 1 < content.length ? content.slice(colon + 1).trim() : "";
       if (inline !== "") {
         map[key] = parseScalar(inline);
         i++;
       } else if (i + 1 < lines.length && lines[i + 1].indent > indent) {
-        const [value, next] = parseBlock(i + 1, lines[i + 1].indent);
+        const [value, next] = parseBlock(i + 1, lines[i + 1].indent, path ? `${path}.${key}` : key);
         map[key] = value;
         i = next;
       } else if (i + 1 < lines.length && lines[i + 1].indent === indent && (lines[i + 1].content === "-" || lines[i + 1].content.startsWith("- "))) {
-        const [value, next] = parseBlock(i + 1, indent);
+        const [value, next] = parseBlock(i + 1, indent, path ? `${path}.${key}` : key);
         map[key] = value;
         i = next;
       } else {

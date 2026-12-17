@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { main, parseArgs } from "../scripts/factory/sync/cli.mjs";
 import { githubWorkflow } from "../scripts/factory/sync/generate.mjs";
+import { listReleases } from "../scripts/factory/sync/release.mjs";
 import { callableFetch, noFetch, rawUrl, writeCallableWorkflows } from "./fixtures/callable.ts";
 import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
 
@@ -516,11 +517,11 @@ test("--migrate reads a legacy-shaped factory.yaml that has modules: and plans a
 // ---- K12: the conversion names the file it edits, and edits JSON as JSON ----
 
 /** `sync` with the real configuration loader in `dir`, the pin given, and nothing fetched. */
-function realLoader(dir: string, argv: string[]) {
+function realLoader(dir: string, argv: string[], env: Record<string, string> = { FACTORY_APP_SLUG: "convocados-master" }) {
   const out: string[] = [];
   const err: string[] = [];
   const code = main(["--forge", "github", "--sha", SHA, ...argv], {
-    cwd: dir, stdout: (text: string) => out.push(text), stderr: (text: string) => err.push(text),
+    cwd: dir, env, stdout: (text: string) => out.push(text), stderr: (text: string) => err.push(text),
     git: () => ({ status: 1, stdout: "", stderr: "" }), fetch: callableFetch().fetch, migrateSource: { read: async () => null },
   });
   return code.then((status) => ({ status, out: out.join(""), err: err.join("") }));
@@ -564,7 +565,8 @@ test("--migrate on a legacy file with a conflicting stray modules: key names the
   writeFileSync(file, MIXED);
 
   const plan = await realLoader(dir, ["--migrate"]);
-  assert.equal(plan.status, 0, plan.err);
+  assert.equal(plan.status, 2, "a plan with a blocked entry exits 2");
+  assert.match(plan.err, /; remove the modules: block you added, or make it match the legacy keys\n$/);
   assert.match(plan.out, /^ {2}blocked {3}factory\.yaml \(legacy → version 1; cannot be converted\)$/m);
   for (const key of ["dailyReview", "delivery", "operations"]) {
     assert.match(plan.out, new RegExp(`^ {14}modules\\.${key}: the legacy keys enable it, but the modules: block does not$`, "m"));
@@ -594,8 +596,8 @@ test("a sparse legacy file with a stray modules: key is converted from its legac
   const file = join(dir, "factory.yaml");
   const sparse = "owner: acme\nautonomy:\n  triageMode: off\nmodules:\n  pullRequestReview: {}\n";
   writeFileSync(file, sparse);
-  const plan = await realLoader(dir, ["--migrate"]);
-  assert.equal(plan.status, 0, plan.err);
+  const plan = await realLoader(dir, ["--migrate"], {});
+  assert.equal(plan.status, 2, plan.err);
   assert.doesNotMatch(plan.err, /no module is enabled/);
   assert.match(plan.out, /^ {14}modules\.pullRequestReview: the modules: block enables it, but the legacy keys do not$/m);
   assert.match(plan.out, /^ {2}blocked {3}\.github\/workflows\/mordecai\.yml \(fix factory\.yaml first\)$/m);
@@ -763,4 +765,100 @@ test("the real CLI resolves tags and reads --runtime files even when GIT_DIR poi
   const migrated = run("--migrate", "--runtime", runtime.dir);
   assert.equal(migrated.status, 0, migrated.stderr);
   assert.match(migrated.stdout, /^Copies compared against [0-9a-f]{40} \(v1\.6\.0\);/m);
+});
+
+// ---- P10: behaviors a mutation left alive ----
+
+test("--migrate --apply refuses to remove a module without --yes; a plain --migrate plan only warns", async (context) => {
+  const dir = scratch(context);
+  const migrateSource = { read: async () => null };
+  const both = harnessNet(dir, ["pullRequestReview", "dailyReview"]);
+  assert.equal(await main(["--forge", "github", "--sha", SHA], both.io), 0);
+  const before = written(dir);
+  const warning = `warning: dailyReview is enabled in ${WORKFLOW} but not in factory.yaml; this sync removes it\n`;
+
+  // The plan changes nothing, so it says what the write would do and goes on.
+  const plan = harnessNet(dir, ["pullRequestReview"], { migrateSource });
+  assert.equal(await main(["--migrate", "--forge", "github"], plan.io), 0, plan.err());
+  assert.ok(plan.err().startsWith(warning), plan.err());
+  assert.match(plan.out(), /This was a plan/);
+
+  // --apply would write the removal: refused until --yes.
+  const apply = harnessNet(dir, ["pullRequestReview"], { migrateSource });
+  assert.equal(await main(["--migrate", "--apply", "--forge", "github"], apply.io), 2);
+  assert.equal(apply.err(), `${warning}mordecai sync: nothing was written. Pass --yes to remove dailyReview, or enable it in factory.yaml.\n`);
+  assert.equal(written(dir), before, "nothing was written");
+  assert.doesNotMatch(apply.out(), /^updated /m);
+
+  const allowed = harnessNet(dir, ["pullRequestReview"], { migrateSource });
+  assert.equal(await main(["--migrate", "--apply", "--yes", "--forge", "github"], allowed.io), 0, allowed.err());
+  assert.match(written(dir), /^# Modules: pullRequestReview$/m);
+});
+
+test("--from without --migrate is a usage error that names it; every other flag that needs --migrate does too", async (context) => {
+  assert.throws(() => parseArgs(["--from", "x"]), { message: "--from only applies with --migrate" });
+  assert.throws(() => parseArgs(["--apply"]), /--apply only exists with --migrate/);
+  assert.throws(() => parseArgs(["--accept-defaults"]), { message: "--accept-defaults only applies with --migrate" });
+  assert.equal(parseArgs(["--migrate", "--from", "v1.5.0", "--accept-defaults"]).from, "v1.5.0");
+  const dir = scratch(context);
+  const run = harnessNet(dir, ["pullRequestReview"]);
+  assert.equal(await main(["--from", "x"], run.io), 2);
+  assert.match(run.err(), /^mordecai sync: --from only applies with --migrate\n\nUsage: mordecai sync/);
+});
+
+test("the newest release is the highest by major, then minor, then patch, from a checkout and from the remote", (context) => {
+  const tags = ["v1.22.0", "v2.0.0", "v1.9.0", "v1.9.10", "v1.9.9", "v0.99.99", "latest", "v1.22.0-rc1"];
+  const sha = (tag: string) => (tags.indexOf(tag) + 1).toString(16).padStart(40, "0");
+  const remote = (args: string[]) => args[0] === "ls-remote"
+    ? { status: 0, stdout: tags.map((tag) => `${sha(tag)}\trefs/tags/${tag}\n`).join(""), stderr: "" }
+    : { status: 1, stdout: "", stderr: "" };
+  const expected = ["v2.0.0", "v1.22.0", "v1.9.10", "v1.9.9", "v1.9.0", "v0.99.99"];
+  assert.deepEqual(listReleases({ git: remote }).map((release: { tag: string }) => release.tag), expected);
+
+  const checkout = (args: string[]) => {
+    if (args[2] === "tag") return { status: 0, stdout: `${tags.join("\n")}\n`, stderr: "" };
+    if (args[2] === "rev-parse") return { status: 0, stdout: `${sha(args[4].replace(/^refs\/tags\//, "").replace(/\^\{commit\}$/, ""))}\n`, stderr: "" };
+    return { status: 1, stdout: "", stderr: "" };
+  };
+  assert.deepEqual(listReleases({ git: checkout, runtime: "/x" }).map((release: { tag: string }) => release.tag), expected);
+  void context;
+});
+
+test("sync with no pin chooses the newest release across majors", async (context) => {
+  const dir = scratch(context);
+  const tags = { "v1.22.0": "1".repeat(40), "v2.0.0": "2".repeat(40), "v1.9.0": "3".repeat(40) };
+  const git = (args: string[]) => args[0] === "ls-remote" && args[1] === "--tags"
+    ? { status: 0, stdout: Object.entries(tags).map(([tag, sha]) => `${sha}\trefs/tags/${tag}\n`).join(""), stderr: "" }
+    : { status: 1, stdout: "", stderr: "offline" };
+  const run = harnessNet(dir, ["pullRequestReview"], { git });
+  assert.equal(await main(["--forge", "github"], run.io), 0, run.err());
+  assert.ok(pinLine(written(dir)).endsWith(`@${tags["v2.0.0"]} # v2.0.0`), pinLine(written(dir)));
+});
+
+// ---- P11: --runtime-ref is another name for --upgrade ----
+
+test("sync --runtime-ref TAG is --upgrade TAG: same pin, same checks, same errors, and the help says so", async (context) => {
+  assert.equal(parseArgs(["--runtime-ref", "v1.6.0"]).upgrade, "v1.6.0");
+  assert.equal(parseArgs(["--runtime-ref=v1.6.0"]).upgrade, "v1.6.0");
+  assert.equal(parseArgs(["--upgrade", "v1.6.0", "--runtime-ref", "v1.6.0"]).upgrade, "v1.6.0", "naming it twice, the same way, is fine");
+  assert.throws(() => parseArgs(["--upgrade", "v1.5.0", "--runtime-ref", "v1.6.0"]), /--runtime-ref is another name for --upgrade; pass one tag/);
+  assert.throws(() => parseArgs(["--runtime-ref", "v1.6.0", "--upgrade", "v1.5.0"]), /--runtime-ref is another name for --upgrade; pass one tag/);
+  assert.throws(() => parseArgs(["--runtime-ref"]), /--runtime-ref needs a value/);
+  assert.throws(() => parseArgs(["--runtime-ref", "not a tag"]), /--upgrade is not a valid tag: not a tag/);
+  assert.throws(() => parseArgs(["--runtime-ref", "v1.6.0", "--migrate"]), /--upgrade cannot be combined with --migrate/);
+
+  const runtime = runtimeCheckout(context);
+  const git = realGit();
+  const alias = scratch(context);
+  const named = harnessNet(alias, ["pullRequestReview"], { git });
+  assert.equal(await main(["--forge", "github", "--runtime-ref", "v1.6.0", "--runtime", runtime.dir], named.io), 0, named.err());
+  const upgrade = scratch(context);
+  const same = harnessNet(upgrade, ["pullRequestReview"], { git });
+  assert.equal(await main(["--forge", "github", "--upgrade", "v1.6.0", "--runtime", runtime.dir], same.io), 0, same.err());
+  assert.ok(pinLine(written(alias)).endsWith(`@${runtime.c2} # v1.6.0`), pinLine(written(alias)));
+  assert.equal(written(alias), written(upgrade));
+
+  const help = harnessNet(alias, ["pullRequestReview"]);
+  assert.equal(await main(["--help"], help.io), 0);
+  assert.match(help.out(), /^ {2}--runtime-ref TAG {9}the same as --upgrade TAG/m);
 });

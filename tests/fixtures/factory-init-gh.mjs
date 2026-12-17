@@ -4,6 +4,11 @@
 // FAKE_GH_LOG. It never touches the network: `repo clone` clones the local
 // bare repository named by state.remote. Secret values arrive on stdin and are
 // kept only in state.secretValues, so tests can prove they never reach argv.
+//
+// Secrets carry the app that owns them (`actions`, the default, `dependabot` or `codespaces`): a state entry is a
+// name (an Actions secret) or { name, app }, and `secret list --app X` returns only X's. Every `updatedAt` is
+// stamped from a settable clock: `state.clock` (an ISO time) when a variable or secret is set, and `state.stamps`
+// ("variable/NAME", "secret/ENV/NAME" -> ISO time) overrides one entry; anything never stamped is 2026-01-01.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
@@ -32,6 +37,11 @@ const print = (value) => {
 const notFound = () => fail("gh: Not Found (HTTP 404)");
 const stdin = () => { try { return readFileSync(0, "utf8"); } catch { return ""; } };
 appendFileSync(logFile, `${JSON.stringify(argv)}\n`);
+const EPOCH = "2026-01-01T00:00:00Z";
+const stamp = (key) => state.stamps?.[key] ?? EPOCH;
+const touch = (key) => { state.stamps = { ...state.stamps, [key]: state.clock ?? EPOCH }; };
+const APPS = ["actions", "dependabot", "codespaces"];
+const secretRecord = (item) => (typeof item === "string" ? { name: item, app: "actions" } : item);
 
 const repo = state.repo;
 const [command, sub] = argv;
@@ -98,6 +108,15 @@ if (command === "auth" && sub === "status") {
       print({});
     } else if (policies) print({ branch_policies: env.policies });
     else print({ deployment_branch_policy: env.custom ? { custom_branch_policies: true, protected_branches: false } : null });
+  } else if ((match = path.match(new RegExp(`^repos/${repo}/actions/runs/(\\d+)(/jobs)?$`)))) {
+    const [, id, jobs] = match;
+    const found = state.actionRuns?.[id];
+    if (!found) notFound();
+    print(jobs ? { jobs: state.runJobs?.[id] ?? [] } : found);
+  } else if ((match = path.match(new RegExp(`^repos/${repo}/issues/(\\d+)$`)))) {
+    const found = state.issueDetails?.[match[1]];
+    if (!found) notFound();
+    print(found);
   } else if (path === `repos/${repo}/rulesets`) {
     if (method === "POST") fail("fake gh: rulesets are not writable here");
     wrap(state.rulesets ?? []);
@@ -118,17 +137,24 @@ if (command === "auth" && sub === "status") {
   }
 } else if (command === "secret" && sub === "list") {
   const env = flag("--env") ?? "repo";
+  const app = flag("--app") ?? "actions";
+  if (!APPS.includes(app)) fail(`fake gh: invalid --app ${JSON.stringify(app)}`);
   if (flag("--env") && !state.environments[env]) notFound();
-  print((state.secrets[env] ?? []).map((name) => ({ name, updatedAt: "2026-01-01T00:00:00Z" })));
+  if (flag("--env") && app !== "actions") fail("fake gh: environment secrets belong to Actions only");
+  print((state.secrets[env] ?? []).map(secretRecord).filter((record) => record.app === app)
+    .map(({ name }) => ({ name, updatedAt: stamp(`secret/${env}/${name}`) })));
 } else if (command === "secret" && sub === "set") {
   const env = flag("--env") ?? "repo";
-  state.secrets[env] = [...(state.secrets[env] ?? []), argv[2]];
+  const app = flag("--app") ?? "actions";
+  state.secrets[env] = [...(state.secrets[env] ?? []), app === "actions" ? argv[2] : { name: argv[2], app }];
   state.secretValues = { ...state.secretValues, [`${env}/${argv[2]}`]: stdin() };
+  touch(`secret/${env}/${argv[2]}`);
   save();
 } else if (command === "variable" && sub === "list") {
-  print(Object.entries(state.variables).map(([name, value]) => ({ name, value, updatedAt: "2026-01-01T00:00:00Z" })));
+  print(Object.entries(state.variables).map(([name, value]) => ({ name, value, updatedAt: stamp(`variable/${name}`) })));
 } else if (command === "variable" && sub === "set") {
   state.variables[argv[2]] = flag("--body");
+  touch(`variable/${argv[2]}`);
   save();
 } else if (command === "pr" && sub === "list") {
   if (flag("--head")) print(state.adoptionPr ? [{ url: state.adoptionPr }] : []);

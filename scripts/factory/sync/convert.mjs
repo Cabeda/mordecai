@@ -8,8 +8,11 @@
  * the modules cannot derive: role permissions that differ (`overrides.roles`)
  * and runtime pins that differ (`overrides.runtime`). It never widens authority:
  * what version 1 cannot say (a permission above the release profile, a custom
- * lens, a per-role identity...) is refused with the key path, and a grant that
- * no enabled module would use is dropped with a warning.
+ * lens, a per-role identity...) is refused with the key path. It never narrows
+ * it either: a grant that no enabled module would use (a merger without
+ * twoWayDoors, an operator without operations) is written as an explicit
+ * `overrides.roles.<role>.permissions`, because workflows gate on the role
+ * holding a permission (`role-permissions enabled merger`), not on the module.
  *
  * `equivalenceDifferences` is the second half of the gate: the converted file,
  * normalized, must behave like the legacy file, loaded, on everything the
@@ -18,10 +21,11 @@
  * Dependency-free: the output is the subset factory-yaml.mjs parses, comments
  * left out, one deterministic layout.
  */
-import { triageMode } from "../config.mjs";
+import { resolveRole, triageMode } from "../config.mjs";
 import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { ConfigV1Error, MODULE_NAMES, V1_KEYS, legacyKeysOf, modulePermissions, normalizeConfig } from "../modules.mjs";
 import { BUILTIN_EXPERTS, RELEASE_DEFAULTS, ROLE_NAMES } from "../release-defaults.mjs";
+import { roleEnabled } from "../role-permissions.mjs";
 
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const json = (value) => JSON.stringify(value);
@@ -47,14 +51,20 @@ export function classify(raw) {
   return "legacy";
 }
 
-/** A legacy file that cannot be written in version 1. `issues`: [{ path, message }], one per offending key. */
+/**
+ * A legacy file that cannot be written in version 1. `issues`: [{ path, message }], one per offending key.
+ * `hint`: what to do about it when the cause is not in one key (a stray modules: block).
+ */
 export class ConversionRefused extends Error {
-  constructor(issues) {
+  constructor(issues, hint) {
     super(issues.map((issue) => `${issue.path}: ${issue.message}`).join("\n"));
     this.name = "ConversionRefused";
     this.issues = issues;
+    this.hint = hint;
   }
 }
+
+const STRAY_MODULES_HINT = "remove the modules: block you added, or make it match the legacy keys";
 
 // ---- the YAML subset factory-yaml.mjs parses ----
 
@@ -98,19 +108,6 @@ export function emitYaml(document) {
 // ---- the conversion ----
 
 const sorted = (map) => Object.fromEntries(Object.entries(map).sort(([a], [b]) => (a < b ? -1 : 1)));
-const showPermissions = (permissions) => Object.entries(permissions).map(([scope, level]) => `${scope}:${level}`).join(", ");
-
-/** Why a role that nothing enables holds nothing in version 1, for the warning. */
-function whyLatent(role, state) {
-  if (role === "orchestrator") return "experts.lenses is empty, so dailyReview is not enabled";
-  if (role === "operator") return "there is no operations: block, so operations is not enabled";
-  if (role === "merger" && state.delivery) return "autonomy.mergeTwoWayDoors is not true";
-  return "roles.implementer has no permissions, so delivery is not enabled";
-}
-
-const MODULE_OF_ROLE = {
-  orchestrator: "dailyReview", operator: "operations", merger: "delivery with merge: twoWayDoors",
-};
 
 /**
  * What the legacy keys say, as a version 1 document, plus warnings for what could not be carried.
@@ -259,9 +256,17 @@ function plan(legacy) {
     const model = isMap(rolesSection[role]) ? rolesSection[role].model : undefined;
     if (model !== undefined) entry.model = model;
     if (Object.keys(derivedHere).length === 0) {
-      if (nonEmpty(role)) {
-        warnings.push(`roles.${role} grants ${showPermissions(held[role])}, but ${whyLatent(role, state)}; version 1 grants ${role} only with ${MODULE_OF_ROLE[role] ?? "delivery"}, so the grant is dropped`);
+      // No enabled module gives this role anything. Dropping the grant would switch off what the workflows gate on
+      // (factory-automerge.yml asks `role-permissions enabled merger`), so it is written down: up to the release profile.
+      const permissions = {};
+      for (const [scope, have] of Object.entries(held[role])) {
+        const release = RELEASE_DEFAULTS.roles[role].permissions[scope];
+        const at = `roles.${role}.permissions.${scope}`;
+        if (release !== undefined && LEVEL_RANK[have] > LEVEL_RANK[release]) {
+          refuse(at, `${have} is above the ${release} the release profile gives ${role}, and version 1 cannot raise a permission`);
+        } else permissions[scope] = have; // a scope no release profile carries is an explicit owner grant, as for any role
       }
+      if (Object.keys(permissions).length > 0) entry.permissions = sorted(permissions);
     } else {
       const permissions = {};
       for (const scope of new Set([...Object.keys(derivedHere), ...Object.keys(held[role])])) {
@@ -378,16 +383,24 @@ export function convertLegacy(rawLegacy) {
     }
   };
   const generated = check(document);
+  const checkStray = (modules) => {
+    try {
+      return normalizeConfig({ version: 1, modules });
+    } catch (error) {
+      if (error instanceof ConfigV1Error) throw new ConversionRefused(error.issues, STRAY_MODULES_HINT);
+      throw error;
+    }
+  };
 
   if (Object.hasOwn(rawLegacy, "modules")) {
-    const stray = check({ version: 1, modules: rawLegacy.modules });
+    const stray = checkStray(rawLegacy.modules);
     const limitKeys = V1_KEYS.limits;
     const conflicts = strayConflicts(stray.modules, generated.modules, limitKeys);
     if (conflicts.length > 0) {
       throw new ConversionRefused(conflicts.map((line) => {
         const at = line.indexOf(": ");
         return { path: line.slice(0, at), message: line.slice(at + 2) };
-      }));
+      }), STRAY_MODULES_HINT);
     }
     // Keep the author's block as written; the roles derived from the same modules are unchanged.
     document.modules = rawLegacy.modules ?? {};
@@ -399,32 +412,59 @@ export function convertLegacy(rawLegacy) {
 // ---- the equivalence gate ----
 
 const same = (a, b) => json(a ?? null) === json(b ?? null);
+const loginOf = (config, role) => {
+  try {
+    return resolveRole(config, role).login;
+  } catch {
+    return undefined;
+  }
+};
 
 /**
- * Where the converted file, normalized, does not behave like the legacy file, loaded. Empty when it does.
- * Compared: role permissions (a role that no enabled module uses holds nothing in version 1: that drop is the
- * conversion's warning, not a difference), autonomy, limits, lenses, generated paths, operations, owner, required
- * checks and runtime. A value the legacy file does not state is not compared, except where version 1 would add
- * a release default to a limit that delivery enforces.
- * @param {any} legacy `loadConfig` of the legacy file (no environment overrides)
- * @param {any} converted `normalizeConfig` of the converted file
- * @returns {string[]}
+ * The login every role resolves to in a legacy file under the environment it was loaded with, when it differs from
+ * what the converted file resolves to under the same environment; null when they agree. Version 1 has no identity key:
+ * the login comes from FACTORY_APP_SLUG, so a legacy login the environment does not supply cannot be carried.
+ * @param {any} legacy `legacyConfigFrom(raw, env)`
+ * @param {any} converted `applyFactoryEnvOverrides(normalizeConfig(...), env)`
+ * @returns {string | null} the refusal text, ready to print
  */
-export function equivalenceDifferences(legacy, converted) {
+export function loginRefusal(legacy, converted) {
+  const login = ROLE_NAMES.map((role) => loginOf(legacy, role)).find((value) => value !== undefined);
+  if (login === undefined) return null; // a legacy file that names no usable identity cannot run either: not this gate's business
+  if (ROLE_NAMES.every((role) => loginOf(legacy, role) === loginOf(converted, role))) return null;
+  const slug = login.replace(/\[bot\]$/, "");
+  return `identities.${legacy.identity ?? "master"}.login is ${login}; version 1 takes the login from FACTORY_APP_SLUG. ` +
+    `Run again with FACTORY_APP_SLUG=${slug} (and set the repository variable: gh variable set FACTORY_APP_SLUG --body ${slug})`;
+}
+
+/**
+ * Where the converted file, normalized, does not behave like the legacy file, loaded.
+ * `differences` are real: the converted file would do something else. `defaults` exist only because the legacy file
+ * omits a key that version 1 fills with the release's value (a limit, the model chain, a runtime pin); a maintainer
+ * accepts them with `--accept-defaults`.
+ * Compared: per role, what it holds, whether it is enabled (role-permissions semantics) and the bot login it resolves
+ * to; autonomy (promoteIssues included), limits, lenses, generated paths, operations, owner, required checks and runtime.
+ * @param {any} legacy `legacyConfigFrom` of the legacy file, with the environment the migration runs in
+ * @param {any} converted `normalizeConfig` of the converted file, with the same environment applied
+ * @returns {{ differences: string[], defaults: string[] }}
+ */
+export function equivalenceReport(legacy, converted) {
   const differences = [];
-  const compare = (path, a, b) => {
-    if (!same(a, b)) differences.push(`${path}: legacy ${a === undefined ? "none" : json(a)}, converted ${b === undefined ? "none" : json(b)}`);
+  const defaults = [];
+  const compare = (path, a, b, into = differences) => {
+    if (!same(a, b)) into.push(`${path}: legacy ${a === undefined ? "none" : json(a)}, converted ${b === undefined ? "none" : json(b)}`);
   };
 
-  const derived = modulePermissions(converted.modules);
   for (const role of ROLE_NAMES) {
-    const held = legacy.roles?.[role]?.permissions ?? {};
-    const expected = Object.keys(derived[role]).length === 0 ? {} : held;
-    compare(`roles.${role}.permissions`, sorted(expected), sorted(converted.roles[role].permissions));
+    compare(`roles.${role}.permissions`, sorted(legacy.roles?.[role]?.permissions ?? {}), sorted(converted.roles[role].permissions));
+    compare(`roles.${role}.enabled`, roleEnabled(legacy, role), roleEnabled(converted, role));
     compare(`roles.${role}.model`, legacy.roles?.[role]?.model, converted.roles[role].model);
+    const [was, now] = [loginOf(legacy, role), loginOf(converted, role)];
+    if (was !== undefined) compare(`roles.${role}.login`, was, now);
   }
 
   compare("autonomy.triageMode", triageMode(legacy), triageMode(converted));
+  compare("autonomy.promoteIssues", legacy.autonomy?.promoteIssues === true, converted.autonomy.promoteIssues);
   compare("autonomy.mergeTwoWayDoors", legacy.autonomy?.mergeTwoWayDoors === true, converted.autonomy.mergeTwoWayDoors);
   compare("autonomy.resolveConflicts", legacy.autonomy?.resolveConflicts === true, converted.autonomy.resolveConflicts);
 
@@ -432,7 +472,7 @@ export function equivalenceDifferences(legacy, converted) {
     const [was, now] = [legacy.limits?.[key], converted.limits?.[key]];
     if (key === "riskLabels") compare("limits.riskLabels", was ?? [], now ?? []);
     else if (was !== undefined) compare(`limits.${key}`, was, now);
-    else if (converted.modules.delivery.enabled && now !== undefined) compare(`limits.${key}`, was, now);
+    else if (converted.modules.delivery.enabled && now !== undefined) compare(`limits.${key}`, was, now, defaults);
   }
 
   compare("experts.lenses", legacy.experts?.lenses ?? [], converted.experts.lenses);
@@ -443,11 +483,19 @@ export function equivalenceDifferences(legacy, converted) {
   compare("owner", legacy.owner, converted.owner);
   compare("delivery.requiredChecks", legacy.delivery?.requiredChecks ?? [], converted.delivery.requiredChecks);
 
-  for (const key of ["opencode", "browser", "modelChain"]) {
+  for (const key of ["opencode", "browser"]) {
     if (legacy.runtime?.[key] !== undefined) compare(`runtime.${key}`, legacy.runtime[key], converted.runtime[key]);
   }
+  // A legacy file with no model chain runs on whatever the environment says; version 1 writes the release's chain.
+  compare("runtime.modelChain", legacy.runtime?.modelChain, converted.runtime.modelChain, legacy.runtime?.modelChain === undefined ? defaults : differences);
   for (const key of V1_KEYS.compaction) {
     if (legacy.runtime?.compaction?.[key] !== undefined) compare(`runtime.compaction.${key}`, legacy.runtime.compaction[key], converted.runtime.compaction[key]);
   }
-  return differences;
+  return { differences, defaults };
+}
+
+/** Every difference, real and release default, in one list. */
+export function equivalenceDifferences(legacy, converted) {
+  const { differences, defaults } = equivalenceReport(legacy, converted);
+  return [...differences, ...defaults];
 }

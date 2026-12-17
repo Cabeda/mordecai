@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -624,4 +624,55 @@ test("a role factory.yaml leaves disabled is skipped, not failed, in setup, merg
     for (const s of later) assert.match(s, /if: .*steps\.role\.outputs\.enabled != 'false'/, `${name}: ${s.split("\n")[0]}`);
   }
   assert.match(setup, /disabled by factory\.yaml modules/);
+});
+
+// ---- a failed [[ ... =~ ... ]] guard must fail the step on bash 3.2 too ----
+
+/**
+ * Every guard in the workflows that is a bare `[[ ... =~ ... ]]` statement (not the test of an `if`): the statement as the
+ * shell reads it, continuation lines joined. GitHub's Ubuntu runners have bash 5, where a failed `[[ ]]` stops a `-e` script;
+ * bash 3.2 (macOS, and `/bin/bash` there) does not stop, so each guard must say how it fails itself.
+ */
+function bareRegexGuards(): { file: string; statement: string }[] {
+  const found: { file: string; statement: string }[] = [];
+  const directory = fileURLToPath(new URL("../.github/workflows/", import.meta.url));
+  for (const file of readdirSync(directory).filter((name) => /\.ya?ml$/.test(name)).sort()) {
+    const lines = readFileSync(join(directory, file), "utf8").split("\n");
+    lines.forEach((raw, index) => {
+      const line = raw.trim().replace(/^run: '(.*)'$/, "$1");
+      if (!line.startsWith("[[") || !line.includes("=~")) return;
+      let statement = line;
+      for (let next = index + 1; /(\|\||\\)$/.test(statement) && next < lines.length; next += 1) statement += ` ${lines[next].trim()}`;
+      found.push({ file, statement });
+    });
+  }
+  return found;
+}
+
+test("every bare [[ =~ ]] guard in the workflows names its failure and exits 1, and does so under /bin/bash -eo pipefail", () => {
+  const guards = bareRegexGuards();
+  // The runtime pin of the first job of reviewer, issue, fix-loop and setup, the called-runtime check of reviewer and issue,
+  // and the reviewer's head and base: a new one must come with its own explicit failure.
+  assert.deepEqual(guards.map(({ file }) => file), [
+    "factory-fix-loop.yml", "factory-issue.yml", "factory-issue.yml", "factory-reviewer.yml", "factory-reviewer.yml", "factory-reviewer.yml", "factory-setup.yml",
+  ]);
+  const good = { RUNTIME_SHA: "a".repeat(40), RUNTIME_REPOSITORY: "acme/app", CALLED_REF: "a".repeat(40), CALLED_REPOSITORY: "acme/app", sha: "b".repeat(40), base: "c".repeat(40) };
+  const bash = (statement: string, values: Record<string, string>) => spawnSync("/bin/bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", `${statement}\necho survived`], {
+    encoding: "utf8", env: cleanEnv(values),
+  });
+  for (const { file, statement } of guards) {
+    assert.match(statement, /\|\| \{ echo "::error title=Runtime::[^"]+"; exit 1; \}$/, `${file}: ${statement}`);
+    const ok = bash(statement, good);
+    assert.equal(ok.status, 0, `${file}: ${statement}: ${ok.stderr}`);
+    assert.equal(ok.stdout, "survived\n");
+    // Each variable the guard reads, replaced by a tag (or, for a repository, something that is not owner/name), stops the script.
+    const read = [...new Set([...statement.matchAll(/\$\{?([A-Za-z_]+)\}?/g)].map((match) => match[1]))];
+    assert.ok(read.length > 0, `${file} reads a variable`);
+    for (const name of read) {
+      const bad = bash(statement, { ...good, [name]: "v1.9.0" });
+      assert.notEqual(bad.status, 0, `${file}: ${name}=v1.9.0 must fail: ${statement}`);
+      assert.match(bad.stdout, /^::error title=Runtime::.+\n$/, `${file}: ${name}`);
+      assert.doesNotMatch(bad.stdout, /survived/);
+    }
+  }
 });

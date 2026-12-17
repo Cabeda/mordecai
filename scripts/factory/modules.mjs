@@ -325,6 +325,17 @@ export function modulePermissions(modules, defaults = RELEASE_DEFAULTS) {
   return out;
 }
 
+/**
+ * Roles that hold permissions only because `overrides.roles.<role>.permissions` grants them: no enabled module
+ * derives them. `explain` marks them `enabled by overrides`. A legacy config (no `version`) has none: its roles are the file's.
+ * @returns {string[]}
+ */
+export function rolesEnabledByOverrides(config, defaults = RELEASE_DEFAULTS) {
+  if (!config?.version || !config.modules) return [];
+  const derived = modulePermissions(config.modules, defaults);
+  return ROLE_NAMES.filter((role) => Object.keys(derived[role]).length === 0 && Object.keys(config.roles?.[role]?.permissions ?? {}).length > 0);
+}
+
 /** The union of what the enabled modules need from the GitHub App: the least App permissions to request. */
 /** @returns {Record<string, string>} scope -> level */
 export function appPermissions(modules, defaults = RELEASE_DEFAULTS) {
@@ -618,6 +629,8 @@ function compile(raw, defaults) {
   for (const role of ROLE_NAMES) {
     const permissions = { ...derived[role] };
     const overrides = roleOverrides[role] ?? {};
+    // No enabled module gives this role anything: an override may still grant it, up to the release profile.
+    const latent = Object.keys(derived[role]).length === 0;
     for (const [scope, level] of Object.entries(overrides.permissions ?? {})) {
       const at = `overrides.roles.${role}.permissions.${scope}`;
       sources[at] = "file";
@@ -628,6 +641,12 @@ function compile(raw, defaults) {
         } else permissions[scope] = level;
       } else if (level === "none") {
         // Nothing to remove.
+      } else if (latent && Object.hasOwn(defaults.roles[role].permissions, scope)) {
+        // A role no module enables (a merger without twoWayDoors, an operator without operations) that the owner
+        // keeps on purpose: workflows gate on the role holding a permission. Never above the release profile.
+        const release = defaults.roles[role].permissions[scope];
+        if (LEVEL_RANK[level] > LEVEL_RANK[release]) issues.add(at, `cannot raise ${scope} above ${release}, the release profile for ${role}`);
+        else permissions[scope] = level;
       } else if (Object.hasOwn(defaults.roles[role].permissions, scope)) {
         issues.add(at, `would raise ${role} above what the enabled modules grant; enable the module that needs ${role} instead`);
       } else {

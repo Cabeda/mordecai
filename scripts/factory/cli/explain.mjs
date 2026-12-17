@@ -20,7 +20,7 @@ import { env } from "node:process";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { customExpertWarnings, findConfig, loadConfig, missingInstructionFiles, NoConfigError } from "../config.mjs";
-import { MODULE_NAMES } from "../modules.mjs";
+import { MODULE_NAMES, rolesEnabledByOverrides } from "../modules.mjs";
 import { BUILTIN_EXPERTS } from "../release-defaults.mjs";
 import { GITHUB_WORKFLOW_PATH, MODULE_WORKFLOWS } from "../sync/generate.mjs";
 import { readExisting } from "../sync/cli.mjs";
@@ -350,10 +350,12 @@ function buildReport(config, options) {
   for (const name of MODULE_NAMES) {
     modules[name] = moduleData(name, config, ctx, legacy);
   }
+  const byOverrides = Object.fromEntries(rolesEnabledByOverrides(config).map((role) => [role, { ...config.roles[role].permissions }]));
   return {
     release: options.release ?? "unknown",
     configVersion: legacy ? null : config.version,
     legacy,
+    ...(Object.keys(byOverrides).length > 0 ? { rolesEnabledByOverrides: byOverrides } : {}),
     header: header(options.release ?? "unknown", legacy, options.cli === true),
     ...(options.configPath ? { configPath: options.configPath } : {}),
     ...(options.pinned ? { pinned: { sha: options.pinned.sha, tag: options.pinned.tag ?? null } } : {}),
@@ -476,6 +478,14 @@ export function explain(config, options = {}) {
   ];
   for (const name of MODULE_NAMES) {
     lines.push(...renderModule(name, report.modules[name]));
+  }
+  // A role no enabled module derives, kept by overrides.roles: workflows that gate on the role still run.
+  const byOverrides = Object.entries(report.rolesEnabledByOverrides ?? {});
+  if (byOverrides.length > 0) {
+    lines.push("", "Roles");
+    for (const [role, permissions] of byOverrides) {
+      lines.push(...row(role, `enabled by overrides (${list(Object.entries(permissions).map(([scope, level]) => `${scope}:${level}`))}); no enabled module grants it`));
+    }
   }
   if (selected) lines.push(...renderTable(selected, resolvedValues(selected, config, legacy)));
   return `${lines.join("\n")}\n`;

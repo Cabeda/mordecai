@@ -131,10 +131,11 @@ export function modulesYaml(names) {
 
 /**
  * Everything `init` would do, without doing it. Throws on an unusable module or model.
- * `keepsFactoryYaml`: the repository already has one, which init keeps and does not add.
+ * `keepsFactoryYaml`: the repository already has one, which init keeps and does not add; `existingYaml` is its text,
+ * so the explanation describes what that file enables, not what this command line asked for.
  * `pin`: the commit (and release tag, if it has one) the caller will pin; `runtimeRef` is how it is named.
  */
-export function buildPlan({ repo, modules, model = RELEASE_DEFAULTS.runtime.modelChain[0], runtimeRef, pin = undefined, rulesets = false, keepsFactoryYaml = false }) {
+export function buildPlan({ repo, modules, model = RELEASE_DEFAULTS.runtime.modelChain[0], runtimeRef, pin = undefined, rulesets = false, keepsFactoryYaml = false, existingYaml = /** @type {string | undefined} */ (undefined) }) {
   if (!modules.length) throw new UsageError("Choose at least one module");
   if (!runtimeRef) throw new UsageError("buildPlan needs the Mordecai release to pin (runtimeRef)");
   modules = INIT_MODULES.filter((name) => modules.includes(name));
@@ -150,6 +151,7 @@ export function buildPlan({ repo, modules, model = RELEASE_DEFAULTS.runtime.mode
     labels: delivery ? [...DELIVERY_LABELS] : [],
     rulesets: delivery && rulesets,
     keepsFactoryYaml,
+    ...(keepsFactoryYaml && existingYaml !== undefined ? { existingYaml } : {}),
     files: keepsFactoryYaml ? [GITHUB_WORKFLOW_PATH] : ["factory.yaml", GITHUB_WORKFLOW_PATH],
     branch: ADOPTION_BRANCH,
   };
@@ -174,7 +176,7 @@ export function judgeExistingConfig(text, plan) {
       message: `factory.yaml exists and does not enable ${absent.join(", ")}. Add this under modules, then run init again:\n${absent.map((name) => `  ${name}: {}`).join("\n")}`,
     };
   }
-  return { kind: "keep", message: `${KEPT} ${plan.modules.map((name) => `${name} is already enabled`).join("; ")}` };
+  return { kind: "keep", text, message: `${KEPT} ${plan.modules.map((name) => `${name} is already enabled`).join("; ")}` };
 }
 
 const list = (values) => values.join(", ");
@@ -195,7 +197,8 @@ function fallbackSummary(plan) {
 export async function explainPlan(plan, io = {}, app = {}) {
   const directory = mkdtempSync(join(tmpdir(), "mordecai-init-"));
   try {
-    writeFileSync(join(directory, "factory.yaml"), plan.factoryYaml);
+    // A kept factory.yaml is what runs: explain that one (the same loader `mordecai explain` uses), never a file made of the chosen modules.
+    writeFileSync(join(directory, "factory.yaml"), plan.keepsFactoryYaml && plan.existingYaml !== undefined ? plan.existingYaml : plan.factoryYaml);
     const env = app.slug ? { FACTORY_APP_SLUG: app.slug } : {};
     const config = loadConfig(directory, env);
     const module = await (io.explain ?? (() => import("./explain.mjs")))();
@@ -585,8 +588,13 @@ export async function main(argv, io = {}) {
       const existing = existingForPreview({ repo, plan, io, ready: status.ready, notes });
       // A file that does not enable a chosen module is no plan to show: the plan would list modules it does not enable.
       if (existing?.kind === "missing") throw new DetectionError(existing.message);
-      if (existing?.kind === "keep") plan = planFor(pin, { keepsFactoryYaml: true });
-      if (existing) notes.push(existing.kind === "legacy" ? `note: ${existing.message}` : existing.message);
+      // The real run stops here too: a legacy file is converted first, and there is no plan to show until it is.
+      if (existing?.kind === "legacy") {
+        err(`${existing.message}\n`);
+        return 1;
+      }
+      if (existing?.kind === "keep") plan = planFor(pin, { keepsFactoryYaml: true, existingYaml: existing.text });
+      if (existing) notes.push(existing.message);
       const explainText = await explainPlan(plan, io);
       // gh knows what is set up already; without it every input is listed, with that caveat.
       const configured = status.ready ? configuredInputs({ repo, plan }) : undefined;
@@ -606,6 +614,7 @@ export async function main(argv, io = {}) {
     const branch = info.default_branch;
     const existingYaml = enrollment.fileContent(repo, "factory.yaml", branch);
     let writeConfig = true;
+    let kept;
     if (existingYaml !== null) {
       const existing = judgeExistingConfig(existingYaml, { repo, modules: INIT_MODULES.filter((name) => modules.includes(name)) });
       if (existing.kind === "missing") throw new DetectionError(existing.message);
@@ -615,6 +624,7 @@ export async function main(argv, io = {}) {
       }
       out(`${existing.message}\n`);
       writeConfig = false;
+      kept = existing.text;
     }
     const current = enrollment.variables(repo);
     // A repository that already records its pin keeps it, unless this run names another one on purpose.
@@ -624,7 +634,7 @@ export async function main(argv, io = {}) {
     if (recorded && recorded !== pin.sha) {
       throw new Error(`${repo} already has FACTORY_RUNTIME_SHA=${recorded}, not ${pin.sha}; pin that commit with --sha ${recorded}, or update the variable first`);
     }
-    const plan = planFor(pin, { keepsFactoryYaml: !writeConfig });
+    const plan = planFor(pin, { keepsFactoryYaml: !writeConfig, existingYaml: kept });
     const adoptionUrl = openAdoptionPullRequest(repo);
     const bootstrap = enrollment.bootstrapFindings(repo);
     if (bootstrap) warn(`\n${bootstrapMigrationSteps(bootstrap, repo).join("\n")}\n`);

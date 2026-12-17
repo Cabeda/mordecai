@@ -104,7 +104,8 @@ jobs:
           CALLED_REPOSITORY: ${{ inputs.runtime-repository }}
           CALLED_REF: ${{ inputs.runtime-ref }}
         run: |
-          [[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+            { echo "::error title=Runtime::the runtime revision (FACTORY_RUNTIME_SHA or runtime-ref) must be a full 40-character commit SHA"; exit 1; }
           # A caller names its runtime with both inputs or with neither: one
           # alone would mix this repository's pin with another repository.
           if [[ -n "$CALLED_REPOSITORY$CALLED_REF" ]]; then

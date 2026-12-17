@@ -73,7 +73,7 @@ export function createGitSource({ runtime, repository, sha, run = defaultRun }) 
  * @param {(file: string) => Promise<string | null>} input.readUpstream the file at the compared ref
  * @param {string} [input.compared] how the plan names that ref: "the --from ref", or "the compared ref" when --from was not given
  * @param {{ notes: string[], file?: string, action?: "add-version" | "convert" | "refused", text?: string, yaml?: string,
- *   warnings?: string[], differences?: string[], refusal?: string[] }} [input.conversion] what the migration does to the
+ *   warnings?: string[], differences?: string[], defaults?: string[], acceptedDefaults?: string[], refusal?: string[], hint?: string }} [input.conversion] what the migration does to the
  *   configuration file itself. `convert`: `text` is the whole converted file, `yaml` the same as YAML for display, `differences` where
  *   it would not behave like the legacy one; `refused`: version 1 cannot say what the file says (`refusal` names each key path).
  *   Both of the last two block --apply.
@@ -127,13 +127,16 @@ export async function planMigration({ cwd, generated, modules, readUpstream, com
         converted: conversion.yaml,
         warnings: conversion.warnings ?? [],
         differences: conversion.differences ?? [],
+        defaults: conversion.defaults ?? [],
+        acceptedDefaults: conversion.acceptedDefaults ?? [],
         refusal: conversion.refusal ?? [],
+        hint: conversion.hint,
       }
     : null;
   // Nothing is written until the file is fixed: a refusal (what version 1 cannot say) or a difference (the converted file would behave otherwise).
   let blocked = null;
   if (configuration?.action === "refused") {
-    blocked = `${configuration.path} cannot be converted to version 1: ${configuration.refusal.join("; ")}`;
+    blocked = `${configuration.path} cannot be converted to version 1: ${configuration.refusal.join("; ")}${configuration.hint ? `; ${configuration.hint}` : ""}`;
   } else if (configuration?.differences.length > 0) {
     blocked = `the converted ${configuration.path} does not behave like the legacy one (${configuration.differences.length} difference${configuration.differences.length === 1 ? "" : "s"} above)`;
   }
@@ -155,7 +158,11 @@ export async function planMigration({ cwd, generated, modules, readUpstream, com
 export function renderPlan(plan, { notes = [] } = {}) {
   // Nothing to do: say so, and only what was left alone. No pin notes, no upgrade, no apply.
   if (plan.nothing) {
-    const lines = ["Nothing to migrate."];
+    // Copies that are kept still run next to the caller: "nothing to migrate" would say the move is finished.
+    const kept = plan.needsDecision.length;
+    const lines = [kept > 0
+      ? `Nothing to delete; ${kept} kept ${kept === 1 ? "copy still runs" : "copies still run"} alongside mordecai.yml`
+      : "Nothing to migrate."];
     if (plan.items.length === 0) lines.push("No copied factory-*.yml workflows found.");
     if (plan.needsDecision.length > 0) {
       lines.push("", "Kept, needs your decision:");
@@ -182,6 +189,13 @@ export function renderPlan(plan, { notes = [] } = {}) {
   }
   if (configuration?.differences.length > 0) {
     lines.push("", `The converted ${configuration.path} does not behave like the legacy one:`, ...configuration.differences.map((line) => `  - ${line}`));
+    const filled = configuration.differences.filter((line) => configuration.defaults.includes(line)).length;
+    if (filled > 0) {
+      lines.push(`  ${filled} of these exist only because the legacy file omits the key and version 1 fills in the release default; pass --accept-defaults to accept ${filled === 1 ? "it" : "them"}.`);
+    }
+  }
+  if (configuration?.acceptedDefaults.length > 0) {
+    lines.push("", `Release defaults the converted ${configuration.path} adds, because the legacy file omits them (accepted with --accept-defaults):`, ...configuration.acceptedDefaults.map((line) => `  - ${line}`));
   }
   if (plan.needsDecision.length > 0) {
     lines.push("", "Kept, needs your decision:");
