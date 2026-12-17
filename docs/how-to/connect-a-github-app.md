@@ -8,8 +8,11 @@ You need the App's numeric ID, its private key (`.pem`), and an installation on 
 
 ```sh
 mordecai init --module pullRequestReview --repo OWNER/REPO \
-  --app-id 123456 --key-file ~/my-app.pem
+  --app-id 123456 --key-file ~/my-app.pem \
+  --sha <commit> --runtime PATH
 ```
+
+Until a release includes modular adoption, `init` needs the `--sha` and `--runtime` pin. See [Upgrade Mordecai](upgrade-mordecai.md#which-pin-to-use).
 
 `init` checks that:
 
@@ -26,7 +29,8 @@ Re-running `init` on a repository that already has an App configured (`FACTORY_A
 
 ```sh
 mordecai init --module pullRequestReview --repo OWNER/REPO \
-  --create-app --name "Acme Mordecai" --key-file ~/acme-mordecai.pem
+  --create-app --name "Acme Mordecai" --key-file ~/acme-mordecai.pem \
+  --sha <commit> --runtime PATH
 ```
 
 Add `--organization ORG` to register the App under an organization. `--key-file` must name a file that does not exist yet.

@@ -1,32 +1,80 @@
 # Upgrade Mordecai
 
-A repository installed with `mordecai init` pins a Mordecai release in `.github/workflows/mordecai.yml`. Each job calls a reusable workflow at a full commit SHA, with the tag as a comment:
+A repository installed with `mordecai init` pins a Mordecai commit in `.github/workflows/mordecai.yml`. Each job calls a reusable workflow at a full commit SHA, with the tag as a comment when a tag points at it:
 
 ```yaml
 uses: Cabeda/mordecai/.github/workflows/factory-reviewer.yml@<40-hex sha> # vX.Y.Z
 ```
 
-The default pin is the newest `vX.Y.Z` release tag. `sync` prints `pinning vX.Y.Z (newest release)` when it chooses that tag. An upgrade changes only the pin, so you review it as a small diff.
+The generated caller calls the workflows with `workflow_call`. The pin must be a release or commit whose workflows accept that trigger. No tag up to v1.22.0 does.
+
+## Which pin to use
+
+`init` and `sync` pick the newest `vX.Y.Z` release whose workflows accept `workflow_call`. They print `pinning vX.Y.Z (newest release)` when they pick a tag. If no release qualifies, they stop with:
+
+```text
+No Mordecai release accepts workflow_call yet (newest: vX.Y.Z). Pin a commit instead: mordecai sync --sha <sha> --runtime PATH
+```
+
+Until a release includes modular adoption, pin a commit. Every journey does this:
+
+```sh
+mordecai sync --sha <40-hex sha> --runtime PATH
+```
+
+`PATH` is a local clone of `Cabeda/mordecai` at that commit. `--runtime PATH` lets `init` and `sync` check the pin with no network access.
+
+Without `--runtime`, `init` and `sync` fetch the workflow files from `raw.githubusercontent.com` to check the pin. If that fails they exit 2:
+
+```text
+could not verify ...; pass --runtime PATH, or --no-verify-pin to skip
+```
+
+`--no-verify-pin` skips the check. Use it only when you have checked the commit another way.
+
+A pin that cannot be called is refused, with a message in this form:
+
+```text
+<label> predates callable workflows (<files> lack a workflow_call trigger). Pin a commit that has them: --sha <commit> --runtime PATH
+```
+
+The message adds `or --upgrade <tag>` only when a qualifying release exists. `sync --check` also fails on an uncallable pin. `init --dry-run` exits 2 on one.
 
 ## Upgrade
+
+Read the diff first. `--dry-run` prints it and writes nothing:
+
+```sh
+mordecai sync --dry-run --upgrade vX.Y.Z
+```
+
+Then write it:
 
 ```sh
 mordecai sync --upgrade vX.Y.Z
 ```
 
-`sync` resolves the tag to a commit SHA with `git ls-remote`, rewrites the generated file, prints the diff and writes it. Use `--dry-run` first to see the diff without writing. Commit the change in a pull request, as for any workflow change.
+Write mode prints one summary line, such as `updated .github/workflows/mordecai.yml (+A -D lines)`. `sync` resolves the tag to a commit SHA with `git ls-remote`. Commit the change in a pull request, as for any workflow change.
 
-To pin a commit without network access, pass `--sha` with a full 40-character SHA:
-
-```sh
-mordecai sync --upgrade vX.Y.Z --sha <40-hex sha>
-```
-
-The generated caller needs a release whose workflows accept `workflow_call`, which is the first release that includes modular adoption. With `--runtime PATH`, `sync` refuses an older pin and writes nothing. Until that release exists, pin the commit with `--sha` and `--runtime`:
+To pin the commit yourself, pass `--sha` with a full 40-character SHA:
 
 ```sh
-mordecai sync --sha <40-hex sha> --runtime /path/to/mordecai
+mordecai sync --upgrade vX.Y.Z --sha <40-hex sha> --runtime PATH
 ```
+
+With `--runtime`, the tag must point at that SHA. If it does not, `sync` stops:
+
+```text
+tag TAG points at <real>, not <sha>; drop --sha or pass the matching commit
+```
+
+With `--runtime`, a tag that is missing from the checkout stops `sync` too, without any network access:
+
+```text
+tag TAG not found in --runtime PATH; fetch tags there or pass --sha
+```
+
+Fetch the tags in that checkout, or pass `--sha` for the commit.
 
 ## Downgrade
 
@@ -36,11 +84,21 @@ mordecai sync --sha <40-hex sha> --runtime /path/to/mordecai
 vX.Y.Z (<sha>) is older than the current pin <sha>; pass --allow-downgrade to move back
 ```
 
-Pass `--allow-downgrade` with `--upgrade` only when you mean to roll back:
+Pass `--allow-downgrade` with `--upgrade` or `--sha` only when you mean to roll back:
 
 ```sh
 mordecai sync --upgrade vX.Y.Z --allow-downgrade
 ```
+
+## Modules that were removed
+
+`sync` refuses to drop a module that the generated workflow still runs, unless you pass `--yes`. The check applies to write mode, `--dry-run` and `--check`:
+
+```text
+warning: <module> is enabled in .github/workflows/mordecai.yml but not in factory.yaml; this sync removes it
+```
+
+Pass `--yes` only when you have removed the module on purpose.
 
 ## Update the runtime variable
 
@@ -58,14 +116,15 @@ Run `mordecai setup` again if you use delivery. Activation requires a setup run 
 mordecai sync --check
 ```
 
-It exits 1 and prints the diff when the generated file differs from what `factory.yaml` and the pin would produce. Run it in your CI to catch hand edits.
+It exits 1 and prints the diff when the generated file differs from what `factory.yaml` and the pin would produce. It also fails on an uncallable pin. Run it in your CI to catch hand edits.
 
 ## Read the changes first
 
 An upgrade can change what a module does. Before you merge it:
 
 1. Read the release notes for the tag.
-2. Run `mordecai explain` with the new release checked out, and compare it with the previous output. Release defaults can change what `{}` means. The header of `explain` shows the release the generated workflow pins.
-3. Run `mordecai doctor --repo OWNER/REPO`. A release can raise the App permissions a module needs.
+2. Run `mordecai sync --dry-run --upgrade vX.Y.Z` and read the diff.
+3. Run `mordecai explain` with the new release checked out, and compare it with the previous output. Release defaults can change what `{}` means. The header of `explain` shows the release the generated workflow pins.
+4. Run `mordecai doctor --repo OWNER/REPO`. A release can raise the App permissions a module needs.
 
 If the upgrade goes wrong, revert the pull request. The pin returns to the previous SHA.

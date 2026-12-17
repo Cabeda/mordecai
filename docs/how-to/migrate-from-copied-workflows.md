@@ -1,22 +1,33 @@
 # Migrate from copied workflows
 
-Older installs copied `factory-*.yml` workflows into `.github/workflows/`. `mordecai sync --migrate` replaces the identical copies with one generated `mordecai.yml` that calls the same workflows at a pinned release. Your existing `factory.yaml`, legacy or v1, keeps working during the move.
+Older installs copied `factory-*.yml` workflows into `.github/workflows/`. `mordecai sync --migrate` replaces the identical copies with one generated `mordecai.yml` that calls the same workflows at a pinned commit. Your existing `factory.yaml`, legacy or v1, keeps working during the move.
 
 While copies exist, plain `mordecai sync` refuses to run. It exits 2, and its message starts `Found copied Mordecai workflows (` and names `--migrate`. `--force` overrides that refusal. Use `--migrate` instead. `--dry-run` prints the same message as a warning and continues. `--check` prints the warning and exits 1, because `mordecai.yml` is missing or differs.
+
+A repository pinned to a release that predates `workflow_call` cannot move to `mordecai.yml`. Keep the copies, and do not run `--migrate` until you upgrade. `--migrate` refuses the same way that `sync` does, with the `predates callable workflows` message from [Upgrade Mordecai](upgrade-mordecai.md).
 
 Nothing is committed for you.
 
 ## 1. Plan
 
-Run from your repository root:
+No release has callable workflows yet, so pin a commit. Run from your repository root:
 
 ```sh
-mordecai sync --migrate --from v1.5.0
+mordecai sync --migrate --from v1.5.0 --sha <commit> --runtime PATH
 ```
 
-`--from` takes the Mordecai tag or the full commit SHA that your copies came from. The plan compares each copy with that ref. A wrong or missing `--from` marks as locally modified only the files that changed between the two releases. `--from` does not set the pin. The generated caller pins this CLI's release, or the release you choose with `--upgrade TAG` or `--sha`.
+`--from` takes the Mordecai tag or the full commit SHA that your copies came from. `--runtime PATH` is a local clone of `Cabeda/mordecai` at the pinned commit. See [Upgrade Mordecai](upgrade-mordecai.md#which-pin-to-use).
 
-Without `--from`, the plan compares against the pin of an existing `mordecai.yml`, or against the newest release when there is none. The header then says so:
+The plan compares each copy with one ref. The ref is chosen in this order:
+
+1. `--from`, if you give it.
+2. The `--sha` or `--upgrade` pin, if you give one.
+3. The pin in an existing `mordecai.yml`.
+4. The default pin that `sync` would choose.
+
+A copy compared against the wrong ref shows as locally modified, even when you did not change it. Check the header line before you read the outcomes. `--from` does not set the pin. The generated caller pins the commit or release you choose with `--sha` or `--upgrade`.
+
+Without `--from`, the header says which ref the copies were compared against:
 
 ```text
 Copies compared against <sha> (<tag>); pass --from to name the release they came from
@@ -28,30 +39,16 @@ With `--from`, the header names both refs:
 Caller pins <sha> (<tag>); copies were taken from <from>
 ```
 
-When the two releases differ, the plan also prints `Applying this also upgrades from <from-tag> to <tag>.` Applying the plan then moves your repository to the newer release. Read the release notes between the two before you apply. If you want to stay on the old release, pin it explicitly with the commit of the old tag and a local checkout:
+When the two refs differ, the plan also prints `Applying this also upgrades from <from> to <pin>.` Applying the plan then moves your repository to the pinned commit. Read the release notes between the two before you apply.
 
-```sh
-mordecai sync --migrate --from v1.5.0 --sha <commit of v1.5.0> --runtime ~/src/mordecai
-```
+Pass `--sha` with a full 40-character SHA to skip the tag lookup. The commit is still fetched from GitHub unless `--runtime PATH` points at a local checkout, so add `--runtime` for offline use. `--sha` sets the pin. It does not change `--from`.
 
-Pass the commit instead of a tag to skip the tag lookup:
-
-```sh
-mordecai sync --migrate --sha 0123456789abcdef0123456789abcdef01234567
-```
-
-`--sha` sets the pin. It does not make the run offline. The commit is still fetched from GitHub. For offline use, pass `--runtime PATH` with a local Mordecai checkout at that commit:
-
-```sh
-mordecai sync --migrate --from v1.5.0 --runtime ~/src/mordecai
-```
-
-The plan prints one line per file. This example uses a full 40-character SHA:
+The plan prints one line per file. This example is illustrative, with placeholders where the real values go:
 
 ```text
 Migration plan (nothing is committed):
-Caller pins 0123456789abcdef0123456789abcdef01234567 (v1.6.0); copies were taken from v1.5.0
-Applying this also upgrades from v1.5.0 to v1.6.0.
+Caller pins <sha> (<tag>); copies were taken from v1.5.0
+Applying this also upgrades from v1.5.0 to <tag>.
 
   add       .github/workflows/mordecai.yml
   delete    .github/workflows/factory-reviewer.yml  (identical to the --from ref; replaced by the pullRequestReview job in mordecai.yml)
@@ -75,7 +72,7 @@ Kept copies are listed under `Kept, needs your decision:`. Deleted copies are li
 ## 2. Apply
 
 ```sh
-mordecai sync --migrate --from v1.5.0 --apply
+mordecai sync --migrate --from v1.5.0 --sha <commit> --runtime PATH --apply
 ```
 
 `--apply` writes `.github/workflows/mordecai.yml` and deletes the identical copies in your working tree. It does not touch kept copies. Review `git status`, then commit both in one pull request.
@@ -93,9 +90,11 @@ mordecai doctor --repo OWNER/REPO
 ## Notes
 
 - `--migrate` works on GitHub only. It cannot be combined with `--check` or `--upgrade`.
-- `sync --migrate` also works on a legacy file that has a stray `modules:` key, which is a key without `version: 1`. The plan says `factory.yaml has modules: without version: 1; the conversion adds version: 1`, and the conversion adds the key.
+- A `factory.yaml` with a `modules:` key and no `version: 1` is handled by `--migrate`, in one of two ways:
+  - If `modules:` is the only key, the plan says `factory.yaml has modules: without version: 1; the conversion adds version: 1`. `--apply` adds `version: 1` to `factory.yaml` and to `factory.json` if that file exists.
+  - If the file also has legacy keys, the plan prints `factory.yaml mixes legacy keys (<list>) with modules:. Remove the modules: block (legacy files work with mordecai.yml) or convert the file to version: 1 by hand (docs/reference/factory-yaml.md).` `--apply` refuses until you fix the file. Remove the `modules:` block to keep the legacy shape, or convert the file to `version: 1` by hand.
 - Pass `--ci-workflow NAME` and `--release-workflow NAME` if your CI and release workflows are not called `CI` and `Release`. The delivery heartbeat and the operations module follow those workflows.
 - The reusable workflows are one-way doors in Mordecai itself (`.github/` is in [one-way paths](../reference/one-way-paths.md)). In your repository, changing `mordecai.yml` is also a workflow change. Review it like one.
 - A repository set up with `scripts/bootstrap.sh` keeps repository-level secrets and a `Factory` ruleset. `mordecai doctor` rejects that layout and prints the steps to move to `mordecai init`. Run `mordecai init` before you delete the repository-level secrets.
 - Moving to `version: 1` is a separate choice from migrating the workflows. The v1 file does not carry an identity. The bot login comes from the `FACTORY_APP_SLUG` repository variable, which `init` and `enroll` set. Until it is set, `mordecai explain` prints the identity as `not set yet (mordecai init configures it; until then mordecai-factory[bot])`. [`examples/v1/convocados.factory.yaml`](../../examples/v1/convocados.factory.yaml) matches the legacy Convocados policy only when `FACTORY_APP_SLUG=convocados-master` is set. See [factory.yaml reference](../reference/factory-yaml.md#legacy-shape).
-- [`examples/convocados.factory.yaml`](../../examples/convocados.factory.yaml) is the current legacy example on `main`. It is not the v1.5.0 policy. Compare it with your own `factory.yaml` rather than copying it.
+- [`examples/convocados.factory.yaml`](../../examples/convocados.factory.yaml) is the current legacy example on `main`. It is not a release policy. Compare it with your own `factory.yaml` rather than copying it.

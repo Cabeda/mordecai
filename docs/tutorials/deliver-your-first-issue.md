@@ -24,7 +24,7 @@ version: 1
 modules:
   delivery:
     checks:
-      required: ["CI / test"]   # enforced by the merge gate, in addition to the built-in checks
+      required: ["CI"]   # must match a check your CI reports; added to the built-in checks
 ```
 
 `version: 1` must be the first key of `factory.yaml`. An empty `version:` or `version: "0"` is read as the legacy shape.
@@ -36,7 +36,8 @@ Leave `merge: manual`. Mordecai then merges nothing. Set `merge: twoWayDoors` on
 ```sh
 mordecai init --module delivery --repo OWNER/REPO \
   --app-id 123456 --key-file ~/my-app.pem \
-  --model-key-file ~/mordecai-model.key --rulesets
+  --model-key-file ~/mordecai-model.key --rulesets \
+  --sha <commit> --runtime PATH
 ```
 
 `--rulesets` also creates the delivery rulesets. Without it, you create the `Factory Review` required-check ruleset yourself. `init` also creates the labels `ready-for-agent`, `factory:review`, `factory:blocked` and `needs-human`.

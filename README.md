@@ -21,9 +21,11 @@ Named for Dungeon Crawler Carl's guildmaster: the trainer who knows the System's
 
 Run the commands from any directory. Mordecai asks `gh` for the repository, or you pass `--repo OWNER/REPO`. Each journey ends with `mordecai try`, which shows Mordecai working on your repository.
 
+No released tag up to v1.22.0 has callable workflows, so every journey pins a commit. Replace `<commit>` with a full 40-character SHA of `Cabeda/mordecai` that has them, and `PATH` with a local clone of `Cabeda/mordecai` at that commit. See [Versions](#reference-notes).
+
 ### Review pull requests
 
-1. `mordecai init --module pullRequestReview` connects the App, sets up the repository, and opens one adoption pull request with two files.
+1. `mordecai init --module pullRequestReview --sha <commit> --runtime PATH` connects the App, sets up the repository, and opens one adoption pull request with two files.
 2. Review and merge that pull request.
 3. `mordecai try` asks before it un-pauses Mordecai (sets `FACTORY_PAUSED=false`), then reviews one open pull request and prints the link to the run. With no pull request open, it un-pauses Mordecai and says the next pull request will be reviewed.
 
@@ -31,15 +33,15 @@ Tutorial: [Review your first pull request](docs/tutorials/review-your-first-pull
 
 ### Review the codebase daily
 
-1. Add `dailyReview: {}` under `modules` in `factory.yaml`. This needs `version: 1` at the top of the file. A legacy `factory.yaml` with a `modules:` key fails with `modules: requires version: 1 at the top of factory.yaml. To convert this file, run \`mordecai sync --migrate\`.` Legacy installs must migrate first; see [Migrate from copied workflows](docs/how-to/migrate-from-copied-workflows.md).
-2. `mordecai sync` regenerates the workflow. Commit both files in a pull request.
+1. Add `dailyReview: {}` under `modules` in `factory.yaml`. The file needs `version: 1` at the top. A file with only a `modules:` key gets it from `mordecai sync --migrate --apply`. A file with other legacy keys must be converted first; see [Existing installs](#existing-installs).
+2. `mordecai sync --sha <commit> --runtime PATH` regenerates the workflow. Run `mordecai sync --dry-run` first to see the diff. Commit both files in a pull request.
 3. `mordecai try --module dailyReview` runs the review once in preview mode. Nothing is written to GitHub.
 
 Tutorial: [Add a daily review](docs/tutorials/add-a-daily-review.md).
 
 ### Deliver issues
 
-1. `mordecai init --module delivery` adds the delivery module, its labels, and the adoption pull request.
+1. `mordecai init --module delivery --sha <commit> --runtime PATH` adds the delivery module, its labels, and the adoption pull request.
 2. Run `mordecai setup`, wait for it to pass, and activate one pilot issue with `mordecai try --module delivery --setup-run RUN_ID`.
 3. Add the `ready-for-agent` label to the pilot issue. Mordecai opens a pull request on a `factory/*` branch.
 
@@ -62,9 +64,14 @@ A `factory.yaml` without `version: 1` is the legacy shape. It keeps working and 
 
 To move to the module shape, run `mordecai sync --migrate` from your repository. It prints a plan, and `--apply` writes the generated workflow and deletes the copies that are identical to the release they came from. Locally modified copies are kept for you to decide. See [Migrate from copied workflows](docs/how-to/migrate-from-copied-workflows.md).
 
-Legacy installs must migrate before they add a module. Adding `modules:` to a file without `version: 1` fails, so run `mordecai sync --migrate` first. See [Migrate from copied workflows](docs/how-to/migrate-from-copied-workflows.md).
+A `factory.yaml` with a `modules:` key and no `version: 1` is handled by `mordecai sync --migrate`:
 
-`mordecai init` never overwrites an existing `factory.yaml`. The legacy install path, `scripts/bootstrap.sh`, still works. New installs should use `mordecai init`.
+- If `modules:` is the only key, `mordecai sync --migrate --from TAG --apply` adds `version: 1`.
+- If the file also has legacy keys, the plan refuses with `factory.yaml mixes legacy keys (<list>) with modules:`. Remove the `modules:` block (legacy files work with `mordecai.yml`), or convert the file to `version: 1` by hand. See the [factory.yaml reference](docs/reference/factory-yaml.md). `--apply` refuses until you fix it.
+
+See [Migrate from copied workflows](docs/how-to/migrate-from-copied-workflows.md).
+
+`mordecai init` never overwrites an existing `factory.yaml`. It keeps the file unchanged and reports whether the module is enabled. The legacy install path, `scripts/bootstrap.sh`, still works. New installs should use `mordecai init`.
 
 ## GitLab status
 
@@ -96,7 +103,11 @@ The [evals design](docs/factory/design/evals.md) lists exactly what each journey
 ## Reference notes
 
 - **Configuration precedence**, highest first: `FACTORY_*` environment variables (repository variables that workflows bind in), then `factory.yaml`, then the release defaults. A legacy install falls back to `factory.json` when it has no YAML. `FACTORY_PAUSED` is read only from the environment. Check the seam without credentials: `FACTORY_CONFIG=./factory.yaml node scripts/smoke-config.mjs`. Full table: [factory.yaml reference](docs/reference/factory-yaml.md).
-- **Versions** are semver tags on `main`. Pushing `vX.Y.Z` makes the release workflow float `vX`. The generated workflow pins a full commit SHA with the tag as a comment, so an upgrade is a one-line diff (`mordecai sync --upgrade vX.Y.Z`). The default pin is the newest `vX.Y.Z` release tag; `sync` prints `pinning vX.Y.Z (newest release)` when it picks it. `mordecai explain`'s header shows the release the generated workflow pins. The generated caller calls Mordecai's workflows with `workflow_call`, so it needs a release whose workflows accept that trigger: the first release that includes modular adoption. Every earlier tag predates it. When `--runtime` is given, `sync` refuses a pin that lacks it; until that release exists, pin the commit with `--sha` and `--runtime`.
+- **Versions** are semver tags on `main`. Pushing `vX.Y.Z` makes the release workflow float `vX`. The generated workflow pins a full commit SHA with the tag as a comment, so an upgrade is a one-line diff (`mordecai sync --upgrade vX.Y.Z`). The generated caller calls Mordecai's workflows with `workflow_call`, so the pin must be a release or commit whose workflows accept that trigger. No tag up to v1.22.0 does.
+  - `init` and `sync` pick the newest `vX.Y.Z` release whose workflows accept `workflow_call`, and print `pinning vX.Y.Z (newest release)` when they pick a tag. If none qualifies, they stop with `No Mordecai release accepts workflow_call yet (newest: vX.Y.Z). Pin a commit instead: mordecai sync --sha <sha> --runtime PATH`.
+  - `--runtime PATH` is a local clone of `Cabeda/mordecai` at the pinned commit. With it, `init` and `sync` check the pin locally and refuse one that predates callable workflows.
+  - Without `--runtime`, `init` and `sync` fetch the workflow files from `raw.githubusercontent.com` to check the pin. If that fails they exit 2: `could not verify ...; pass --runtime PATH, or --no-verify-pin to skip`.
+  - `mordecai explain`'s header shows the release the generated workflow pins.
 - **Gate 1 stays consumer-owned.** `scripts/factory/gate.sh` runs your validation commands. Delivery needs Gate 1, or `modules.delivery.checks.required`, before it starts.
 - **Status**: Convocados consumes Mordecai live with the legacy shape. [`examples/v1/convocados.factory.yaml`](examples/v1/convocados.factory.yaml) expresses the same policy in the module shape.
 

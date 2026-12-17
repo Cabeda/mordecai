@@ -40,12 +40,11 @@ You get the schedule, the experts, and what it publishes. For `publish: preview`
 ## 3. Regenerate the workflow
 
 ```sh
-mordecai sync
+mordecai sync --dry-run --sha <commit> --runtime PATH
+mordecai sync --sha <commit> --runtime PATH
 ```
 
-`sync` prints the diff and writes `.github/workflows/mordecai.yml`. The cron expression is written into the file, because GitHub does not read schedules from configuration at run time. A schedule change is therefore a workflow change you review. The `timezone` becomes the schedule item's `timezone:` key.
-
-Commit `factory.yaml` and the workflow in one pull request. Merge it.
+Pass the same pin you gave `init`. `--dry-run` prints the diff and writes nothing. The second command writes `.github/workflows/mordecai.yml` and prints one summary line, such as `updated .github/workflows/mordecai.yml (+A -D lines)`. The cron expression is written into the file, because GitHub does not read schedules from configuration at run time. A schedule change is therefore a workflow change you review. The `timezone` becomes the schedule item's `timezone:` key. Commit `factory.yaml` and the workflow in one pull request. Merge it.
 
 If the repository was installed with `mordecai init`, the App needs `issues: write` to publish a digest or issues. With `publish: preview` it needs only `issues: read`. If you start with a review-only App, grant the extra permission before you switch off `preview`. See [Permissions](../reference/permissions.md).
 

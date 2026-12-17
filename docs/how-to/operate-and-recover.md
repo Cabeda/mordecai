@@ -62,7 +62,7 @@ Delivery stops at a limit and says so on the issue or pull request.
 
 ## Roll back
 
-- **A bad Mordecai release:** `mordecai sync --upgrade OLD_TAG`, then merge. The pin returns to the earlier release. See [Upgrade Mordecai](upgrade-mordecai.md).
+- **A bad Mordecai release:** `mordecai sync --upgrade OLD_TAG --allow-downgrade`, then merge. The pin returns to the earlier release. If `OLD_TAG` predates `workflow_call`, pin its commit with `--sha <commit> --runtime PATH` instead. See [Upgrade Mordecai](upgrade-mordecai.md).
 - **A bad change Mordecai opened:** close the pull request, or revert the merge commit. A two-way door is by definition one revert.
 - **A bad configuration change:** revert the `factory.yaml` or `mordecai.yml` pull request.
 - **A leaked credential:** pause, rotate the App key or model key in the environment, run `mordecai doctor`, then resume. For the App key, generate a new key in the App settings and update the `FACTORY_APP_KEY` environment secret.
