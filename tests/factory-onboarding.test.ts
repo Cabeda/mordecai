@@ -283,9 +283,14 @@ test("each lower-level command answers --help with its own usage, and only the b
     assert.doesNotMatch(text, /Start here:|Lower-level commands/, command);
   }
   assert.match(help("doctor", "--help"), /--repo OWNER\/REPO/);
-  for (const args of [["--help"], [], ["nonsense", "--help"]]) {
+  for (const args of [["--help"], []]) {
     assert.match(help(...args), /^Mordecai\n\nStart here:/, JSON.stringify(args));
   }
+  // A word that is no command is no reason to print the overview: it is named (exit 2), with --help or without.
+  const unknown = spawnSync(process.execPath, [join(root, "bin/mordecai.mjs"), "nonsense", "--help"], { cwd: root, encoding: "utf8", env: cleanEnv() });
+  assert.equal(unknown.status, 2);
+  assert.equal(unknown.stderr, "Unknown command 'nonsense'. Run mordecai --help.\n");
+  assert.equal(unknown.stdout, "");
 });
 
 test("the top-level help names the lower-level block, describes every command in one line, and shows --repo once", () => {

@@ -28,7 +28,7 @@ import {
   gitlabScheduleCommands,
   gitlabSchedules,
 } from "./generate.mjs";
-import { applyFactoryEnvOverrides, customExpertWarnings, findConfig, legacyConfigFrom, loadConfig, missingInstructionFiles } from "../config.mjs";
+import { applyFactoryEnvOverrides, configFileWarnings, customExpertWarnings, findConfig, legacyConfigFrom, loadConfig, missingInstructionFiles } from "../config.mjs";
 import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { normalizeConfig } from "../modules.mjs";
 import { ConversionRefused, classify, convertLegacy, equivalenceReport, loginRefusal } from "./convert.mjs";
@@ -47,7 +47,7 @@ const USAGE = `Usage: mordecai sync [options]
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA); refuses an older release than the current pin
   --runtime-ref TAG         the same as --upgrade TAG (the name "mordecai init" uses)
   --allow-downgrade         with --upgrade or --sha: allow a commit older than the current pin
-  --sha SHA                 pin this commit (no tag lookup; with --migrate also pass --runtime to stay offline).
+  --sha SHA                 pin this commit (no tag lookup); the pin is checked in --runtime PATH, or on raw.githubusercontent.com without it
                             With --upgrade TAG, --runtime checks that TAG is this commit; without it the file names no tag
   --ci-workflow NAME        name of your CI workflow, for the delivery heartbeat (repeatable)
   --release-workflow NAME   name of your release workflow, for operations (repeatable)
@@ -63,7 +63,7 @@ const USAGE = `Usage: mordecai sync [options]
                             fills with the release default (the model chain, a limit); the plan lists them
 
 Without a pin in the file, --sha or --upgrade, sync pins the newest vX.Y.Z release that accepts workflow_call
-(it looks through the newest five; none qualifies yet: pin a commit with --sha).
+(it looks through the newest five; if none does, pass --sha).
 Every pin is checked for workflow_call: with --runtime in that checkout, otherwise on raw.githubusercontent.com.
 `;
 
@@ -171,7 +171,7 @@ function convertConfiguration({ file, text, raw, env, acceptDefaults }) {
   }
   const config = applyFactoryEnvOverrides(normalizeConfig(parseSimpleYaml(converted.yaml)), env);
   const legacy = legacyConfigFrom(raw, env);
-  const login = loginRefusal(legacy, config);
+  const login = loginRefusal(raw, config);
   if (login !== null) return refused([login]);
   const { differences, defaults } = equivalenceReport(legacy, config);
   const warnings = [...converted.warnings];
@@ -220,6 +220,9 @@ async function loadModules(io, cwd, err, { migrate = false, acceptDefaults = fal
   const missing = missingInstructionFiles(config, cwd);
   if (missing.length > 0) throw new Error(missing.join("\n"));
   for (const message of customExpertWarnings(config)) err(`warning: ${message}\n`);
+  if (!io.loadConfig) {
+    for (const message of configFileWarnings(findConfig(undefined, env, { cwdOnly: true, cwd }))) err(`warning: ${message}\n`);
+  }
   const versionless = (config.conversion ?? []).length > 0;
   return {
     modules: config.modules,
@@ -268,8 +271,10 @@ export async function main(argv, io = {}) {
     const forge = options.forge ?? detectForge(git, cwd);
     if (options.migrate && forge !== "github") throw new UsageError("--migrate only applies to GitHub workflows");
     const { modules, conversion } = await loadModules(io, cwd, err, { migrate: options.migrate === true, acceptDefaults: options.acceptDefaults === true });
+    let duplicates = [];
     if (forge === "github" && !options.migrate) {
       const copies = copiedWorkflows(cwd, modules);
+      duplicates = copies.duplicates;
       // A copy of a module factory.yaml does not enable is not a duplicate: it is the only thing running that module.
       for (const { module, files } of copies.running) {
         err(`note: ${files.join(", ")} still ${files.length === 1 ? "runs" : "run"} on ${files.length === 1 ? "its" : "their"} own triggers (module ${module} is not enabled)\n`);
@@ -346,12 +351,16 @@ export async function main(argv, io = {}) {
     const diff = unifiedDiff(current ?? "", text, { oldLabel: current === null ? "/dev/null" : `a/${path}`, newLabel: `b/${path}` });
     let code = 0;
     if (options.check) {
+      // An up-to-date caller next to copies of the workflows it replaces still runs reviews and delivery twice.
+      // The warning above says so; --force says the copies are meant to stay.
+      if (duplicates.length > 0 && !options.force) code = 1;
       if (diff) {
         out(diff);
         err(`${path} is out of date. Run \`mordecai sync\` and commit the result.\n`);
         code = 1;
       } else {
         out(`${path} is up to date.\n`);
+        if (code === 1) err(`${path} is current, but the copied workflows above still run next to it.\n`);
       }
     } else if (options.dryRun) {
       const state = current === null ? "created" : diff ? "updated" : "unchanged";

@@ -137,8 +137,8 @@ const unverifiedMessage = (label, reason) =>
  * The newest of the last CANDIDATES releases that accepts workflow_call: { newest, found?, unverified? }.
  * `except`: a commit already known not to, which is not looked at again.
  */
-async function searchReleases({ git, fetch, runtime, repository, files, hint, except }) {
-  const releases = listReleases({ git, repository, runtime, hint });
+async function searchReleases({ git, fetch, runtime, repository, files, pin, except }) {
+  const releases = listReleases({ git, repository, runtime, pin });
   for (const release of releases.slice(0, CANDIDATES)) {
     if (release.sha === except) continue;
     const result = await checkCallable({ git, fetch, runtime, repository, sha: release.sha, files });
@@ -200,8 +200,8 @@ function refuseDowngrade({ git, runtime, existing, sha, named, silent, err }) {
  */
 export async function choosePin({ options, existing = {}, files, git, fetch, err, repository = DEFAULT_REPOSITORY, command = "sync", upgradeFlag = "--upgrade" }) {
   const { runtime } = options;
-  // Every message about "no release works" gives the command that does: pin a commit.
-  const hint = `pin a commit instead: ${pinInstead({ git, runtime, repository, command })}`;
+  // Every message about "no release works" leads with the command that does: pin a commit.
+  const pinCommand = pinInstead({ git, runtime, repository, command });
   // With --runtime the checkout is the only place a pin is looked at: a commit it lacks is an error, and nothing is fetched instead.
   const verified = (sha) => {
     if (runtime && git(["-C", runtime, "cat-file", "-e", `${sha}^{commit}`]).status !== 0) {
@@ -247,14 +247,14 @@ export async function choosePin({ options, existing = {}, files, git, fetch, err
     if (runtime) tag = tagPointingAt(git, runtime, sha, tag);
   } else if (files && !options.noVerifyPin) {
     // Never package.json: its version is not kept in step with the release tags.
-    const search = await searchReleases({ ...lookup, hint });
+    const search = await searchReleases({ ...lookup, pin: pinCommand });
     if (search.unverified) throw new PinError(unverifiedMessage(labelOf(search.release), search.unverified));
-    if (!search.found) throw new PinError(`No Mordecai release accepts workflow_call yet (newest: ${search.newest}). Pin a commit instead: ${pinInstead({ git, runtime, repository, command })}`);
+    if (!search.found) throw new PinError(`Pin a commit: ${pinCommand} (no Mordecai release accepts workflow_call yet; newest: ${search.newest})`);
     ({ sha, tag } = search.found);
     err(search.skipped === 0 ? `pinning ${tag} (newest release)\n` : `pinning ${tag} (newest release that accepts workflow_call; ${search.newest} does not)\n`);
     checked = true;
   } else {
-    const [newest] = listReleases({ git, repository, runtime, hint });
+    const [newest] = listReleases({ git, repository, runtime, pin: pinCommand });
     ({ sha, tag } = newest);
     err(`pinning ${tag} (newest release)\n`);
   }
@@ -269,7 +269,7 @@ export async function choosePin({ options, existing = {}, files, git, fetch, err
       if (result.missing.length > 0) {
         let release = "";
         try {
-          const search = await searchReleases({ ...lookup, hint, except: sha });
+          const search = await searchReleases({ ...lookup, pin: pinCommand, except: sha });
           if (search.found) release = ` or ${upgradeFlag} ${search.found.tag}`;
         } catch {
           // Advice only: no release to name when the lookup fails.

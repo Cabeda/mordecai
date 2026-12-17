@@ -527,6 +527,72 @@ test("copied factory-*.yml workflows block a plain sync unless --force; --check 
   }
 });
 
+test("--check exits 1 when copies of an enabled module's workflow exist, even when mordecai.yml is current; --force and a disabled module's copy do not", async () => {
+  const dir = scratch();
+  try {
+    await main(["--forge", "github", "--sha", SHA], harnessNet(dir, ["pullRequestReview"]).io);
+    const clean = harnessNet(dir, ["pullRequestReview"]);
+    assert.equal(await main(["--check", "--forge", "github"], clean.io), 0, "no copies: current is current");
+
+    mkdirSync(join(dir, ".github/workflows"), { recursive: true });
+    writeFileSync(join(dir, ".github/workflows/factory-daily.yml"), "name: copy\n");
+    const idle = harnessNet(dir, ["pullRequestReview"]);
+    assert.equal(await main(["--check", "--forge", "github"], idle.io), 0, "a copy of a module that is not enabled is the only thing running it");
+
+    writeFileSync(join(dir, ".github/workflows/factory-reviewer.yml"), "name: copy\n");
+    const message = "Found copied Mordecai workflows (factory-reviewer.yml). Writing mordecai.yml next to them would run reviews and delivery twice. Run `mordecai sync --migrate` to replace them, or pass --force.";
+    const dupes = harnessNet(dir, ["pullRequestReview"]);
+    assert.equal(await main(["--check", "--forge", "github"], dupes.io), 1, dupes.err());
+    assert.match(dupes.out(), /mordecai\.yml is up to date\./);
+    assert.ok(dupes.err().includes(`warning: ${message}`), dupes.err());
+    assert.match(dupes.err(), /is current, but the copied workflows above still run next to it/);
+
+    const forced = harnessNet(dir, ["pullRequestReview"]);
+    assert.equal(await main(["--check", "--forge", "github", "--force"], forced.io), 0, forced.err());
+
+    // A drifted file stays exit 1 with its own message.
+    writeFileSync(join(dir, ".github/workflows/mordecai.yml"), readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8").replace("secrets: inherit", "secrets: {}"));
+    const drift = harnessNet(dir, ["pullRequestReview"]);
+    assert.equal(await main(["--check", "--forge", "github"], drift.io), 1);
+    assert.match(drift.err(), /out of date/);
+    assert.doesNotMatch(drift.err(), /is current, but/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an unquoted schedule that starts with * is warned about by sync and explain, a quoted one is not", async () => {
+  const dir = scratch();
+  try {
+    const warning = (schedule: string) => `modules.dailyReview.schedule: quote it ("${schedule}"); other YAML tools read a leading * as an alias`;
+    const write = (line: string) => writeFileSync(join(dir, "factory.yaml"), `version: 1\nmodules:\n  dailyReview:\n    ${line}\n`);
+    const sync = async () => {
+      const run = harnessNet(dir, ["dailyReview"]);
+      assert.equal(await main(["--dry-run", "--forge", "github", "--sha", SHA], { ...run.io, loadConfig: undefined, env: {} } as any), 0, run.err());
+      return run.err();
+    };
+    const explainErr = () => {
+      const result = spawnSync(process.execPath, [join(root, "bin/mordecai.mjs"), "explain"], { cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }), encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stderr;
+    };
+
+    write("schedule: */5 * * * *");
+    assert.ok((await sync()).includes(`warning: ${warning("*/5 * * * *")}\n`));
+    assert.ok(explainErr().includes(`warning: ${warning("*/5 * * * *")}\n`));
+    write("schedule: * * * * *   # every minute");
+    assert.ok((await sync()).includes(`warning: ${warning("* * * * *")}\n`), "a trailing comment is not part of the schedule");
+
+    for (const quoted of ['schedule: "*/5 * * * *"', "schedule: '*/5 * * * *'", "schedule: 17 7 * * *"]) {
+      write(quoted);
+      assert.doesNotMatch(await sync(), /quote it/, quoted);
+      assert.doesNotMatch(explainErr(), /quote it/, quoted);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("tags resolve in the --runtime checkout before the network", async () => {
   const dir = scratch();
   const runtime = scratch();
@@ -663,11 +729,11 @@ test("a failed release lookup says how to pin by hand and writes nothing", async
   try {
     const run = harness(dir, ["pullRequestReview"]);
     assert.equal(await main(["--forge", "github"], run.io), 2);
-    assert.match(run.err(), /could not look up the newest Mordecai release: git ls-remote https:\/\/github\.com\/Cabeda\/mordecai failed: no network in tests; pin a commit instead: mordecai sync --sha <a commit of Cabeda\/mordecai that includes modular adoption> --runtime PATH\n$/);
+    assert.match(run.err(), /^mordecai sync: Pin a commit: mordecai sync --sha <a commit of Cabeda\/mordecai that includes modular adoption> --runtime PATH \(could not look up the newest Mordecai release: git ls-remote https:\/\/github\.com\/Cabeda\/mordecai failed: no network in tests\)\n$/);
     assert.equal(existsSync(join(dir, ".github/workflows/mordecai.yml")), false);
     const none = harness(dir, ["pullRequestReview"], { git: () => ({ status: 0, stdout: `${SHA}\trefs/tags/nightly\n`, stderr: "" }) });
     assert.equal(await main(["--forge", "github"], none.io), 2);
-    assert.match(none.err(), /no vX\.Y\.Z release tag was found in Cabeda\/mordecai; pin a commit instead: mordecai sync --sha <a commit of Cabeda\/mordecai that includes modular adoption> --runtime PATH\n$/);
+    assert.match(none.err(), /^mordecai sync: Pin a commit: mordecai sync --sha <a commit of Cabeda\/mordecai that includes modular adoption> --runtime PATH \(no vX\.Y\.Z release tag was found in Cabeda\/mordecai\)\n$/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

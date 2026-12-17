@@ -187,8 +187,8 @@ test("workflowProblems runs sync --check in-process against the repository files
   writeFileSync(path, readFileSync(path, "utf8").replace("uses:", "uses: #"));
   // A file whose pin cannot be read: the error is reported as it is, never a note or warning sync printed on the way.
   assert.deepEqual(await workflowProblems(dir), [
-    "Cannot check .github/workflows/mordecai.yml: could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline; " +
-      "pin a commit instead: mordecai sync --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH",
+    "Cannot check .github/workflows/mordecai.yml: Pin a commit: mordecai sync --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH " +
+      "(could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline)",
   ]);
 
   rmSync(path);
@@ -223,7 +223,7 @@ test("workflowProblems skips a warning that precedes the error", async (context)
   const path = join(dir, ".github/workflows/mordecai.yml");
   writeFileSync(path, readFileSync(path, "utf8").replaceAll("uses:", "uses: #"));
   const [problem] = await workflowProblems(dir);
-  assert.match(problem, /^Cannot check \.github\/workflows\/mordecai\.yml: could not look up the newest Mordecai release/);
+  assert.match(problem, /^Cannot check \.github\/workflows\/mordecai\.yml: Pin a commit: mordecai sync --sha .* --runtime PATH \(could not look up the newest Mordecai release/);
   assert.doesNotMatch(problem, /overrides the built-in/);
 });
 

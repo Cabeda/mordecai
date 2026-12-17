@@ -306,6 +306,33 @@ export function claAllowlist(config = loadConfig()) {
 }
 
 /**
+ * Warnings about how a factory.yaml spells a value (not what it means): an unquoted `schedule:` that starts with `*`.
+ * This parser reads it as the cron it is, but in YAML a leading `*` is an alias, so other tools (an editor, a linter,
+ * a full YAML parser) reject the file or read something else. Messages are ready to print.
+ * @param {string} text the file's text
+ * @returns {string[]}
+ */
+export function scheduleSpellingWarnings(text) {
+  const messages = [];
+  for (const line of String(text).split("\n")) {
+    const match = /^\s*schedule:[ \t]+(\*[^#\n]*?)[ \t]*(?:#.*)?$/.exec(line);
+    if (match) messages.push(`modules.dailyReview.schedule: quote it ("${match[1]}"); other YAML tools read a leading * as an alias`);
+  }
+  return messages;
+}
+
+/** `scheduleSpellingWarnings` for a config file on disk; none for JSON, or when it cannot be read (the loader reports that). */
+export function configFileWarnings(file) {
+  const extension = extname(String(file)).toLowerCase();
+  if (extension !== ".yaml" && extension !== ".yml") return [];
+  try {
+    return scheduleSpellingWarnings(readFileSync(file, "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Errors for custom experts whose `instructions` file is missing under
  * `root` (the repository root). Messages are ready to print.
  */

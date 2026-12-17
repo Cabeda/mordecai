@@ -5,6 +5,11 @@
 // bare repository named by state.remote. Secret values arrive on stdin and are
 // kept only in state.secretValues, so tests can prove they never reach argv.
 //
+// `pr list`, `run list` and `issue list` honour the flags the code under test passes (--state, --head, --label,
+// --workflow, --event, --limit, --json) and exit 1 for any other flag, the way a list that ignored a filter would
+// hide a bug: pull requests carry `headRefName` and `state`, runs carry `event` and `workflow`, issues carry `labels`
+// and `state`; `state.adoptionPr` is the open adoption pull request (branch mordecai/adopt) init opened.
+//
 // Secrets carry the app that owns them (`actions`, the default, `dependabot` or `codespaces`): a state entry is a
 // name (an Actions secret) or { name, app }, and `secret list --app X` returns only X's. Every `updatedAt` is
 // stamped from a settable clock: `state.clock` (an ISO time) when a variable or secret is set, and `state.stamps`
@@ -45,6 +50,44 @@ const secretRecord = (item) => (typeof item === "string" ? { name: item, app: "a
 
 const repo = state.repo;
 const [command, sub] = argv;
+
+// ---- list commands: gh's own flag handling for the three the tests use ----
+
+/** Flags of a list command: `allowed` maps each flag to how many values it takes (all take one). Anything else fails. */
+function listFlags(allowed) {
+  const given = {};
+  for (let at = 2; at < argv.length; at += 1) {
+    const name = argv[at];
+    if (name === "--jq" || name === "-q") { at += 1; continue; }
+    if (!Object.hasOwn(allowed, name)) fail(`fake gh: unknown flag ${JSON.stringify(name)} for \`gh ${command} ${sub}\``);
+    if (at + 1 >= argv.length) fail(`fake gh: flag ${name} needs a value`);
+    (given[name] ??= []).push(argv[at + 1]);
+    at += 1;
+  }
+  return given;
+}
+
+/**
+ * Print `items` as gh would: filtered by --state (default open; `all` keeps everything), by --label (every one given),
+ * by the other filters named in `fields` (flag name without dashes -> the item's field), cut to --limit (default
+ * `limit`, 30), and projected on --json's fields. Without --json gh prints a table, which no caller here reads.
+ */
+function printList(items, given, fields, limit = 30) {
+  if (!given["--json"]) fail("fake gh: this list needs --json");
+  const wantedState = (given["--state"]?.[0] ?? "open").toLowerCase();
+  if (!["open", "closed", "merged", "all"].includes(wantedState)) fail(`fake gh: invalid --state ${JSON.stringify(wantedState)}`);
+  const listsState = command !== "run";
+  let kept = items.filter((item) => !listsState || wantedState === "all" || String(item.state ?? "open").toLowerCase() === wantedState);
+  for (const [name, field] of Object.entries(fields)) {
+    const wanted = given[`--${name}`]?.[0];
+    if (wanted !== undefined) kept = kept.filter((item) => item[field] === wanted);
+  }
+  for (const label of given["--label"] ?? []) kept = kept.filter((item) => (item.labels ?? []).some((entry) => (entry.name ?? entry) === label));
+  const count = Number(given["--limit"]?.[0] ?? limit);
+  if (!Number.isInteger(count) || count < 1) fail(`fake gh: invalid --limit ${JSON.stringify(given["--limit"]?.[0])}`);
+  const names = given["--json"][0].split(",");
+  print(kept.slice(0, count).map((item) => Object.fromEntries(names.filter((name) => Object.hasOwn(item, name)).map((name) => [name, item[name]]))));
+}
 
 // state.signedOut: every call fails the way gh does with no account. `gh auth status` has its own wording.
 if (state.signedOut && argv[0] === "auth" && argv[1] === "status") fail("You are not logged into any GitHub hosts. To log in, run: gh auth login");
@@ -157,8 +200,11 @@ if (command === "auth" && sub === "status") {
   touch(`variable/${argv[2]}`);
   save();
 } else if (command === "pr" && sub === "list") {
-  if (flag("--head")) print(state.adoptionPr ? [{ url: state.adoptionPr }] : []);
-  else print(state.pulls ?? []);
+  const given = listFlags({ "--repo": 1, "--state": 1, "--head": 1, "--limit": 1, "--json": 1 });
+  const adoption = state.adoptionPr
+    ? [{ number: 9, title: "Adopt Mordecai", url: state.adoptionPr, headRefName: "mordecai/adopt", baseRefName: "main", isDraft: false, isCrossRepository: false }]
+    : [];
+  printList([...(state.pulls ?? []), ...adoption], given, { head: "headRefName" });
 } else if (command === "pr" && sub === "create") {
   state.adoptionPr = `https://github.invalid/${repo}/pull/9`;
   state.createdArgs = argv;
@@ -166,14 +212,22 @@ if (command === "auth" && sub === "status") {
   save();
   print(state.adoptionPr);
 } else if (command === "issue" && sub === "list") {
-  print(state.issues ?? []);
+  const given = listFlags({ "--repo": 1, "--state": 1, "--label": 1, "--limit": 1, "--json": 1 });
+  printList(state.issues ?? [], given, {});
 } else if (command === "workflow" && sub === "run") {
   const job = argv.find((arg) => arg.startsWith("job="))?.slice(4);
-  state.runs = [...(state.runs ?? []), { databaseId: 100 + (state.runs?.length ?? 0), url: `https://github.invalid/${repo}/actions/runs/${100 + (state.runs?.length ?? 0)}`,
-    createdAt: new Date().toISOString(), displayTitle: `mordecai ${job}` }];
+  const id = 100 + (state.runs?.length ?? 0);
+  // state.noRun: GitHub has not registered a run for this dispatch (yet), so a list shows only what was already there.
+  if (!state.noRun) {
+    state.runs = [...(state.runs ?? []), { databaseId: id, url: `https://github.invalid/${repo}/actions/runs/${id}`,
+      createdAt: state.clock ?? EPOCH, displayTitle: `mordecai ${job}`, event: "workflow_dispatch", workflow: argv[2] }];
+  }
   save();
 } else if (command === "run" && sub === "list") {
-  print(state.runs ?? []);
+  const given = listFlags({ "--repo": 1, "--workflow": 1, "--event": 1, "--limit": 1, "--json": 1, "--status": 1 });
+  if (given["--status"]) fail("fake gh: run list --status is not modelled here");
+  const newestFirst = [...(state.runs ?? [])].sort((a, b) => Date.parse(b.createdAt ?? EPOCH) - Date.parse(a.createdAt ?? EPOCH));
+  printList(newestFirst, given, { workflow: "workflow", event: "event" }, 20);
 } else {
   fail(`fake gh: unexpected command ${argv.join(" ")}`);
 }

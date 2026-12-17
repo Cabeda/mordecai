@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { applyFactoryEnvOverrides, customExpertWarnings, loadConfig, resolveRole, triageMode } from "../scripts/factory/config.mjs";
 import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import {
-  appPermissions, ConfigV1Error, cronProblem, isV1, legacyModules, modulePermissions, MODULE_NAMES, normalizeConfig,
+  appPermissions, ConfigV1Error, cronProblem, GRANTABLE_SCOPES, isV1, legacyModules, modulePermissions, MODULE_NAMES, normalizeConfig,
   rolesEnabledByOverrides, V1_KEYS, validateConfigV1,
 } from "../scripts/factory/modules.mjs";
 import { explain } from "../scripts/factory/cli/explain.mjs";
@@ -363,9 +363,25 @@ test("a custom expert can be used by the daily review", () => {
     modules: { dailyReview: { experts: ["api-compat", "security"] } },
     experts: { "api-compat": { instructions: "docs/experts/api.md" } },
   }));
-  assert.deepEqual(config.experts.lenses, ["api-compat", "security"]);
+  // The runtime lens list has agents behind every name: a custom expert is validated, not run, so it is not in it (yet).
+  assert.deepEqual(config.experts.lenses, ["security"]);
+  assert.deepEqual(config.modules.dailyReview.experts, ["api-compat", "security"], "the file's own list is kept");
   assert.deepEqual(config.customExperts["api-compat"], { instructions: "docs/experts/api.md", tools: [] });
   assert.deepEqual(BUILTIN_EXPERTS.length, 8);
+  // A custom expert named like a built-in overrides it by design, and the built-in still runs.
+  const override = normalizeConfig(v1({
+    modules: { dailyReview: { experts: ["qa", "api-compat"] } },
+    experts: { qa: { instructions: "docs/experts/qa.md" }, "api-compat": { instructions: "docs/experts/api.md" } },
+  }));
+  assert.deepEqual(override.experts.lenses, ["qa"]);
+  // explain lists the custom one once, as not executed, and never among the experts that run.
+  const text = explain(config, { release: "v1.6.0" });
+  assert.match(text, /^ {2}Experts {6}security$/m);
+  assert.match(text, /^ {15}api-compat: custom, instructions docs\/experts\/api\.md \(validated, not executed yet\)$/m);
+  assert.doesNotMatch(text, /Experts +api-compat|security, api-compat|api-compat, security/);
+  const onlyCustom = normalizeConfig(v1({ modules: { dailyReview: { experts: ["api-compat"] } }, experts: { "api-compat": { instructions: "docs/experts/api.md" } } }));
+  assert.deepEqual(onlyCustom.experts.lenses, []);
+  assert.match(explain(onlyCustom, { release: "v1.6.0" }), /^ {2}Experts {6}none run yet/m);
 });
 
 test("a module key with no value says to write {}", () => {
@@ -521,8 +537,8 @@ test("overrides can only lower role permissions or add a scope no release profil
   // A merger no module enables (delivery with merge: manual) may be granted, up to its release profile and no further.
   assert.deepEqual(issuesOf(roleOverride("merger", { contents: "write", pull_requests: "write", issues: "read" })), []);
   expectIssue(roleOverride("merger", { issues: "write" }), "overrides.roles.merger.permissions.issues", /cannot raise issues above read, the release profile for merger/);
-  expectIssue(roleOverride("reviewer", { administration: "write" }), "overrides.roles.reviewer.permissions.administration", /never be granted/);
-  expectIssue(roleOverride("reviewer", { workflows: "read" }), "overrides.roles.reviewer.permissions.workflows", /never be granted/);
+  expectIssue(roleOverride("reviewer", { administration: "write" }), "overrides.roles.reviewer.permissions.administration", /cannot be granted from factory\.yaml/);
+  expectIssue(roleOverride("reviewer", { workflows: "read" }), "overrides.roles.reviewer.permissions.workflows", /cannot be granted from factory\.yaml/);
   expectIssue(roleOverride("reviewer", { Contents: "read" }), "overrides.roles.reviewer.permissions.Contents", /scope/);
   expectIssue(roleOverride("reviewer", { contents: "admin" }), "overrides.roles.reviewer.permissions.contents", /read, write, none/);
   expectIssue(v1({ overrides: { roles: { janitor2: {} } } }), "overrides.roles.janitor2", /unknown role/);
@@ -531,6 +547,25 @@ test("overrides can only lower role permissions or add a scope no release profil
   expectIssue(v1({ overrides: { runtime: { opencode: "latest" } } }), "overrides.runtime.opencode", /pinned/);
   expectIssue(v1({ overrides: { runtime: { modelChain: ["a/b", "a/b"] } } }), "overrides.runtime.modelChain", /duplicated/);
   expectIssue(v1({ overrides: { runtime: { compaction: { buffer: "lots" } } } }), "overrides.runtime.compaction.buffer", /percentage/);
+});
+
+test("override grants are an allowlist: every scope outside it is refused with its key path, whatever the level", () => {
+  const roleOverride = (role: string, permissions: Record<string, unknown>) =>
+    v1({ modules: { pullRequestReview: {}, delivery: {}, dailyReview: {}, operations: { url: "https://a.example/health" } }, overrides: { roles: { [role]: { permissions } } } });
+  for (const scope of [
+    "organization_administration", "members", "dependabot_secrets", "codespaces_secrets", "environments", "repository_hooks",
+    "administration", "workflows", "secrets", "packages", "deployments", "pages", "security_events", "vulnerability_alerts", "statuses_admin",
+  ]) {
+    for (const level of ["write", "read", "none"]) {
+      expectIssue(roleOverride("orchestrator", { [scope]: level }), `overrides.roles.orchestrator.permissions.${scope}`, /cannot be granted from factory\.yaml \(grantable scopes: contents, pull_requests, issues, checks, actions, discussions, statuses\)/);
+    }
+  }
+  // The allowlist is exactly these seven, and one that no release profile carries is still an explicit owner grant.
+  assert.deepEqual([...GRANTABLE_SCOPES], ["contents", "pull_requests", "issues", "checks", "actions", "discussions", "statuses"]);
+  for (const scope of ["discussions", "statuses"]) assert.deepEqual(issuesOf(roleOverride("orchestrator", { [scope]: "write" })), [], scope);
+  assert.deepEqual(issuesOf(roleOverride("reviewer", { contents: "read", checks: "none" })), []);
+  // A latent role (the merger, no twoWayDoors) is refused the same way.
+  expectIssue(roleOverride("merger", { workflows: "read" }), "overrides.roles.merger.permissions.workflows", /cannot be granted/);
 });
 
 test("every problem is reported at once", () => {
@@ -597,6 +632,7 @@ test("the JSON Schema accepts exactly the keys the validator accepts", () => {
   assert.deepEqual(keys(schema.properties.overrides.properties.runtime), expected(V1_KEYS.runtime));
   assert.deepEqual(keys(schema.properties.overrides.properties.runtime.properties.compaction), expected(V1_KEYS.compaction));
   assert.deepEqual(schema.properties.overrides.properties.roles.propertyNames.enum, [...ROLE_NAMES]);
+  assert.deepEqual(schema.properties.overrides.properties.roles.additionalProperties.properties.permissions.propertyNames.enum, [...GRANTABLE_SCOPES]);
   assert.deepEqual(schema.required, ["version"]);
   for (const [name, values] of Object.entries({ publish: ["preview", "digest", "issue"], intake: ["off", "advise", "handle"] })) {
     const node = name === "publish" ? modules.properties.dailyReview.properties.publish : modules.properties.delivery.properties.intake;
@@ -776,7 +812,7 @@ test("overrides.roles grants a role no enabled module derives, up to the release
   expectIssue(grant("merger", { issues: "write" }), "overrides.roles.merger.permissions.issues", /cannot raise issues above read, the release profile for merger/);
   expectIssue(grant("operator", { actions: "write" }), "overrides.roles.operator.permissions.actions", /cannot raise actions above read/);
   for (const scope of ["administration", "workflows", "secrets"]) {
-    expectIssue(grant("merger", { [scope]: "read" }), `overrides.roles.merger.permissions.${scope}`, /never be granted/);
+    expectIssue(grant("merger", { [scope]: "read" }), `overrides.roles.merger.permissions.${scope}`, /cannot be granted from factory\.yaml/);
   }
   expectIssue(grant("reviewer", { contents: "write" }), "overrides.roles.reviewer.permissions.contents", /cannot raise contents above read, which the enabled modules grant reviewer/);
   // `none` on a role nothing derives changes nothing.

@@ -11,7 +11,7 @@
  *   dailyReview        dispatch the daily review in preview mode (no GitHub writes)
  *   delivery           pick one issue and run the existing pilot activation
  *
- * `io` replaces output, prompts, sleeping and the activation flow for tests;
+ * `io` replaces output, prompts, sleeping, the clock (`now`) and the activation flow for tests;
  * `gh` itself is stubbed through PATH.
  */
 import { createInterface } from "node:readline/promises";
@@ -116,7 +116,7 @@ async function resume({ repo, vars, options, prompter, out, err }) {
 /** Dispatches one job through the generated workflow and finds its run. Returns the run URL or null. */
 async function dispatch({ repo, job, inputs, io }) {
   const sleep = io.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-  const startedAt = Date.now();
+  const startedAt = (io.now ?? Date.now)();
   enrollment.gh(["workflow", "run", WORKFLOW_FILE, "--repo", repo, "-f", `job=${job}`, ...inputs.flatMap(([name, value]) => ["-f", `${name}=${value}`])]);
   for (let attempt = 0; attempt < (io.attempts ?? 10); attempt++) {
     await sleep(attempt === 0 ? 1000 : 3000);
@@ -125,7 +125,8 @@ async function dispatch({ repo, job, inputs, io }) {
     // GitHub's clock and ours differ a little: accept runs created within 30 seconds before the dispatch.
     const fresh = runs.filter(({ createdAt }) => Date.parse(createdAt) >= startedAt - 30_000)
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    const match = fresh.find(({ displayTitle }) => displayTitle?.includes(`mordecai ${job}`)) ?? fresh[0];
+    // Only the run this dispatch started: a fresh run with another title is somebody else's, and is never reported as ours.
+    const match = fresh.find(({ displayTitle }) => displayTitle?.includes(`mordecai ${job}`));
     if (match) return match.url;
   }
   return null;

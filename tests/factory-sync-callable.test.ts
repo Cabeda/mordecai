@@ -134,7 +134,7 @@ test("the only release in --runtime predates callable workflows: K1 says so and 
   const dir = scratch(context);
   const run = harness(dir, ["pullRequestReview"]);
   assert.equal(await realMain(["--forge", "github", "--runtime", checkout.dir], run.io), 2, run.err());
-  assert.equal(run.err(), `mordecai sync: No Mordecai release accepts workflow_call yet (newest: v1.0.0). Pin a commit instead: mordecai sync --sha ${checkout.callable} --runtime PATH\n`);
+  assert.equal(run.err(), `mordecai sync: Pin a commit: mordecai sync --sha ${checkout.callable} --runtime PATH (no Mordecai release accepts workflow_call yet; newest: v1.0.0)\n`);
   assert.equal(existsSync(join(dir, WORKFLOW)), false);
 });
 
@@ -253,7 +253,7 @@ test("the default pin looks at the newest five releases only", async (context) =
   const dir = scratch(context);
   const run = harness(dir, ["pullRequestReview"]);
   assert.equal(await realMain(["--forge", "github", "--runtime", checkout.dir], run.io), 2, run.err());
-  assert.match(run.err(), /^mordecai sync: No Mordecai release accepts workflow_call yet \(newest: v1\.6\.0\)\./);
+  assert.match(run.err(), /^mordecai sync: Pin a commit: mordecai sync --sha [^ ]+ --runtime PATH \(no Mordecai release accepts workflow_call yet; newest: v1\.6\.0\)/);
   assert.equal(existsSync(join(dir, WORKFLOW)), false);
 
   // Five: the oldest of them is reached.
@@ -297,7 +297,7 @@ test("no release accepts workflow_call and there is no checkout: the error gives
   const dir = scratch(context);
   const run = harness(dir, ["pullRequestReview"], { git: remote, fetch: callableFetch({ uncallable: CALLED_FILES }).fetch });
   assert.equal(await realMain(["--forge", "github"], run.io), 2, run.err());
-  assert.equal(run.err(), "mordecai sync: No Mordecai release accepts workflow_call yet (newest: v1.22.0). Pin a commit instead: mordecai sync --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH\n");
+  assert.equal(run.err(), "mordecai sync: Pin a commit: mordecai sync --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH (no Mordecai release accepts workflow_call yet; newest: v1.22.0)\n");
   assert.deepEqual(asked.map((args) => args[1]), ["--tags"], "the repository's main is not looked up: the network may be why we are here");
   assert.equal(existsSync(join(dir, WORKFLOW)), false);
 });
@@ -432,7 +432,7 @@ test("the search looks through the newest five releases only: a callable sixth o
   const dir = scratch(context);
   const run = harness(dir, ["pullRequestReview"], { git: tagsGit(tags), fetch });
   assert.equal(await realMain(["--forge", "github"], run.io), 2, run.err());
-  assert.match(run.err(), /^mordecai sync: No Mordecai release accepts workflow_call yet \(newest: v1\.22\.0\)\. Pin a commit instead: mordecai sync --sha /);
+  assert.match(run.err(), /^mordecai sync: Pin a commit: mordecai sync --sha .* --runtime PATH \(no Mordecai release accepts workflow_call yet; newest: v1\.22\.0\)\n$/);
   assert.deepEqual(urls, shas.slice(0, 5).map((sha) => rawUrl(sha, "factory-reviewer.yml")), "five looked at, the sixth never");
   assert.equal(existsSync(join(dir, WORKFLOW)), false);
 
@@ -492,17 +492,17 @@ test("without a release or a checkout HEAD to name, every `pin a commit` message
   const command = "mordecai sync --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH";
   const offline = harness(scratch(context), ["pullRequestReview"], { git: () => ({ status: 1, stdout: "", stderr: "offline" }) });
   assert.equal(await realMain(["--forge", "github"], offline.io), 2);
-  assert.equal(offline.err(), `mordecai sync: could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline; pin a commit instead: ${command}\n`);
+  assert.equal(offline.err(), `mordecai sync: Pin a commit: ${command} (could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline)\n`);
   assert.doesNotMatch(offline.err(), /--upgrade TAG|--runtime-ref/);
 
   const none = harness(scratch(context), ["pullRequestReview"], { git: () => ({ status: 0, stdout: "", stderr: "" }) });
   assert.equal(await realMain(["--forge", "github"], none.io), 2);
-  assert.equal(none.err(), `mordecai sync: no vX.Y.Z release tag was found in Cabeda/mordecai; pin a commit instead: ${command}\n`);
+  assert.equal(none.err(), `mordecai sync: Pin a commit: ${command} (no vX.Y.Z release tag was found in Cabeda/mordecai)\n`);
 
   // --no-verify-pin does not look for a callable release, but it still needs the newest one: the same advice when that fails.
   const unchecked = harness(scratch(context), ["pullRequestReview"], { git: () => ({ status: 1, stdout: "", stderr: "offline" }) });
   assert.equal(await realMain(["--forge", "github", "--no-verify-pin"], unchecked.io), 2);
-  assert.equal(unchecked.err(), `mordecai sync: could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline; pin a commit instead: ${command}\n`);
+  assert.equal(unchecked.err(), `mordecai sync: Pin a commit: ${command} (could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline)\n`);
 
   // With a checkout, the command names its HEAD, even when the lookup of the releases fails.
   const checkout = runtime(context);
@@ -510,7 +510,7 @@ test("without a release or a checkout HEAD to name, every `pin a commit` message
   const head = git(checkout.dir, "rev-parse", "HEAD");
   const withHead = harness(scratch(context), ["pullRequestReview"], { git: localGit });
   assert.equal(await realMain(["--forge", "github", "--runtime", checkout.dir], withHead.io), 2);
-  assert.equal(withHead.err(), `mordecai sync: could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline; pin a commit instead: mordecai sync --sha ${head} --runtime PATH\n`);
+  assert.equal(withHead.err(), `mordecai sync: Pin a commit: mordecai sync --sha ${head} --runtime PATH (could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline)\n`);
 });
 
 const harnessWithFetch = (cwd: string) => harness(cwd, ["pullRequestReview"], { fetch: callableFetch().fetch });
@@ -703,7 +703,34 @@ test("--sha to a commit older than the current pin is refused without --allow-do
 
 // ---- the real CLI, with the network closed ----
 
-test("the real CLI without --runtime reports a pin it cannot fetch instead of trusting it, and never reaches the network", (context) => {
+/**
+ * A preload (`node --require`) that makes every network call of the CLI under test visible and impossible: fetch and
+ * net.connect / net.createConnection / Socket#connect append what they were asked to `log` and throw. The CLI's git calls
+ * are a separate process, which `refusingGit` (a git in front of the real one on PATH) records the same way.
+ */
+function networkProbe(context: Context) {
+  const dir = scratch(context);
+  const log = join(dir, "network.log");
+  const preload = join(dir, "block-network.cjs");
+  writeFileSync(log, "");
+  writeFileSync(preload, `const { appendFileSync } = require("node:fs");
+const net = require("node:net");
+const record = (line) => appendFileSync(${JSON.stringify(log)}, line + "\\n");
+const blocked = (what) => new Error("blocked in tests: " + what);
+globalThis.fetch = async (input) => {
+  const url = String(input?.url ?? input);
+  record("fetch " + url);
+  throw new TypeError("fetch failed", { cause: blocked(url) });
+};
+for (const name of ["connect", "createConnection"]) {
+  net[name] = (...args) => { record("net." + name + " " + JSON.stringify(args.map((arg) => (typeof arg === "object" ? arg : String(arg))))); throw blocked("net." + name); };
+}
+net.Socket.prototype.connect = function (...args) { record("Socket.connect " + JSON.stringify(args)); throw blocked("Socket.connect"); };
+`);
+  return { preload, recorded: () => readFileSync(log, "utf8").split("\n").filter(Boolean) };
+}
+
+test("the real CLI reports a pin it cannot fetch, naming the URL it asked for; with --runtime, --no-verify-pin or a recorded pin it asks the network nothing", (context) => {
   const dir = scratch(context);
   writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\n");
   // A git that refuses every remote operation, recorded, in front of the real one on PATH.
@@ -711,22 +738,71 @@ test("the real CLI without --runtime reports a pin it cannot fetch instead of tr
   const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
   const log = join(bin, "git.log");
   writeFileSync(join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do case "$a" in ls-remote|fetch) echo "$*" >> "${log}"; echo "refused: no network in tests" >&2; exit 1;; esac; done\nexec "${real}" "$@"\n`, { mode: 0o755 });
-  const env = cleanEnv({ PATH: `${bin}:${process.env.PATH}`, HTTPS_PROXY: "http://127.0.0.1:9", NODE_USE_ENV_PROXY: "1" });
+  const probe = networkProbe(context);
+  const gitAsked = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+  const env = cleanEnv({ PATH: `${bin}:${process.env.PATH}`, HTTPS_PROXY: "http://127.0.0.1:9", NODE_USE_ENV_PROXY: "1", NODE_OPTIONS: `--require ${probe.preload}` });
   const cli = join(import.meta.dirname, "../bin/mordecai.mjs");
   const run = (...argv: string[]) => spawnSync(process.execPath, [cli, "sync", "--forge", "github", ...argv], { cwd: dir, encoding: "utf8", env });
 
+  // Without a checkout the called files are fetched, one at a time, and the first failure ends the check: that URL is the evidence.
+  const asked = rawUrl(NEW_SHA, "factory-reviewer.yml");
   const unverifiable = run("--sha", NEW_SHA);
   assert.equal(unverifiable.status, 2, unverifiable.stderr);
-  assert.match(unverifiable.stderr, new RegExp(`mordecai sync: could not verify that ${NEW_SHA} accepts workflow_call \\(.*\\); pass --runtime PATH, or --no-verify-pin to skip`));
+  assert.deepEqual(probe.recorded(), [`fetch ${asked}`], "exactly one request, for the URL the message names");
+  assert.equal(unverifiable.stderr, `mordecai sync: could not verify that ${NEW_SHA} accepts workflow_call (${asked}: blocked in tests: ${asked}); pass --runtime PATH, or --no-verify-pin to skip\n`);
   assert.equal(existsSync(join(dir, WORKFLOW)), false);
+  assert.deepEqual(gitAsked(), [], "a pin named with --sha is not looked up with git");
 
+  // No pin at all: the newest release is looked up with git (refused), and nothing is fetched.
   const defaulted = run();
   assert.equal(defaulted.status, 2, defaulted.stderr);
-  assert.match(defaulted.stderr, /could not look up the newest Mordecai release: git ls-remote https:\/\/github\.com\/Cabeda\/mordecai failed: refused: no network in tests/);
+  assert.match(defaulted.stderr, /Pin a commit: mordecai sync --sha .* --runtime PATH \(could not look up the newest Mordecai release: git ls-remote https:\/\/github\.com\/Cabeda\/mordecai failed: refused: no network in tests\)/);
+  assert.equal(probe.recorded().length, 1, "the release lookup made no request of its own");
+  assert.equal(gitAsked().length, 1);
+  assert.match(gitAsked()[0], /^ls-remote --tags https:\/\/github\.com\/Cabeda\/mordecai$/);
 
+  // From here on nothing may be asked of the network, by this process or by git.
+  const before = { net: probe.recorded().length, git: gitAsked().length };
   const skipped = run("--sha", NEW_SHA, "--no-verify-pin");
   assert.equal(skipped.status, 0, skipped.stderr);
   assert.equal(existsSync(join(dir, WORKFLOW)), true);
+  assert.match(skipped.stderr, /was not checked for workflow_call \(--no-verify-pin\)/);
+
+  // The recorded pin is read from the file: checking it asks nothing (--no-verify-pin keeps this about the lookup, not the check).
+  const recorded = run("--check", "--no-verify-pin");
+  assert.equal(recorded.status, 0, recorded.stderr);
+
+  const checkout = runtime(context);
+  const local = scratch(context);
+  writeFileSync(join(local, "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\n");
+  for (const argv of [["--sha", checkout.callable, "--runtime", checkout.dir], ["--upgrade", "v2.0.0", "--runtime", checkout.dir], ["--runtime", checkout.dir]]) {
+    const result = spawnSync(process.execPath, [cli, "sync", "--forge", "github", "--dry-run", ...argv], { cwd: local, encoding: "utf8", env });
+    assert.equal(result.status, 0, `${argv.join(" ")}: ${result.stderr}`);
+  }
+  assert.deepEqual(probe.recorded().length, before.net, "--runtime, --no-verify-pin and a recorded pin never touched the network");
+  assert.equal(gitAsked().length, before.git, "nor did they ask git for a remote");
+});
+
+// ---- the probe itself: it records and throws, so an empty record means something ----
+
+test("the network probe records fetch and net.connect and blocks them", (context) => {
+  const probe = networkProbe(context);
+  const script = `
+    const net = require("node:net");
+    const attempts = [];
+    const swallow = (fn) => { try { fn(); } catch (error) { attempts.push(String(error.message)); } };
+    fetch("https://example.invalid/x").catch((error) => attempts.push(error.cause.message)).then(() => {
+      swallow(() => net.connect(9, "127.0.0.1"));
+      swallow(() => net.createConnection({ port: 9, host: "127.0.0.1" }));
+      swallow(() => new net.Socket().connect(9, "127.0.0.1"));
+      console.log(JSON.stringify(attempts));
+    });`;
+  const result = spawnSync(process.execPath, ["--require", probe.preload, "-e", script], { encoding: "utf8", env: cleanEnv() });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), [
+    "blocked in tests: https://example.invalid/x", "blocked in tests: net.connect", "blocked in tests: net.createConnection", "blocked in tests: Socket.connect",
+  ]);
+  assert.deepEqual(probe.recorded().map((line) => line.split(" ")[0]), ["fetch", "net.connect", "net.createConnection", "Socket.connect"]);
 });
 
 // ---- a --runtime checkout is the only place a pin is looked up ----

@@ -76,7 +76,16 @@ export function legacyKeysOf(raw) {
 export const MIGRATE_HINT = "run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file";
 
 const LEVEL_RANK = { read: 1, write: 2 };
-const NEVER_GRANTED = ["administration", "workflows", "secrets"];
+
+/**
+ * The scopes an override (or a converted legacy grant) may carry: an allowlist, not a blocklist. A scope not listed
+ * here (organization_administration, members, dependabot_secrets, codespaces_secrets, environments, repository_hooks,
+ * administration, workflows, secrets...) is refused, so a scope GitHub adds later is never granted by default.
+ */
+export const GRANTABLE_SCOPES = Object.freeze(["contents", "pull_requests", "issues", "checks", "actions", "discussions", "statuses"]);
+
+/** The message for a scope outside the allowlist. */
+export const notGrantable = (scope) => `${scope} cannot be granted from factory.yaml (grantable scopes: ${GRANTABLE_SCOPES.join(", ")})`;
 const RESERVED_SECRET_PREFIXES = ["FACTORY_", "GITHUB_"];
 
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -360,8 +369,11 @@ export function legacyModules(config, defaults = RELEASE_DEFAULTS) {
   const lenses = Array.isArray(config.experts?.lenses) ? [...config.experts.lenses] : [];
   const triage = config.autonomy?.triageMode ?? (config.autonomy?.promoteIssues === true ? "handle" : "off");
   const base = defaults.modules;
+  // As normalizeConfig does: delivery's merge gate is the Reviewer's signed verdict, so delivery runs pull request review.
+  const delivery = has("implementer");
+  const implied = delivery && !has("reviewer");
   return {
-    pullRequestReview: { enabled: has("reviewer"), skills: [] },
+    pullRequestReview: { enabled: has("reviewer") || delivery, skills: [], ...(implied ? { impliedBy: "delivery" } : {}) },
     dailyReview: {
       enabled: lenses.length > 0,
       schedule: base.dailyReview.schedule,
@@ -370,7 +382,7 @@ export function legacyModules(config, defaults = RELEASE_DEFAULTS) {
       publish: "issue",
     },
     delivery: {
-      enabled: has("implementer"),
+      enabled: delivery,
       intake: ENUMS.intake.includes(triage) ? triage : "off",
       merge: config.autonomy?.mergeTwoWayDoors === true ? "twoWayDoors" : "manual",
       conflicts: config.autonomy?.resolveConflicts === true ? "resolve" : "manual",
@@ -569,7 +581,7 @@ function compile(raw, defaults) {
       for (const [scope, level] of Object.entries(permissions)) {
         const scopeAt = join(permissionsAt, scope);
         if (!/^[a-z][a-z_]*$/.test(scope)) issues.add(scopeAt, "invalid permission scope");
-        else if (NEVER_GRANTED.includes(scope)) issues.add(scopeAt, `${scope} can never be granted from factory.yaml`);
+        else if (!GRANTABLE_SCOPES.includes(scope)) issues.add(scopeAt, notGrantable(scope));
         else {
           const checked = oneOf(["read", "write", "none"])(level, scopeAt, issues);
           if (checked !== undefined) parsed.permissions[scope] = checked;
@@ -658,9 +670,11 @@ function compile(raw, defaults) {
   }
 
   const limits = { ...deliveryLimits, ...limitOverrides };
+  // The runtime lens list holds only experts that exist as agents: a custom expert is validated, not executed in this
+  // release, so it stays out until custom experts run (modules.dailyReview.experts keeps what the file says).
   const experts = {
     orchestratorPrompt: defaults.experts.orchestratorPrompt,
-    lenses: dailyReview.enabled ? [...dailyReview.experts] : [],
+    lenses: dailyReview.enabled ? dailyReview.experts.filter((name) => BUILTIN_EXPERTS.includes(name)) : [],
   };
 
   const config = {

@@ -103,7 +103,7 @@
               "model": { "type": "string", "pattern": "^[^/]+/.+$", "description": "provider/model" },
               "permissions": {
                 "type": "object",
-                "propertyNames": { "pattern": "^[a-z][a-z_]*$", "not": { "enum": ["administration", "workflows", "secrets"] } },
+                "propertyNames": { "enum": ["contents", "pull_requests", "issues", "checks", "actions", "discussions", "statuses"] },
                 "additionalProperties": { "enum": ["read", "write", "none"] }
               }
             }

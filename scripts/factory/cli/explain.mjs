@@ -19,7 +19,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { env } from "node:process";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { customExpertWarnings, findConfig, loadConfig, missingInstructionFiles, NoConfigError } from "../config.mjs";
+import { configFileWarnings, customExpertWarnings, findConfig, loadConfig, missingInstructionFiles, NoConfigError } from "../config.mjs";
 import { MODULE_NAMES, rolesEnabledByOverrides } from "../modules.mjs";
 import { BUILTIN_EXPERTS } from "../release-defaults.mjs";
 import { GITHUB_WORKFLOW_PATH, MODULE_WORKFLOWS } from "../sync/generate.mjs";
@@ -407,7 +407,9 @@ function renderModule(name, data) {
   }
   if (data.skills?.length) lines.push(...row("Skills", list(data.skills)));
   if (data.experts) {
-    lines.push(...row("Experts", list(data.experts.map((expert) => expert.name))));
+    // A custom expert is validated, not executed (config.experts.lenses leaves it out): it is listed below as such, never as running.
+    const runs = data.experts.filter((expert) => expert.source === "builtin" || expert.overridesBuiltin);
+    lines.push(...row("Experts", runs.length > 0 ? list(runs.map((expert) => expert.name)) : "none run yet (every listed expert is custom)"));
     for (const expert of data.experts.filter((entry) => entry.source === "custom")) {
       if (expert.overridesBuiltin) {
         lines.push(...row("", `${expert.name}: custom override of the built-in (not executed yet; the built-in runs)`));
@@ -484,7 +486,7 @@ export function explain(config, options = {}) {
   if (byOverrides.length > 0) {
     lines.push("", "Roles");
     for (const [role, permissions] of byOverrides) {
-      lines.push(...row(role, `enabled by overrides (${list(Object.entries(permissions).map(([scope, level]) => `${scope}:${level}`))}); no enabled module grants it`));
+      lines.push(...row(role, `enabled by overrides (${list(Object.entries(permissions).map(([scope, level]) => `${scope}:${level}`))})`));
     }
   }
   if (selected) lines.push(...renderTable(selected, resolvedValues(selected, config, legacy)));
@@ -599,7 +601,7 @@ export async function main(argv = []) {
     process.stderr.write(`${missing.join("\n")}\n`);
     return EX_NO_CONFIG;
   }
-  for (const message of customExpertWarnings(config)) process.stderr.write(`warning: ${message}\n`);
+  for (const message of [...customExpertWarnings(config), ...configFileWarnings(findConfig(undefined, env, { cwdOnly: true, cwd }))]) process.stderr.write(`warning: ${message}\n`);
   process.stdout.write(explain(config, { ...options, release: releaseLabel(), cli: true, pinned: pinnedRelease(cwd), configPath }));
   return 0;
 }

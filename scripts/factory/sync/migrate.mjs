@@ -174,7 +174,14 @@ export function renderPlan(plan, { notes = [] } = {}) {
   const lines = ["Migration plan (nothing is committed):", ...plan.notes, ...notes, ""];
   const configuration = plan.configuration;
   if (configuration?.action === "add-version") lines.push(`  update    ${configuration.path}  (adds version: 1)`);
-  if (configuration?.action === "convert") lines.push(`  convert   ${configuration.path} (legacy → version 1)`);
+  if (configuration?.action === "convert") {
+    // A conversion the gate holds back is a blocked entry, with the keys that differ; when every one is a release default, say how to accept.
+    const keys = [...new Set(configuration.differences.map((line) => line.slice(0, line.indexOf(": "))))];
+    const accept = configuration.differences.every((line) => configuration.defaults.includes(line)) ? "; pass --accept-defaults" : "";
+    lines.push(keys.length > 0
+      ? `  blocked   ${configuration.path} (legacy → version 1; differs: ${keys.join(", ")}${accept})`
+      : `  convert   ${configuration.path} (legacy → version 1)`);
+  }
   if (configuration?.action === "refused") lines.push(`  blocked   ${configuration.path} (legacy → version 1; cannot be converted)`, ...configuration.refusal.map((line) => `              ${line}`));
   lines.push(`  ${plan.workflow.action.padEnd(9)} ${plan.workflow.path}${plan.workflow.action === "blocked" ? " (fix factory.yaml first)" : ""}`);
   for (const item of plan.items.filter((entry) => entry.action === "delete")) {

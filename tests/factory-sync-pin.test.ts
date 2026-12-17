@@ -298,7 +298,7 @@ test("--migrate --from TAG without the tag anywhere names --runtime in the error
 
   const help = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--help"], help.io), 0);
-  assert.match(help.out(), /^ {2}--sha SHA {17}pin this commit \(no tag lookup; with --migrate also pass --runtime to stay offline\)\.$/m);
+  assert.match(help.out(), /^ {2}--sha SHA {17}pin this commit \(no tag lookup\); the pin is checked in --runtime PATH, or on raw\.githubusercontent\.com without it$/m);
 });
 
 // ---- G13, G16: the real loader, in the directory sync was given ----

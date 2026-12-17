@@ -7,7 +7,7 @@ import { after, test } from "node:test";
 import { applyFactoryEnvOverrides, legacyConfigFrom, loadConfig, resolveRole } from "../scripts/factory/config.mjs";
 import { explain } from "../scripts/factory/cli/explain.mjs";
 import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
-import { ConfigV1Error, MIGRATE_HINT, normalizeConfig } from "../scripts/factory/modules.mjs";
+import { ConfigV1Error, GRANTABLE_SCOPES, MIGRATE_HINT, legacyModules, normalizeConfig } from "../scripts/factory/modules.mjs";
 import { roleEnabled } from "../scripts/factory/role-permissions.mjs";
 import { main as realMain } from "../scripts/factory/sync/cli.mjs";
 import { ConversionRefused, classify, convertLegacy, emitYaml, equivalenceDifferences, equivalenceReport, loginRefusal } from "../scripts/factory/sync/convert.mjs";
@@ -137,7 +137,19 @@ overrides:
       permissions:
         pull_requests: read
 `);
-  assert.deepEqual(warnings, ["identities.master.login convocados-master[bot] is dropped: version 1 has no identity key, and FACTORY_APP_SLUG provides the bot login (set it to convocados-master)"]);
+  // Every value the legacy file sets that the release default would change, then the dropped identity.
+  assert.deepEqual(warnings, [
+    "dailyReview.publish: issue (legacy behaviour; the release default is digest)",
+    "delivery.intake: handle (legacy behaviour; the release default is off)",
+    "delivery.merge: twoWayDoors (legacy behaviour; the release default is manual)",
+    "delivery.conflicts: resolve (legacy behaviour; the release default is manual)",
+    "delivery.limits.concurrentChanges: 3 (legacy behaviour; the release default is 1)",
+    "delivery.limits.attemptsPerTask: 10 (legacy behaviour; the release default is 3)",
+    "delivery.limits.issuesPerDay: 6 (legacy behaviour; the release default is 2)",
+    'delivery.limits.riskLabels: ["database"] (legacy behaviour; the release default is [])',
+    'delivery.generatedPaths: [".astro/types.d.ts"] (legacy behaviour; the release default is [])',
+    "identities.master.login convocados-master[bot] is dropped: version 1 has no identity key, and FACTORY_APP_SLUG provides the bot login (set it to convocados-master)",
+  ]);
   const written = normalizeConfig(parseSimpleYaml(yaml));
   const example = normalizeConfig(parse("examples/v1/convocados.factory.yaml"));
   for (const key of ["roles", "autonomy", "limits", "experts", "runtime", "workspace", "delivery", "operations", "owner", "modules"]) {
@@ -345,7 +357,8 @@ test("--migrate prints the conversion and the converted file; --apply writes bot
   assert.match(plan.out, /^ {2}convert {3}factory\.yaml \(legacy → version 1\)$/m);
   assert.ok(plan.out.includes(`Converted factory.yaml:\n-----\n${expected.yaml}-----\n`), plan.out);
   assert.match(plan.out, /^ {2}add {7}\.github\/workflows\/mordecai\.yml$/m);
-  assert.match(plan.out, /Conversion notes:\n {2}- identities\.master\.login convocados-master\[bot\] is dropped: .*FACTORY_APP_SLUG/);
+  assert.match(plan.out, /Conversion notes:\n {2}- dailyReview\.publish: issue \(legacy behaviour; the release default is digest\)\n/);
+  assert.match(plan.out, /^ {2}- identities\.master\.login convocados-master\[bot\] is dropped: .*FACTORY_APP_SLUG/m);
   assert.match(plan.out, /comments are not carried over; git history keeps them/);
   assert.match(plan.out, /This was a plan\. Re-run with --apply/);
   assert.equal(files(dir).config, read("examples/convocados.factory.yaml"), "a plan writes nothing");
@@ -403,7 +416,8 @@ async function refusesWhatWouldDiffer(main: Main, context: Context) {
   const plan = await run(dir, ["--migrate"], main);
   assert.equal(plan.status, 2, plan.err);
   assert.match(plan.err, /^mordecai sync: nothing was changed\. the converted factory\.json does not behave like the legacy one \(1 difference above\)$/m);
-  assert.match(plan.out, /^ {2}convert {3}factory\.json \(legacy → version 1\)$/m);
+  assert.match(plan.out, /^ {2}blocked {3}factory\.json \(legacy → version 1; differs: limits\.attemptsPerTask; pass --accept-defaults\)$/m);
+  assert.doesNotMatch(plan.out, /^ {2}convert /m, "a blocked conversion is not listed as a conversion");
   assert.match(plan.out, /The converted factory\.json does not behave like the legacy one:\n {2}- limits\.attemptsPerTask: legacy none, converted 3\n/);
   assert.match(plan.out, /1 of these exist only because the legacy file omits the key.*pass --accept-defaults to accept it\./);
   assert.doesNotMatch(plan.out, /Re-run with --apply/);
@@ -514,15 +528,62 @@ test("a legacy file with a stray modules: key: an agreeing block is kept and app
   assert.equal(loadConfig(join(versioned, "factory.yaml"), {}).version, 1);
 });
 
-test("the plain conversion warns about nothing but the identity when the legacy file is already minimal", () => {
+test("the plain conversion warns about nothing when the legacy file is already minimal; the release's runtime values it omits are defaults", () => {
   const minimal = { owner: "acme", roles: { reviewer: { permissions: { contents: "read", pull_requests: "write", issues: "read", checks: "write" } } } };
   const { yaml, warnings } = convertLegacy(minimal);
   assert.equal(yaml, "version: 1\nowner: acme\nmodules:\n  pullRequestReview: {}\n");
   assert.deepEqual(warnings, []);
-  // The file states no model chain: version 1 writes the release's, which is a default, not a difference.
+  // The file states no runtime: version 1 writes the release's, and each value is a default (not a difference) the maintainer accepts.
   const report = equivalenceReport(loadFrom(minimal, {}), normalizeConfig(parseSimpleYaml(yaml)));
   assert.deepEqual(report.differences, []);
-  assert.deepEqual(report.defaults, ['runtime.modelChain: legacy none, converted ["opencode-go/muse-ember-1.1-free","opencode-go/deepseek-v4.1-flash"]']);
+  assert.deepEqual(report.defaults, [
+    "runtime.opencode: legacy none, converted \"2.4.5\"",
+    "runtime.browser: legacy none, converted \"0.45.0\"",
+    'runtime.modelChain: legacy none, converted ["opencode-go/muse-ember-1.1-free","opencode-go/deepseek-v4.1-flash"]',
+    "runtime.compaction.keepTokens: legacy none, converted 16000",
+    "runtime.compaction.buffer: legacy none, converted \"15%\"",
+  ]);
+});
+
+test("a runtime key the legacy file states that comes out different is a real difference; one it omits is a default, whatever the key", () => {
+  const stated = { opencode: "2.5.0", browser: "0.40.0", modelChain: ["acme/model-a"], compaction: { keepTokens: 8000, buffer: "20%" } };
+  const raw = legacyDocument({ runtime: stated });
+  const legacy = loadFrom(raw);
+  const converted = convertedFrom(convertLegacy(raw).yaml);
+  assert.deepEqual(equivalenceReport(legacy, converted), { differences: [], defaults: [] }, "the conversion carries every stated value");
+  // A converted file that would run something else is a hard difference for each key, never listed as a default.
+  const release = normalizeConfig(parseSimpleYaml("version: 1\nmodules:\n  pullRequestReview: {}\n"));
+  const report = equivalenceReport(legacy, applyFactoryEnvOverrides(release, DOTFILES_ENV));
+  assert.deepEqual(report.defaults, []);
+  assert.deepEqual(report.differences.filter((line) => line.startsWith("runtime.")).map((line) => line.split(":")[0]), [
+    "runtime.opencode", "runtime.browser", "runtime.modelChain", "runtime.compaction.keepTokens", "runtime.compaction.buffer",
+  ]);
+  // The other way: the file omits each key, so each one is a default, and none is a difference.
+  const omitted = legacyDocument();
+  delete omitted.runtime;
+  const defaultsOnly = equivalenceReport(loadFrom(omitted), applyFactoryEnvOverrides(release, DOTFILES_ENV));
+  assert.deepEqual(defaultsOnly.defaults.map((line) => line.split(":")[0]).filter((key) => key.startsWith("runtime.")), [
+    "runtime.opencode", "runtime.browser", "runtime.modelChain", "runtime.compaction.keepTokens", "runtime.compaction.buffer",
+  ]);
+  assert.deepEqual(defaultsOnly.differences.filter((line) => line.startsWith("runtime.")), []);
+});
+
+test("a legacy file that omits runtime.opencode, browser or compaction is blocked until --accept-defaults, and the plan lists each", async (context) => {
+  const dir = scratch(context);
+  const legacy = parse("examples/dotfiles.factory.yaml");
+  delete legacy.runtime.opencode;
+  delete legacy.runtime.browser;
+  delete legacy.runtime.compaction;
+  writeFileSync(join(dir, "factory.json"), JSON.stringify(legacy));
+  const plan = await run(dir, ["--migrate"]);
+  assert.equal(plan.status, 2, plan.out);
+  assert.match(plan.out, /^ {2}blocked {3}factory\.json \(legacy → version 1; differs: runtime\.opencode, runtime\.browser, runtime\.compaction\.keepTokens, runtime\.compaction\.buffer; pass --accept-defaults\)$/m);
+  assert.match(plan.out, /^ {2}- runtime\.opencode: legacy none, converted "2\.4\.5"$/m);
+  assert.match(plan.out, /4 of these exist only because the legacy file omits the key.*pass --accept-defaults to accept them\./);
+  const accepted = await run(dir, ["--migrate", "--accept-defaults"]);
+  assert.equal(accepted.status, 0, accepted.err);
+  assert.match(accepted.out, /^ {2}convert {3}factory\.json \(legacy → version 1\)$/m);
+  assert.match(accepted.out, /^ {2}- runtime\.compaction\.buffer: legacy none, converted "15%"$/m);
 });
 
 test("the YAML the conversion writes reads back exactly, whatever the strings are", () => {
@@ -594,9 +655,13 @@ test("Convocados without FACTORY_APP_SLUG is refused naming the login and the fi
   assert.equal(files(dir).config, read("examples/convocados.factory.yaml"), "nothing was written");
   assert.equal(files(dir).hasWorkflow, false);
 
-  // A different slug in the environment changes both files alike, so nothing differs.
+  // A slug that is not the file's own login is refused too, with the file's login quoted: both files would log in as
+  // someone-else, which is exactly the change of identity the gate exists to catch.
   const other = await run(dir, ["--migrate"], realMain, { FACTORY_APP_SLUG: "someone-else" });
-  assert.equal(other.status, 0, "both files log in as someone-else under this environment: nothing differs");
+  assert.equal(other.status, 2, other.out);
+  assert.ok(other.out.includes(`              ${message}\n`), other.out);
+  assert.equal((await run(dir, ["--migrate", "--apply"], realMain, { FACTORY_APP_SLUG: "someone-else" })).status, 2);
+  assert.equal(files(dir).config, read("examples/convocados.factory.yaml"), "nothing was written");
 
   const ok = await run(dir, ["--migrate", "--apply"], realMain, { FACTORY_APP_SLUG: "convocados-master" });
   assert.equal(ok.status, 0, ok.err);
@@ -606,8 +671,9 @@ test("Convocados without FACTORY_APP_SLUG is refused naming the login and the fi
   const raw = parse("examples/convocados.factory.yaml");
   const legacy = legacyConfigFrom(raw, {});
   const converted = convertedFrom(convertLegacy(raw).yaml, {});
-  assert.equal(loginRefusal(legacy, converted), message);
-  assert.equal(loginRefusal(legacyConfigFrom(raw, slugEnv("convocados-master[bot]")), convertedFrom(convertLegacy(raw).yaml, slugEnv("convocados-master[bot]"))), null);
+  assert.equal(loginRefusal(raw, converted), message);
+  assert.equal(loginRefusal(raw, convertedFrom(convertLegacy(raw).yaml, slugEnv("convocados-master[bot]"))), null);
+  assert.equal(loginRefusal(raw, convertedFrom(convertLegacy(raw).yaml, { FACTORY_APP_SLUG: "someone-else" })), message, "a wrong slug is refused");
   assert.ok(equivalenceDifferences(legacy, converted).some((line) => line.startsWith("roles.reviewer.login: legacy")));
 });
 
@@ -676,4 +742,133 @@ test("the gate compares, per role, whether it is enabled and the login it resolv
   login.identities.other = { login: "other-bot[bot]" };
   assert.ok(equivalenceDifferences(legacy, login).includes('roles.sweeper.login: legacy "your-app[bot]", converted "other-bot[bot]"'));
   assert.ok(resolveRole(legacy, "sweeper"));
+});
+
+// ---- the login the file declares, for the roles it defines ----
+
+const REVIEWER = { contents: "read", pull_requests: "write", issues: "read", checks: "write" };
+const partialLegacy = (login: string) => ({ owner: "acme", identity: "master", identities: { master: { login } }, roles: { reviewer: { permissions: REVIEWER } } });
+
+test("the login gate reads the login the file declares, for the roles it defines: a wrong slug refuses, a matching slug converts, even for a file that defines one role", async (context) => {
+  const raw = partialLegacy("acme-bot[bot]");
+  const yaml = convertLegacy(raw).yaml;
+  const message = "identities.master.login is acme-bot[bot]; version 1 takes the login from FACTORY_APP_SLUG. " +
+    "Run again with FACTORY_APP_SLUG=acme-bot (and set the repository variable: gh variable set FACTORY_APP_SLUG --body acme-bot)";
+  assert.equal(loginRefusal(raw, convertedFrom(yaml, slugEnv("acme-bot"))), null, "a matching slug converts although the file defines one role of nine");
+  assert.equal(loginRefusal(raw, convertedFrom(yaml, slugEnv("other-bot"))), message, "a wrong slug refuses, quoting the file's login and the slug to set");
+  assert.equal(loginRefusal(raw, convertedFrom(yaml, {})), message, "no slug: the release's own login is not the file's");
+  // A file that declares no login says nothing to compare.
+  assert.equal(loginRefusal({ identity: "master", roles: { reviewer: { permissions: REVIEWER } } }, convertedFrom(yaml, slugEnv("other-bot"))), null);
+  // A login declared for a role the file does not define is not this file's business.
+  assert.equal(loginRefusal({ identities: { master: { login: "acme-bot[bot]" } }, roles: {} }, convertedFrom(yaml, slugEnv("other-bot"))), null);
+
+  const dir = scratch(context);
+  writeFileSync(join(dir, "factory.json"), JSON.stringify(raw));
+  const matching = await run(dir, ["--migrate", "--accept-defaults"], realMain, slugEnv("acme-bot"));
+  assert.equal(matching.status, 0, matching.err + matching.out);
+  for (const env of [{}, slugEnv("other-bot")]) {
+    const refused = await run(dir, ["--migrate", "--accept-defaults"], realMain, env);
+    assert.equal(refused.status, 2, refused.out);
+    assert.ok(refused.out.includes(`              ${message}\n`), refused.out);
+  }
+});
+
+test("when only some of the roles a file defines would log in as someone else, the gate still refuses and names the slug to set", () => {
+  const raw: any = partialLegacy("acme-bot[bot]");
+  raw.identities.second = { login: "second-bot[bot]" };
+  raw.roles.implementer = { identity: "second", permissions: { contents: "write" } };
+  // Converted under acme-bot: the reviewer agrees, the implementer (declared as second-bot) does not.
+  const converted = convertedFrom(convertLegacy(partialLegacy("acme-bot[bot]")).yaml, slugEnv("acme-bot"));
+  const refusal = loginRefusal(raw, converted);
+  assert.ok(refusal?.startsWith("identities.second.login is second-bot[bot]; version 1 takes the login from FACTORY_APP_SLUG."), String(refusal));
+  assert.match(String(refusal), /FACTORY_APP_SLUG=second-bot \(/);
+  // And when every defined role agrees, nothing is refused.
+  raw.roles.implementer = { permissions: { contents: "write" } };
+  assert.equal(loginRefusal(raw, converted), null);
+});
+
+// ---- legacyModules applies the implication normalizeConfig does ----
+
+test("a legacy file whose delivery implies pull request review says so before and after the conversion, and the gate compares which modules are enabled", () => {
+  const raw = {
+    owner: "acme",
+    identity: "master",
+    identities: { master: { login: "acme-bot[bot]" } },
+    roles: { implementer: { permissions: { contents: "write", pull_requests: "write", issues: "write" }, }, repairer: { permissions: { contents: "write", pull_requests: "write", issues: "write", actions: "read" } },
+      integrator: { permissions: { contents: "write", pull_requests: "write", issues: "write", actions: "read" } }, janitor: { permissions: { contents: "write", pull_requests: "write", issues: "write" } },
+      sweeper: { permissions: { contents: "read", pull_requests: "write", issues: "write" } } },
+  };
+  const legacy = legacyConfigFrom(raw, slugEnv("acme-bot"));
+  assert.equal(legacy.modules.pullRequestReview.enabled, true);
+  assert.equal(legacy.modules.pullRequestReview.impliedBy, "delivery");
+  const converted = convertedFrom(convertLegacy(raw).yaml, slugEnv("acme-bot"));
+  assert.deepEqual(legacy.modules.pullRequestReview, converted.modules.pullRequestReview, "the same module view before and after");
+  assert.equal(equivalenceReport(legacy, converted).differences.length, 0);
+  const view = (config: any) => {
+    const { enabled, impliedBy, runsOn, publishes } = JSON.parse(explain(config, { release: "v1.6.0", json: true })).modules.pullRequestReview;
+    return { enabled, impliedBy, runsOn, publishes };
+  };
+  assert.equal(view(legacy).impliedBy, "delivery");
+  assert.deepEqual(view(legacy), view(converted), "explain says the same before and after");
+  assert.match(explain(legacy, { release: "v1.6.0" }), /^pullRequestReview {2}enabled \(required by delivery\)$/m);
+  // A reviewer the file grants is its own reason: nothing is implied.
+  assert.equal(legacyModules({ roles: { reviewer: { permissions: REVIEWER }, implementer: { permissions: { contents: "write" } } } }).pullRequestReview.impliedBy, undefined);
+  assert.equal(legacyModules({ roles: {} }).pullRequestReview.enabled, false);
+
+  // The gate: each module's enabled state is compared.
+  for (const name of ["pullRequestReview", "dailyReview", "delivery", "operations"]) {
+    const off = structuredClone(converted);
+    off.modules[name].enabled = !off.modules[name].enabled;
+    const lines = equivalenceDifferences(legacy, off);
+    assert.ok(lines.includes(`modules.${name}.enabled: legacy ${legacy.modules[name].enabled}, converted ${!legacy.modules[name].enabled}`), `${name}: ${lines.join("\n")}`);
+  }
+});
+
+// ---- the allowlist, in conversion ----
+
+test("a legacy grant outside the allowlist is refused naming the legacy key, whatever the scope and level; the allowed ones convert", () => {
+  const scopes = ["organization_administration", "members", "dependabot_secrets", "codespaces_secrets", "environments", "repository_hooks", "administration", "workflows", "secrets"];
+  for (const scope of scopes) {
+    for (const level of ["write", "read"]) {
+      const raw = legacyDocument({}, { orchestrator: { issues: "write", [scope]: level } });
+      assert.deepEqual(refusalPaths(raw), [`roles.orchestrator.permissions.${scope}`], `${scope}:${level}`);
+      assert.throws(() => convertLegacy(raw), (error: Error) => error instanceof ConversionRefused &&
+        error.message.startsWith(`roles.orchestrator.permissions.${scope}: ${scope} cannot be granted from factory.yaml (grantable scopes: ${GRANTABLE_SCOPES.join(", ")})`));
+    }
+  }
+  // The same on a role no module enables, where the grant is carried as an override.
+  assert.deepEqual(refusalPaths(legacyDocument({}, { operator: { issues: "write", repository_hooks: "write" } })), ["roles.operator.permissions.repository_hooks"]);
+  // Every scope on the allowlist converts (above the profile, a level is still refused; here each is at or below).
+  const allowed = legacyDocument({}, { orchestrator: { issues: "write", discussions: "write", statuses: "read", checks: "read", actions: "read", contents: "read", pull_requests: "read" } });
+  assert.deepEqual(refusalPaths(allowed), []);
+  assert.deepEqual(parseSimpleYaml(convertLegacy(allowed).yaml).overrides.roles.orchestrator.permissions, {
+    actions: "read", checks: "read", contents: "read", discussions: "write", pull_requests: "read", statuses: "read",
+  });
+});
+
+// ---- notes: what the conversion kept on purpose, and what the release would change ----
+
+test("the conversion says which latent grants it kept and which legacy values differ from the release default", () => {
+  const { warnings } = convertLegacy(parse("examples/dotfiles.factory.yaml"));
+  const grants = warnings.filter((line) => line.startsWith("kept "));
+  assert.deepEqual(grants, [
+    "kept roles.merger as an override: no enabled module needs it, and workflows gate on it",
+    "kept roles.operator as an override: no enabled module needs it, and workflows gate on it",
+  ]);
+  assert.ok(warnings.includes("dailyReview.publish: issue (legacy behaviour; the release default is digest)"), warnings.join("\n"));
+  // A legacy value equal to the release default is no note; a file with no latent grant has no "kept" note.
+  assert.ok(!warnings.some((line) => line.startsWith("delivery.merge:")), "merge: manual is the release default");
+  assert.deepEqual(convertLegacy(partialLegacy("acme-bot[bot]")).warnings.filter((line) => line.startsWith("kept ")), []);
+  const noted = convertLegacy(legacyDocument({ limits: { concurrentChanges: 1, attemptsPerTask: 3, issuesPerDay: 2 } })).warnings;
+  assert.ok(!noted.some((line) => line.startsWith("delivery.limits.")), noted.join("\n"));
+});
+
+test("a blocked conversion lists only the keys that differ, and offers --accept-defaults only when every one is a release default", async (context) => {
+  const dir = scratch(context);
+  const legacy = legacyDocument({ limits: { concurrentChanges: 2, issuesPerDay: 5 }, autonomy: { triageMode: "advise", promoteIssues: true, mergeTwoWayDoors: false, resolveConflicts: false } });
+  writeFileSync(join(dir, "factory.json"), JSON.stringify(legacy));
+  const plan = await run(dir, ["--migrate"]);
+  assert.equal(plan.status, 2, plan.out);
+  assert.match(plan.out, /^ {2}blocked {3}factory\.json \(legacy → version 1; differs: autonomy\.promoteIssues, limits\.attemptsPerTask\)$/m, "a real difference: no accept hint");
+  assert.doesNotMatch(plan.out, /^ {2}blocked {3}factory\.json[^\n]*--accept-defaults/m);
 });

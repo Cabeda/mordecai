@@ -51,9 +51,10 @@ export function parseRemoteTags(output) {
 /**
  * Every vX.Y.Z release as [{ tag, sha, source }], newest first. `runtime` (a checkout) answers
  * first so a user who has the tags needs no network; a checkout with no vX.Y.Z tag
- * falls through to the remote.
+ * falls through to the remote. A failed lookup leads with the action: `Pin a commit: <pin> (<reason>)`, where `pin`
+ * is the command that works without a release.
  */
-export function listReleases({ git = defaultGit, repository = DEFAULT_REPOSITORY, runtime = /** @type {string | undefined} */ (undefined), hint = "pin a commit instead: --sha SHA --runtime PATH" } = {}) {
+export function listReleases({ git = defaultGit, repository = DEFAULT_REPOSITORY, runtime = /** @type {string | undefined} */ (undefined), pin = "mordecai sync --sha SHA --runtime PATH" } = {}) {
   if (runtime) {
     const listed = git(["-C", runtime, "tag", "--list", "v*"]);
     const tags = listed.status === 0 ? listed.stdout.split("\n").map((line) => line.trim()).filter((tag) => RELEASE_TAG.test(tag)) : [];
@@ -67,10 +68,10 @@ export function listReleases({ git = defaultGit, repository = DEFAULT_REPOSITORY
   const url = `https://github.com/${repository}`;
   const result = git(["ls-remote", "--tags", url]);
   if (result.status !== 0) {
-    throw new Error(`could not look up the newest Mordecai release: git ls-remote ${url} failed: ${result.stderr.trim() || `exit ${result.status}`}; ${hint}`);
+    throw new Error(`Pin a commit: ${pin} (could not look up the newest Mordecai release: git ls-remote ${url} failed: ${result.stderr.trim() || `exit ${result.status}`})`);
   }
   const releases = parseRemoteTags(result.stdout).filter((entry) => RELEASE_TAG.test(entry.tag));
-  if (releases.length === 0) throw new Error(`no vX.Y.Z release tag was found in ${repository}; ${hint}`);
+  if (releases.length === 0) throw new Error(`Pin a commit: ${pin} (no vX.Y.Z release tag was found in ${repository})`);
   return releases.map((entry) => ({ ...entry, source: "remote" })).sort((a, b) => compare(numbers(b.tag), numbers(a.tag)));
 }
 
