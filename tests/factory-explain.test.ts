@@ -1,0 +1,133 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, it } from "node:test";
+import { loadConfig } from "../scripts/factory/config.mjs";
+import { describeCron, explain } from "../scripts/factory/cli/explain.mjs";
+
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const GOLDEN = join(ROOT, "tests/fixtures/explain");
+const RELEASE = "v1.6.0";
+const REVIEW_ONLY = join(ROOT, "examples/v1/review-only.factory.yaml");
+const FULL = join(ROOT, "examples/v1/full.factory.yaml");
+const CONVOCADOS = join(ROOT, "examples/v1/convocados.factory.yaml");
+const LEGACY = join(ROOT, "examples/convocados.factory.yaml");
+
+type Options = { module?: string; json?: boolean; appSlug?: string; appId?: string; forge?: string };
+
+function render(file: string, options: Options = {}, env: Record<string, string> = {}): string {
+  const config = loadConfig(file, env);
+  return explain(config, { release: RELEASE, ...options });
+}
+
+/** Compare with a golden file; UPDATE_GOLDEN=1 rewrites it. */
+function golden(name: string, actual: string): void {
+  const path = join(GOLDEN, name);
+  if (process.env.UPDATE_GOLDEN === "1" || !existsSync(path)) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, actual);
+  }
+  assert.equal(actual, readFileSync(path, "utf8"), `${name} differs; rerun with UPDATE_GOLDEN=1 to accept`);
+}
+
+describe("mordecai explain", () => {
+  it("review-only", () => golden("review-only.txt", render(REVIEW_ONLY)));
+  it("full", () => golden("full.txt", render(FULL)));
+  it("convocados v1", () => golden("convocados-v1.txt", render(CONVOCADOS)));
+  it("legacy factory.yaml", () => {
+    const text = render(LEGACY);
+    assert.match(text, /^Mordecai v1\.6\.0 · legacy factory\.yaml \(no version key\)\n/);
+    golden("legacy-convocados.txt", text);
+  });
+  it("names the app when known", () => {
+    const text = render(REVIEW_ONLY, { appSlug: "acme-mordecai", appId: "123456" });
+    assert.match(text, /Identity {5}acme-mordecai\[bot\] \(GitHub App 123456\)/);
+  });
+  it("uses the slug from FACTORY_APP_SLUG", () => {
+    assert.match(render(REVIEW_ONLY, {}, { FACTORY_APP_SLUG: "acme-mordecai" }), /Identity {5}acme-mordecai\[bot\]/);
+  });
+  it("shows where each daily review value came from", () => {
+    golden("module-dailyReview-full.txt", render(FULL, { module: "dailyReview" }));
+  });
+  it("marks env overrides in resolved values", () => {
+    const env = { FACTORY_ISSUES_PER_DAY: "5", FACTORY_RISK_LABELS: "billing" };
+    const text = render(FULL, { module: "delivery" }, env);
+    assert.match(text, /limits\.issuesPerDay {7}5 {10,}env FACTORY_ISSUES_PER_DAY/);
+    assert.match(text, /limits\.riskLabels .*env FACTORY_RISK_LABELS/);
+    golden("module-delivery-env.txt", text);
+  });
+  it("reports an env model override", () => {
+    const text = render(REVIEW_ONLY, {}, { FACTORY_MODEL_CHAIN: "opencode-go/deepseek-v4.1-flash" });
+    assert.match(text, /Model {8}opencode-go\/deepseek-v4\.1-flash \(env FACTORY_MODEL_CHAIN\)/);
+  });
+  it("never prints a tool URL path or a secret value", () => {
+    const text = render(FULL).replace(/\s+/g, " ");
+    assert.match(text, /host catalog\.internal\.example, token from secret SERVICE_CATALOG_TOKEN/);
+    assert.doesNotMatch(text, /\/mcp/);
+  });
+  it("explains two-way-door merging with the built-in checks", () => {
+    const text = render(CONVOCADOS).replace(/\s+/g, " ");
+    assert.match(text, /Merges two-way-door Changes that pass review and required checks: CI, /);
+    assert.match(text, /one-way doors wait for the owner/);
+  });
+  it("emits the same data as JSON with stable keys", () => {
+    const json = JSON.parse(render(FULL, { json: true }));
+    assert.deepEqual(Object.keys(json), ["release", "configVersion", "legacy", "header", "modules"]);
+    assert.deepEqual(Object.keys(json.modules), ["pullRequestReview", "dailyReview", "delivery", "operations"]);
+    assert.equal(json.configVersion, 1);
+    assert.equal(json.modules.dailyReview.runsOn, "Monday to Friday at 08:00 (Europe/Lisbon), or on demand");
+    assert.deepEqual(json.modules.dailyReview.tools, [
+      { name: "serviceCatalog", type: "mcp", host: "catalog.internal.example", secret: "SERVICE_CATALOG_TOKEN" },
+    ]);
+    golden("full.json", render(FULL, { json: true }));
+  });
+  it("marks disabled modules in JSON", () => {
+    const json = JSON.parse(render(REVIEW_ONLY, { json: true }));
+    assert.equal(json.modules.pullRequestReview.enabled, true);
+    assert.deepEqual(json.modules.dailyReview, { enabled: false, howToEnable: "add `dailyReview: {}` under modules" });
+  });
+  it("adds resolved values to JSON for --module", () => {
+    const json = JSON.parse(render(FULL, { json: true, module: "dailyReview" }));
+    assert.deepEqual(json.resolved.dailyReview.find((entry: { path: string }) => entry.path === "modules.dailyReview.timezone"), {
+      path: "modules.dailyReview.timezone", value: "Europe/Lisbon", source: "factory.yaml",
+    });
+  });
+  it("throws on an unknown module", () => {
+    assert.throws(() => render(FULL, { module: "nope" }), /Unknown module "nope"/);
+  });
+  it("renders crons in words", () => {
+    assert.equal(describeCron("17 7 * * *"), "every day at 07:17");
+    assert.equal(describeCron("0 8 * * 1-5"), "Monday to Friday at 08:00");
+    assert.equal(describeCron("0 8 * * 1,3"), "Monday, Wednesday at 08:00");
+    assert.equal(describeCron("*/5 * * * *"), "cron `*/5 * * * *`");
+  });
+});
+
+describe("mordecai explain CLI", () => {
+  const run = (args: string[], config = REVIEW_ONLY) =>
+    spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs"), ...args], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "", FACTORY_CONFIG: config },
+    });
+
+  it("reads FACTORY_CONFIG and exits 0", () => {
+    const result = run([]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^Mordecai v\d+\.\d+\.\d+ · factory\.yaml v1\n/);
+  });
+  it("exits 64 and lists the modules for an unknown module", () => {
+    const result = run(["--module", "nope"]);
+    assert.equal(result.status, 64);
+    assert.match(result.stderr, /pullRequestReview, dailyReview, delivery, operations/);
+  });
+  it("exits 64 for an unknown flag", () => {
+    assert.equal(run(["--bogus"]).status, 64);
+  });
+  it("exits 1 when the config cannot be read", () => {
+    const result = run([], join(ROOT, "tests/fixtures/explain/missing.yaml"));
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Cannot read factory\.yaml/);
+  });
+});

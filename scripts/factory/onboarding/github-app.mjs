@@ -2,6 +2,7 @@ import { createSign, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
+import { MODULE_NAMES, appPermissions } from "../modules.mjs";
 
 export const APP_PERMISSIONS = {
   actions: "read",
@@ -22,14 +23,15 @@ const HOMEPAGE = `${github}/Cabeda/mordecai`;
  * submits, then downloads the PEM by hand. See GitHub's "Registering a
  * GitHub App using URL parameters" guide.
  */
-export function registrationUrl(name) {
+/** @param {string} name @param {Record<string, string>} [permissions] */
+export function registrationUrl(name, permissions = APP_PERMISSIONS) {
   if (!name || name.length > 34) throw new Error("Choose a GitHub App name of up to 34 characters");
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   if (!slugPattern.test(slug)) throw new Error("Choose a GitHub App name of up to 34 characters");
   const params = new URLSearchParams({
     name: slug, url: HOMEPAGE, public: "false", webhook_active: "false",
   });
-  for (const [permission, level] of Object.entries(APP_PERMISSIONS)) params.set(permission, level);
+  for (const [permission, level] of Object.entries(requiredPermissions(permissions))) params.set(permission, level);
   return `${github}/settings/apps/new?${params}`;
 }
 
@@ -38,7 +40,8 @@ export function installUrl(slug) {
   return `${github}/apps/${slug}/installations/new`;
 }
 
-export function buildManifest(name, callback) {
+/** @param {string} name @param {string} callback @param {Record<string, string>} [permissions] */
+export function buildManifest(name, callback, permissions = APP_PERMISSIONS) {
   if (!name || name.length > 34) throw new Error("Choose a GitHub App name of up to 34 characters");
   const url = new URL(callback);
   if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== "/callback" || !url.port) {
@@ -50,7 +53,7 @@ export function buildManifest(name, callback) {
     // GitHub requires hook_attributes.url whenever hook_attributes is present,
     // even with the webhook inactive; omitting it yields: Error "url" wasn't supplied.
     hook_attributes: { active: false, url: homepage }, public: false,
-    default_permissions: APP_PERMISSIONS, default_events: [],
+    default_permissions: { ...requiredPermissions(permissions) }, default_events: [],
   };
 }
 
@@ -96,17 +99,47 @@ export function verifySharedApp(repos, approved) {
   }
 }
 
-export function installationProblems(app, installation, repo) {
+const LEVEL_RANK = { read: 1, write: 2, admin: 3 };
+
+/**
+ * A permission set from either a `{ scope: level }` map or a modules view
+ * (what `appPermissions` reads), so callers can pass whichever they hold.
+ */
+/** @param {any} [input] @returns {Record<string, string>} */
+export function requiredPermissions(input = APP_PERMISSIONS) {
+  if (input && MODULE_NAMES.some((name) => Object.hasOwn(input, name))) return appPermissions(input);
+  return input;
+}
+
+/** Permissions the installation lacks (missing, or granted at a lower level). */
+/** @param {Record<string, string>} required @param {Record<string, string> | null | undefined} actual */
+export function permissionShortfalls(required, actual) {
+  return Object.entries(required).filter(([scope, level]) =>
+    (LEVEL_RANK[actual?.[scope]] ?? 0) < (LEVEL_RANK[level] ?? Infinity)).map(([scope, level]) => `${scope}:${level}`);
+}
+
+/** Permissions granted beyond what the modules need; `metadata` is always present and ignored. */
+/** @param {Record<string, string>} required @param {Record<string, string> | null | undefined} actual */
+export function permissionExtras(required, actual) {
+  return Object.entries(actual ?? {}).filter(([scope, level]) =>
+    scope !== "metadata" && (LEVEL_RANK[level] ?? 0) > (LEVEL_RANK[required[scope]] ?? 0)).map(([scope, level]) => `${scope}:${level}`);
+}
+
+/**
+ * Blocking problems with an installation. It must grant at least `required`
+ * (default: the full legacy set); extra permissions are a warning only, see
+ * `installationWarnings`.
+ * @param {any} app @param {any} installation @param {string} repo @param {any} [required] a permission map or a modules view
+ */
+export function installationProblems(app, installation, repo, required = APP_PERMISSIONS) {
   const problems = [];
   if (installation.app_id !== app.id || installation.suspended_at ||
       installation.repository_selection !== "selected" ||
       installation.account?.login?.toLowerCase() !== repo.split("/")[0].toLowerCase()) {
     problems.push("Install the App on the repository owner account using Only select repositories");
   }
-  for (const [permission, level] of Object.entries(APP_PERMISSIONS)) {
-    if (installation.permissions?.[permission] !== level) {
-      problems.push(`The installation requires ${permission}:${level}`);
-    }
+  for (const shortfall of permissionShortfalls(requiredPermissions(required), installation.permissions)) {
+    problems.push(`The installation requires ${shortfall}`);
   }
   for (const permission of ["administration", "workflows"]) {
     if (app.permissions?.[permission] || installation.permissions?.[permission]) {
@@ -116,7 +149,15 @@ export function installationProblems(app, installation, repo) {
   return problems;
 }
 
-export async function registerApp({ name, organization, keyFile }) {
+/** @param {any} app @param {any} installation @param {any} [required] */
+export function installationWarnings(app, installation, required = APP_PERMISSIONS) {
+  const extras = permissionExtras(requiredPermissions(required), installation.permissions)
+    .filter((entry) => !/^(administration|workflows):/.test(entry));
+  return extras.length ? [`The installation grants more than the enabled modules need (${extras.join(", ")}); consider lowering it`] : [];
+}
+
+/** @param {{ name: string, organization?: string, keyFile: string, permissions?: Record<string, string> }} options */
+export async function registerApp({ name, organization, keyFile, permissions = APP_PERMISSIONS }) {
   if (organization && !slugPattern.test(organization)) throw new Error("Invalid organization name");
   const endpoint = organization ? `${github}/organizations/${organization}/settings/apps/new` : `${github}/settings/apps/new`;
   const state = randomBytes(32).toString("hex");
@@ -137,7 +178,7 @@ export async function registerApp({ name, organization, keyFile }) {
     }
     const url = new URL(request.url, origin);
     if (url.pathname === "/") {
-      const manifest = escape(JSON.stringify(buildManifest(name, `${origin}/callback`)));
+      const manifest = escape(JSON.stringify(buildManifest(name, `${origin}/callback`, permissions)));
       response.end(`<!doctype html><meta charset="utf-8"><title>Register Mordecai</title>
         <form action="${endpoint}?state=${state}" method="post"><input type="hidden" name="manifest" value="${manifest}">
         <button>Continue to GitHub</button></form>`);

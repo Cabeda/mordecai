@@ -824,8 +824,11 @@ test("runtime materialization is pinned and repair validation runs without crede
     const workflow = read(name);
     assert.doesNotMatch(workflow, /ref: v1\b/, `${name} must not materialize a floating runtime`);
   }
-  assert.match(read("factory-fix-loop.yml"), /ref: \$\{\{ vars\.FACTORY_RUNTIME_SHA \}\}/);
-  assert.match(read("factory-merge.yml"), /ref: \$\{\{ vars\.FACTORY_RUNTIME_SHA \}\}/);
+  // The caller's pin when called (both runtime inputs, or an empty ref the
+  // action refuses), the repository variable otherwise.
+  const pinned = /ref: \$\{\{ \(inputs\.runtime-repository == ''\) == \(inputs\.runtime-ref == ''\) && \(inputs\.runtime-ref \|\| vars\.FACTORY_RUNTIME_SHA\) \|\| '' \}\}/;
+  assert.match(read("factory-fix-loop.yml"), pinned);
+  assert.match(read("factory-merge.yml"), pinned);
   assert.match(read("factory-issue.yml"), /ref: \$\{\{ env\.RUNTIME_SHA \}\}/);
   const loop = read("factory-fix-loop.yml");
   assert.match(loop, /node \.factory-runtime\/scripts\/factory\/round-publication\.ts check-body/);
@@ -858,7 +861,9 @@ test("the reviewer workflow fans out per PR and binds head/outcome per instance"
 
 test("the daily workflow stays behind the pause switch and key masks are not chain-blind", () => {
   const daily = readFileSync(new URL("../.github/workflows/factory-daily.yml", import.meta.url), "utf8");
-  assert.equal((daily.match(/if: vars\.FACTORY_PAUSED == 'false' && vars\.FACTORY_DAILY_ENABLED == 'true' && vars\.FACTORY_AUXILIARY == 'true' && vars\.FACTORY_MODEL != ''/g) ?? []).length, 2);
+  // Direct runs keep both switches; only the generated caller's module flag replaces them.
+  const gate = /if: >-\n {6}vars\.FACTORY_PAUSED == 'false' && vars\.FACTORY_MODEL != '' &&\n {6}\(inputs\.module-enabled == true \|\|\n {7}\(vars\.FACTORY_DAILY_ENABLED == 'true' && vars\.FACTORY_AUXILIARY == 'true'\)\)\n/g;
+  assert.equal((daily.match(gate) ?? []).length, 2);
   // The provider-key mask was removed until a chain-aware helper exists (#65).
   for (const name of ["factory-daily.yml", "factory-fix.yml", "factory-fix-loop.yml", "factory-issue.yml", "factory-janitor.yml", "factory-reviewer.yml", "factory-sweep.yml"]) {
     const workflow = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");

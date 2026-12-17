@@ -16,7 +16,8 @@ through the helper to exclude secret files, and websearch for external reference
 `git log|diff|show|status` through the same helper
 provides fixed read-only repository commands; raw git shell commands are denied.
 
-Write `.factory-daily/findings.json` with `{ "findings": [...] }`, using that
+Write `.factory-daily/findings.json` with `{ "results": [...] }`, one
+ExpertResult per lens (see docs/reference/expert-contract.md), using that
 contract, including each lens's role-specific evidence and explicit `autonomy`.
 Pass the contract to every lens and retain their reproduction and reversibility
 evidence during synthesis. Record uncertain reversibility and unresolved owner

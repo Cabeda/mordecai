@@ -16,25 +16,49 @@
  *   lexicographically. Do not mix formats inside one observation.
  * - Drop host system notes (GitLab's "added ~label" notes and similar).
  *
- * Known GitHub-shaped assumptions, to lift with the GitLab adapter:
+ * Known GitHub-shaped assumptions:
  * - an item is addressed by one number, as GitHub shares numbers between
  *   Issues and pull requests; GitLab numbers Issues and merge requests
- *   separately;
+ *   separately. The port keeps the one-number methods so existing callers do
+ *   not change; `WorkItem.ref` carries the unambiguous address, and an
+ *   adapter whose host has two number spaces must refuse a number it cannot
+ *   place (see `forge/gitlab.ts`) instead of guessing;
  * - the port is synchronous, because today's adapter shells out to the `gh`
  *   CLI. An adapter over an async HTTP client needs a Promise-based port,
- *   which is cheapest to introduce while the port has a single caller.
+ *   which is cheapest to introduce while the port has a single caller. The
+ *   GitLab adapter also shells out (`glab`), so it stays synchronous too.
  */
 
 /** A host state the adapter recognised; `unknown` otherwise. */
 export type ItemState = "open" | "closed" | "unknown";
 
+/**
+ * The host-neutral address of a work item: its kind plus the number the host
+ * assigns within that kind. On GitHub every item is one number space, so the
+ * kind is informational; on GitLab `issue 5` and `change 5` are two items.
+ */
+export interface ItemRef {
+  kind: "issue" | "change";
+  number: number;
+}
+
 /** An Issue or a Change (pull/merge request) on the tracker. */
 export interface WorkItem {
+  /** The number callers pass back to the port's methods. */
   number: number;
   state: ItemState;
   labels: string[];
   /** True when the item is a Change, not a plain Issue. */
   isChange: boolean;
+  /**
+   * The unambiguous address, for hosts that number Issues and Changes
+   * separately. Optional: adapters over one shared number space may omit it,
+   * and callers must not require it. When present, `ref.kind` is
+   * `isChange ? "change" : "issue"`, and `ref.number` is the host's own number
+   * within that kind; it equals `number` unless the adapter deliberately
+   * re-numbers one kind to keep a single number space (GitLab `changeOffset`).
+   */
+  ref?: ItemRef;
 }
 
 /** A human or bot comment (GitHub) or note (GitLab) on a work item, oldest first. */
@@ -97,11 +121,14 @@ export type ForgeEffect =
  * time; a method lands here only when a caller has moved behind it.
  */
 export interface Forge {
-  /** Open work items carrying any of the labels, de-duplicated, in host order. */
+  /**
+   * Open work items carrying any of the labels, de-duplicated, in host order.
+   * Throws when two listed items would share one number (two number spaces).
+   */
   listOpenWithAnyLabel(labels: string[]): WorkItem[];
-  /** Throws when the host cannot return the item. */
+  /** Throws when the host cannot return the item, or the number names two. */
   item(number: number): WorkItem;
-  /** Never throws: an unreadable item is `{ ok: false }`. */
+  /** Never throws: an unreadable or ambiguous item is `{ ok: false }`. */
   lookup(number: number): ItemLookup;
   notes(number: number): Note[];
   labelEvents(number: number): LabelEvent[];

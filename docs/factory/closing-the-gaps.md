@@ -28,7 +28,7 @@ of those open Changes are refused on the code they carry.
 
 ## What is actually blocking the queue
 
-Not the stale base. A refuse names the **diff** — `#1873` was refused for three code defects
+Not the stale base. A refuse names the **diff** — `Cabeda/convocados#1873` was refused for three code defects
 (reordering an ended roster, editable teams, a 409 raised before authorization), not for being
 behind — and a rebase rewrites the head without changing the diff. The Reviewer reads the same code
 and refuses again. The gate also already refreshes the one case where the base *is* the only block

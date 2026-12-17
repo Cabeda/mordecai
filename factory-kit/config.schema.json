@@ -1,156 +1,152 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Cabeda/agentic-pipeline/factory.schema.json",
-  "title": "Agentic pipeline config",
+  "$id": "https://github.com/Cabeda/mordecai/factory-kit/config.schema.json",
+  "title": "Mordecai factory.yaml, version 1 (modules)",
+  "description": "Editor support only. scripts/factory/modules.mjs is the authority at runtime and also checks that experts, tools and secret names resolve.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "goal", "agents", "vcs", "pipeline", "review", "issues"],
+  "required": ["version"],
   "properties": {
     "version": { "const": 1 },
-    "goal": { "type": "string", "minLength": 1, "description": "Repo file describing the goal, e.g. AGENTS.md" },
-    "agents": {
+    "owner": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", "description": "GitHub login of the owner. FACTORY_OWNER wins." },
+    "modules": {
       "type": "object",
+      "description": "A module that is absent is disabled; {} enables it with this release's defaults.",
       "additionalProperties": false,
-      "required": ["implementer", "reviewer"],
       "properties": {
-        "implementer": { "$ref": "#/$defs/agent" },
-        "reviewer": { "$ref": "#/$defs/agent" }
-      }
-    },
-    "vcs": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["host", "repo", "actors"],
-      "properties": {
-        "host": { "enum": ["github"] },
-        "repo": { "type": "string", "pattern": "^[\\w.-]+/[\\w.-]+$" },
-        "actors": {
+        "pullRequestReview": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["implementer"],
           "properties": {
-            "implementer": { "$ref": "#/$defs/actor" },
-            "reviewer": { "$ref": "#/$defs/actor", "description": "Optional role override; otherwise inherits implementer" }
+            "skills": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/repoPath" } }
+          }
+        },
+        "dailyReview": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "schedule": { "type": "string", "description": "Five-field cron. Quote it.", "pattern": "^\\s*\\S+(\\s+\\S+){4}\\s*$" },
+            "timezone": { "type": "string", "description": "IANA time zone name, e.g. Europe/Lisbon.", "pattern": "^[A-Za-z][A-Za-z0-9_+\\-/]*$" },
+            "experts": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/expertName" }, "description": "Built-in experts (ux, security, qa, tester, devops, architecture, sre, product) or custom ones defined under experts." },
+            "publish": { "enum": ["preview", "digest", "issue"] }
+          }
+        },
+        "delivery": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "intake": { "enum": ["off", "advise", "handle"] },
+            "merge": { "enum": ["manual", "twoWayDoors"] },
+            "conflicts": { "enum": ["manual", "resolve"] },
+            "checks": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "required": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "Added to the built-in list, never replaces it." }
+              }
+            },
+            "limits": { "$ref": "#/$defs/limits" },
+            "generatedPaths": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/repoPath" } }
+          }
+        },
+        "operations": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": { "type": "string", "pattern": "^https://", "description": "Public health URL. Required when operations is enabled." },
+            "apps": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" } },
+            "recovery": { "enum": ["report", "restart-once"] }
           }
         }
       }
     },
-    "pipeline": {
+    "experts": {
       "type": "object",
-      "additionalProperties": false,
-      "required": ["gates"],
-      "properties": {
-        "branchPrefix": { "type": "string", "minLength": 1 },
-        "scope": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "maxLines": { "type": "integer", "minimum": 1 },
-            "maxFiles": { "type": "integer", "minimum": 1 }
-          }
-        },
-        "gatedPaths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-        "admission": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "maxActive": { "type": "integer", "minimum": 1 },
-            "activeHours": { "type": "integer", "minimum": 1 }
-          }
-        },
-        "rebase": { "enum": ["auto", "off"] },
-        "reconcile": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": { "closeStaleSweeperIssues": { "type": "boolean" } }
-        },
-        "gates": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/gate" } }
+      "description": "Custom experts. A custom expert replaces the built-in one of the same name.",
+      "propertyNames": { "$ref": "#/$defs/expertName" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["instructions"],
+        "properties": {
+          "instructions": { "$ref": "#/$defs/repoPath", "pattern": "\\.md$" },
+          "tools": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "Names defined under tools." }
+        }
       }
     },
-    "review": {
+    "tools": {
       "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "maxRounds": { "type": "integer", "minimum": 1, "maximum": 10 },
-        "requireBodyMatchesDiff": { "type": "boolean" },
-        "approveAs": { "const": "reviewer" },
-        "submit": { "enum": ["review", "comment"] },
-        "onExhausted": { "enum": ["needs-human", "stop"] }
+      "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9-]*$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "url", "tokenFrom"],
+        "properties": {
+          "type": { "const": "mcp" },
+          "url": { "type": "string", "pattern": "^https://" },
+          "tokenFrom": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "description": "The NAME of a secret on the owner's allow-list, never its value." }
+        }
       }
     },
-    "issues": {
+    "overrides": {
       "type": "object",
+      "description": "Advanced. A permission override can only lower what the enabled modules grant, or add a scope no release profile carries.",
       "additionalProperties": false,
-      "required": ["tracker", "labels"],
       "properties": {
-        "tracker": { "enum": ["github"] },
-        "labels": {
+        "roles": {
+          "type": "object",
+          "propertyNames": { "enum": ["orchestrator", "implementer", "repairer", "integrator", "reviewer", "merger", "janitor", "operator", "sweeper"] },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "model": { "type": "string", "pattern": "^[^/]+/.+$", "description": "provider/model" },
+              "permissions": {
+                "type": "object",
+                "propertyNames": { "pattern": "^[a-z][a-z_]*$", "not": { "enum": ["administration", "workflows", "secrets"] } },
+                "additionalProperties": { "enum": ["read", "write", "none"] }
+              }
+            }
+          }
+        },
+        "limits": { "$ref": "#/$defs/limits" },
+        "runtime": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["ready", "blocked", "inReview"],
           "properties": {
-            "ready": { "type": "string", "minLength": 1 },
-            "blocked": { "type": "string", "minLength": 1 },
-            "inReview": { "type": "string", "minLength": 1 }
+            "opencode": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+            "browser": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+            "modelChain": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[^/]+/.+$" } },
+            "compaction": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "keepTokens": { "type": "integer", "minimum": 1 },
+                "buffer": { "type": "string", "pattern": "^\\d{1,2}%$" }
+              }
+            }
           }
         }
       }
     }
   },
-  "allOf": [{
-    "if": {
-      "properties": { "vcs": {
-        "properties": { "actors": { "not": { "required": ["reviewer"] } } },
-        "required": ["actors"]
-      } },
-      "required": ["vcs"]
-    },
-    "then": { "properties": { "review": {
-      "properties": { "submit": { "const": "comment" } },
-      "required": ["submit"]
-    } } }
-  }],
   "$defs": {
-    "agent": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["harness", "provider", "model", "apiKeySecret"],
-      "properties": {
-        "harness": { "enum": ["opencode", "claude-code", "codex", "custom"] },
-        "harnessCommand": { "type": "string", "minLength": 1 },
-        "provider": { "enum": ["anthropic", "openai", "google", "openrouter", "local"] },
-        "model": { "type": "string", "minLength": 1 },
-        "apiKeySecret": { "type": "string", "minLength": 1 },
-        "maxSteps": { "type": "integer", "minimum": 1 }
-      },
-      "allOf": [
-        {
-          "if": { "properties": { "harness": { "const": "custom" } }, "required": ["harness"] },
-          "then": { "required": ["harnessCommand"] }
-        }
-      ]
+    "expertName": { "type": "string", "pattern": "^[a-z][a-z-]+$" },
+    "repoPath": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Repository-relative: no leading /, no .. segment.",
+      "pattern": "^(?![/~]|[A-Za-z]:)(?!.*(^|/)\\.\\.(/|$))[^\\\\]+$"
     },
-    "actor": {
+    "limits": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["appIdSecret", "appKeySecret"],
       "properties": {
-        "appIdSecret": { "type": "string", "minLength": 1 },
-        "appKeySecret": { "type": "string", "minLength": 1 }
-      }
-    },
-    "gate": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["name", "run"],
-      "properties": {
-        "name": { "type": "string", "minLength": 1 },
-        "run": { "type": "string", "minLength": 1 },
-        "when": {
-          "type": "string",
-          "pattern": "^(always|diff:.+|dir:.+)$",
-          "default": "always"
-        }
+        "concurrentChanges": { "type": "integer", "minimum": 1 },
+        "concurrentReviews": { "type": "integer", "minimum": 1 },
+        "attemptsPerTask": { "type": "integer", "minimum": 1 },
+        "issuesPerDay": { "type": "integer", "minimum": 0 },
+        "riskLabels": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1, "pattern": "^[^,]+$" } }
       }
     }
   }

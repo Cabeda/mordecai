@@ -1,0 +1,158 @@
+/**
+ * `mordecai sync --migrate`: move a consumer from copied `factory-*.yml`
+ * workflows to the generated `mordecai.yml` caller.
+ *
+ * A copied workflow that is byte-identical to the one at the Mordecai ref it
+ * was copied from carries no local decision, so it is safe to delete once the
+ * caller replaces it. A modified copy is kept and listed: only the maintainer
+ * knows whether the change should survive. The plan never commits anything.
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { diffStat, unifiedDiff } from "./diff.mjs";
+import { MODULE_WORKFLOWS } from "./generate.mjs";
+
+const COPY = /^factory-[A-Za-z0-9._-]+\.ya?ml$/;
+const WORKFLOWS_DIR = ".github/workflows";
+
+/** Which module owns each Mordecai workflow file. */
+function fileOwners() {
+  const owners = new Map();
+  for (const [module, definitions] of Object.entries(MODULE_WORKFLOWS)) {
+    for (const definition of definitions) owners.set(definition.file, module);
+  }
+  return owners;
+}
+
+function defaultRun(args, options = {}) {
+  const result = spawnSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...options });
+  return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+/**
+ * Reads files as they were at a Mordecai commit via `git show`. With
+ * `runtime` it reads that checkout; otherwise it fetches the one commit into
+ * a temporary repository. `dispose()` removes the temporary one.
+ */
+export function createGitSource({ runtime, repository, sha, run = defaultRun }) {
+  let directory = runtime;
+  let temporary = null;
+  const prepare = () => {
+    if (directory) return;
+    temporary = mkdtempSync(join(tmpdir(), "mordecai-sync-"));
+    directory = temporary;
+    for (const args of [
+      ["init", "--quiet"],
+      ["fetch", "--quiet", "--depth", "1", `https://github.com/${repository}.git`, sha],
+    ]) {
+      const result = run(args, { cwd: directory });
+      if (result.status !== 0) throw new Error(`git ${args[0]} failed while fetching ${repository}@${sha}: ${result.stderr.trim()}`);
+    }
+  };
+  return {
+    async read(file) {
+      prepare();
+      const commit = run(["-C", directory, "cat-file", "-e", `${sha}^{commit}`]);
+      if (commit.status !== 0) throw new Error(`commit ${sha} is not in the Mordecai checkout ${directory}`);
+      const spec = `${sha}:${WORKFLOWS_DIR}/${file}`;
+      if (run(["-C", directory, "cat-file", "-e", spec]).status !== 0) return null;
+      const shown = run(["-C", directory, "show", spec]);
+      if (shown.status !== 0) throw new Error(`git show ${spec} failed: ${shown.stderr.trim()}`);
+      return shown.stdout;
+    },
+    dispose() {
+      if (temporary) rmSync(temporary, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * @param {object} input
+ * @param {string} input.cwd consumer repository root
+ * @param {{ path: string, text: string }} input.generated the caller `sync` would write
+ * @param {object} input.modules the Modules object
+ * @param {(file: string) => Promise<string | null>} input.readUpstream the file at the pinned ref
+ */
+export async function planMigration({ cwd, generated, modules, readUpstream }) {
+  const owners = fileOwners();
+  const directory = join(cwd, WORKFLOWS_DIR);
+  const copies = existsSync(directory) ? readdirSync(directory).filter((name) => COPY.test(name)).sort() : [];
+  const items = [];
+  for (const file of copies) {
+    const local = readFileSync(join(directory, file), "utf8");
+    const upstream = await readUpstream(file);
+    const owner = owners.get(file) ?? null;
+    const covered = owner !== null && modules[owner]?.enabled === true;
+    const base = { file, path: `${WORKFLOWS_DIR}/${file}`, module: owner };
+    if (upstream === null) {
+      items.push({ ...base, status: "unknown", action: "keep", reason: "not present in Mordecai at the pinned ref" });
+    } else if (upstream === local) {
+      items.push(
+        covered
+          ? { ...base, status: "identical", action: "delete", reason: `replaced by the ${owner} job in mordecai.yml` }
+          : {
+              ...base,
+              status: "identical",
+              action: "keep",
+              reason:
+                owner === null
+                  ? "no module replaces this workflow"
+                  : `module ${owner} is disabled in factory.yaml; deleting this copy would stop it`,
+            },
+      );
+    } else {
+      const stat = diffStat(upstream, local);
+      items.push({
+        ...base,
+        status: "modified",
+        action: "keep",
+        reason: `locally modified (+${stat.added} -${stat.removed} lines against the pinned ref)`,
+        stat,
+        diff: unifiedDiff(upstream, local, { oldLabel: `mordecai/${file}`, newLabel: `local/${file}` }),
+      });
+    }
+  }
+  const target = join(cwd, generated.path);
+  const current = existsSync(target) ? readFileSync(target, "utf8") : null;
+  return {
+    workflow: {
+      path: generated.path,
+      text: generated.text,
+      action: current === null ? "add" : current === generated.text ? "unchanged" : "update",
+    },
+    items,
+    needsDecision: items.filter((item) => item.action === "keep"),
+  };
+}
+
+export function renderPlan(plan) {
+  const lines = ["Migration plan (nothing is committed):", ""];
+  lines.push(`  ${plan.workflow.action.padEnd(9)} ${plan.workflow.path}`);
+  for (const item of plan.items.filter((entry) => entry.action === "delete")) {
+    lines.push(`  delete    ${item.path}  (identical to the pinned ref; ${item.reason})`);
+  }
+  if (plan.items.length === 0) lines.push("", "No copied factory-*.yml workflows found.");
+  if (plan.needsDecision.length > 0) {
+    lines.push("", "Kept, needs your decision:");
+    for (const item of plan.needsDecision) lines.push(`  keep      ${item.path}  (${item.reason})`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** Write the caller and delete identical copies. Returns what it did. */
+export function applyPlan(plan, { cwd }) {
+  const done = [];
+  if (plan.workflow.action !== "unchanged") {
+    const target = join(cwd, plan.workflow.path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, plan.workflow.text);
+    done.push(`${plan.workflow.action === "add" ? "wrote" : "updated"} ${plan.workflow.path}`);
+  }
+  for (const item of plan.items.filter((entry) => entry.action === "delete")) {
+    rmSync(join(cwd, item.path));
+    done.push(`deleted ${item.path}`);
+  }
+  return done;
+}

@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+/**
+ * A recording `gh` for the E2 journeys. The eval runner puts a `gh` wrapper
+ * for this file first on PATH, so the real entrypoints run unchanged against
+ * state kept in a JSON file ($FAKE_GH_STATE) while every call is appended to
+ * $FAKE_GH_LOG as one JSON line ({ argv, body? }).
+ *
+ * It answers only what the journeys use and exits 1 on anything else, so an
+ * entrypoint that starts making a new call fails the journey instead of
+ * passing silently:
+ *
+ *   gh pr view N --repo R --json ...          the `pr` object of the state
+ *   gh pr diff N --repo R                     state.diff
+ *   gh pr comment N --repo R --body TEXT      appends a comment by state.commentAuthor
+ *   gh api --method POST repos/R/check-runs -f k=v ...   records a check run
+ *   gh api repos/R/issues?...                 issues of the state (state filter, paging)
+ *   gh api --method POST|PATCH repos/R/issues[/N] --input FILE   creates or edits an issue
+ *
+ * Writes are attributed to $FAKE_GH_AUTHOR.
+ */
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+
+const stateFile = process.env.FAKE_GH_STATE;
+const logFile = process.env.FAKE_GH_LOG;
+if (!stateFile || !logFile) {
+  console.error("stub gh: FAKE_GH_STATE and FAKE_GH_LOG are required");
+  process.exit(1);
+}
+const state = JSON.parse(readFileSync(stateFile, "utf8"));
+const save = () => writeFileSync(stateFile, JSON.stringify(state));
+const argv = process.argv.slice(2);
+
+const VALUE_FLAGS = new Set(["--method", "--input", "-f", "-F", "--repo", "--body", "--json", "--jq", "-H", "--header", "-X"]);
+const positional = [];
+const options = {};
+const fields = {};
+for (let index = 0; index < argv.length; index += 1) {
+  const arg = argv[index];
+  if (VALUE_FLAGS.has(arg)) {
+    const value = argv[++index];
+    if (arg === "-f" || arg === "-F") {
+      const at = value.indexOf("=");
+      fields[value.slice(0, at)] = value.slice(at + 1);
+    } else options[arg] = value;
+  } else if (arg.startsWith("--")) options[arg] = true;
+  else positional.push(arg);
+}
+
+const call = { argv };
+if (options["--input"]) call.body = JSON.parse(readFileSync(options["--input"], "utf8"));
+appendFileSync(logFile, `${JSON.stringify(call)}\n`);
+
+const out = (value) => console.log(typeof value === "string" ? value : JSON.stringify(value));
+const author = process.env.FAKE_GH_AUTHOR ?? "someone";
+const now = () => new Date(Date.UTC(2026, 11, 17, 10, 0, state.tick = (state.tick ?? 0) + 1)).toISOString();
+
+const [group, action] = positional;
+if (group === "pr" && action === "view") {
+  out(state.pr);
+} else if (group === "pr" && action === "diff") {
+  process.stdout.write(state.diff ?? "");
+} else if (group === "pr" && action === "comment") {
+  state.pr.comments.push({ author: { login: state.commentAuthor }, body: options["--body"], createdAt: now() });
+  save();
+} else if (group === "api") {
+  const method = options["--method"] ?? "GET";
+  const route = positional[1];
+  if (!route) {
+    console.error("stub gh: api without a route");
+    process.exit(1);
+  }
+  if (method === "POST" && /^repos\/[^/]+\/[^/]+\/check-runs$/.test(route)) {
+    state.checkRuns = [...(state.checkRuns ?? []), fields];
+    save();
+    out({ id: state.checkRuns.length });
+  } else if (method === "GET" && /^repos\/[^/]+\/[^/]+\/issues\?/.test(route)) {
+    const url = new URL(`https://stub/${route}`);
+    const want = url.searchParams.get("state");
+    const page = Number(url.searchParams.get("page") ?? 1);
+    const per = Number(url.searchParams.get("per_page") ?? 30);
+    const rows = (state.issues ?? []).filter((issue) => want === "all" || issue.state === want);
+    out(rows.slice((page - 1) * per, page * per));
+  } else if (method === "POST" && /^repos\/[^/]+\/[^/]+\/issues$/.test(route)) {
+    state.next = state.next ?? 100;
+    const number = state.next++;
+    state.issues = [...(state.issues ?? []), {
+      number, state: "open", title: call.body.title, body: call.body.body,
+      labels: (call.body.labels ?? []).map((name) => ({ name })), user: { login: author }, closed_at: null,
+    }];
+    save();
+    out({ number });
+  } else if (method === "PATCH" && /^repos\/[^/]+\/[^/]+\/issues\/\d+$/.test(route)) {
+    const number = Number(route.split("/").at(-1));
+    Object.assign(state.issues.find((issue) => issue.number === number), call.body);
+    save();
+    out({ number });
+  } else {
+    console.error(`stub gh: unexpected api call: ${method} ${route}`);
+    process.exit(1);
+  }
+} else {
+  console.error(`stub gh: unexpected call: gh ${argv.join(" ")}`);
+  process.exit(1);
+}

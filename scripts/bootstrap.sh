@@ -30,6 +30,14 @@ warn() { printf '  ! %s\n' "$*" >&2; }
 note() { printf '  %s\n' "$*"; }
 die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
+# Deprecated: `mordecai init` replaces this script (environments, a single adoption
+# pull request, no push to the default branch). Behaviour below is unchanged and
+# stays for one major release.
+printf '%s\n' \
+  "DEPRECATED: bootstrap.sh is replaced by 'mordecai init' (npx mordecai init --module pullRequestReview)." \
+  "  init stores credentials in protected environments and opens one adoption pull request instead of pushing to main." \
+  "  This script keeps working for one major release; 'mordecai doctor' prints migration steps for installs made with it." >&2
+
 # prompt VAR "label" [secret] — reads from /dev/tty when present (curl | bash
 # eats stdin), else stdin. MORDECAI_STDIN=1 forces stdin (tests).
 prompt() {

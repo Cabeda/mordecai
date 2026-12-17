@@ -1,0 +1,131 @@
+# CLI
+
+The `mordecai` command is `bin/mordecai.mjs` in this package. It needs Node.js 24 or later. From a checkout, run `node bin/mordecai.mjs`.
+
+Run `mordecai --help` for the command list and `mordecai COMMAND --help` for each command's options. The text below is taken from that output.
+
+Four commands carry the journeys: `init`, `try`, `explain` and `sync`. `doctor`, `setup`, `activate` and the registration commands are lower-level onboarding commands.
+
+Commands that read or change a repository use the signed-in GitHub CLI account (`gh auth login`).
+
+## `mordecai init`
+
+Adopt Mordecai in one repository, one capability at a time. It verifies the GitHub App, creates the `factory-publish` and `factory-model` environments, sets secrets and variables, and opens one adoption pull request from the branch `mordecai/adopt` with `factory.yaml` and `.github/workflows/mordecai.yml`. It never pushes to the default branch and never overwrites an existing `factory.yaml`. Re-running it resumes: whatever exists is skipped.
+
+```text
+mordecai init [options]
+
+  --module NAME            pullRequestReview, dailyReview or delivery (repeatable)
+  --repo OWNER/REPO        default: the repository `gh repo view` reports
+  --app-id ID              use an existing GitHub App ...
+  --key-file PATH          ... with this private key (also where --create-app saves the new key)
+  --create-app             register a new App with only the chosen modules' permissions
+    --name NAME            App name (default: Mordecai)
+    --organization ORG     register it under an organization
+  --model PROVIDER/MODEL   default: opencode-go/muse-ember-1.1-free
+  --model-key-file PATH    the model provider key; read from a file, never from a flag
+  --runtime-ref TAG        Mordecai release to pin (default: this package's version)
+  --rulesets               delivery only: also create the delivery rulesets
+  --yes                    do not ask for confirmation
+  --dry-run                print the plan and the pull request body; change nothing
+```
+
+Without `--module` in a terminal, `init` asks which capability you want first. Without a terminal, `--module` is required. `operations` is not an `init` choice. Add it to `factory.yaml` yourself.
+
+If `factory.yaml` already exists, `init` stops when it is the legacy shape (run `mordecai sync --migrate`) or when it does not enable the module you asked for (add it, then run `mordecai sync`).
+
+The model provider decides the secret name: `opencode/` and `opencode-go/` use `OPENCODE_API_KEY`, `openai/` uses `OPENAI_API_KEY` and `anthropic/` uses `ANTHROPIC_API_KEY`.
+
+Exit codes: `0` success, `1` failure, `2` usage error.
+
+## `mordecai try`
+
+Run the enabled module once on real work, after the adoption pull request is merged. It refuses until `.github/workflows/mordecai.yml` is on the default branch and `factory.yaml` has `version: 1`.
+
+```text
+mordecai try [options]
+
+  --module NAME      pullRequestReview, dailyReview or delivery (default: the first enabled)
+  --repo OWNER/REPO  default: the repository `gh repo view` reports
+  --pr N             pullRequestReview: the open pull request to review
+  --issue N          delivery: the pilot issue (an open issue without the ready label)
+  --setup-run ID     delivery: the successful factory setup run (see `mordecai setup`)
+  --yes              do not ask before setting FACTORY_PAUSED=false
+```
+
+| Module | What `try` does |
+|---|---|
+| `pullRequestReview` | Lists open, non-draft pull requests from this repository. Asks before setting `FACTORY_PAUSED=false`. Dispatches the `pull-request-review` job for the chosen pull request and prints the run link. |
+| `dailyReview` | Asks before setting `FACTORY_PAUSED=false`. Dispatches the `daily-review` job with `publish=preview`. Preview writes nothing to GitHub. |
+| `delivery` | Lists open issues without `ready-for-agent`. Without `--setup-run` it prints what to run first and stops. With it, activates the pilot issue (sets `FACTORY_PILOT_ISSUE` and `FACTORY_PAUSED=false`). It requires a fresh `factory-setup.yml` run. |
+
+Several eligible pull requests or issues need `--pr` or `--issue` when there is no terminal. Without `--yes` and without a terminal, `try` refuses to change `FACTORY_PAUSED`.
+
+Exit codes: `0` success, `1` refusal or failure, `2` usage error.
+
+## `mordecai explain`
+
+Offline and credential-free. Reads `factory.yaml` (honouring `FACTORY_CONFIG` and the `FACTORY_*` variables) and says what each module runs on, with which identity and model, what it can publish and who merges.
+
+```text
+mordecai explain [--module pullRequestReview|dailyReview|delivery|operations] [--json] [--forge github|gitlab] [--app-id ID] [--app-slug SLUG]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--module NAME` | Show one module. |
+| `--json` | Print JSON instead of text. |
+| `--forge github\|gitlab` | Describe the module on that forge. On GitLab the review is a merge request pipeline and the check is a commit status. |
+| `--app-id ID`, `--app-slug SLUG` | Show the App identity instead of "the GitHub App configured by FACTORY_APP_SLUG". |
+
+Exit codes: `0` success, `1` unreadable or invalid configuration, `64` usage error.
+
+## `mordecai sync`
+
+Regenerate the forge caller from `factory.yaml`, print the diff, and write the file. On GitHub the file is `.github/workflows/mordecai.yml`. On GitLab it is `.gitlab/mordecai.yml`.
+
+```text
+mordecai sync [options]
+
+  --check                   exit 1 and print the diff when the generated file is out of date
+  --dry-run                 print the diff, write nothing
+  --forge github|gitlab     default: detected from `git remote get-url origin`
+  --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA)
+  --sha SHA                 use this commit for the pin instead of resolving a tag (offline)
+  --ci-workflow NAME        name of your CI workflow, for the delivery heartbeat (repeatable)
+  --release-workflow NAME   name of your release workflow, for operations (repeatable)
+  --migrate                 plan the move from copied factory-*.yml workflows
+    --apply                 with --migrate: write the caller and delete identical copies
+    --runtime PATH          with --migrate: a Mordecai checkout to read the pinned files from
+    --from TAG|SHA          with --migrate: the Mordecai ref the copies were taken from (default: the pin)
+```
+
+`--forge` defaults to GitLab when the `origin` remote URL contains `gitlab`, and to GitHub otherwise.
+
+Without a flag `sync` reads the existing pin from the generated file. With no file it resolves this package's release tag with `git ls-remote`. `--sha` replaces the lookup. `--ci-workflow` and `--release-workflow` are remembered in the file's `# options:` line.
+
+On GitLab, `sync` supports `pullRequestReview` and `dailyReview`. It refuses `delivery` and `operations`. Pipeline schedules are not YAML, so it prints the `glab` commands that create them and never runs them. `--apply` exists only with `--migrate`. `--migrate` is GitHub only.
+
+Exit codes: `0` success, `1` drift under `--check`, `2` usage or generation error.
+
+## `mordecai doctor`
+
+```text
+mordecai doctor --repo OWNER/REPO
+```
+
+Checks what the enabled modules need: the App installation permissions, both environments (default branch only), secrets by name, variables, the generated workflow (an offline `sync --check`) and, for delivery, the labels, Gate 1 and the default branch rules. It prints each problem as an instruction and starts nothing. A `bootstrap.sh` install fails with migration steps.
+
+## Lower-level commands
+
+| Command | Use |
+|---|---|
+| `mordecai setup --repo OWNER/REPO` | Runs `doctor`, then dispatches `factory-setup.yml` on `main`. Needs exactly one repository. |
+| `mordecai activate --repo OWNER/REPO --pilot ISSUE --setup-run RUN_ID` | Activates delivery for one pilot issue. `try --module delivery` calls the same code. |
+| `mordecai enroll --repo OWNER/REPO [--repo ...] --model PROVIDER/MODEL [--dry-run]` | The earlier enrollment path. It opens a pull request that copies the runtime's templates (scripts, `.opencode`, workflows) into the repository, including `factory-setup.yml`. Prints a plan. With `--apply --app-id ID --key-file PATH [--model-key-file PATH]` it enrolls. |
+| `mordecai register-url [--name NAME] [--no-open] [--dry-run]` | Opens GitHub's pre-filled App registration form. |
+| `mordecai register [--manifest --name NAME --key-file PATH [--organization ORG]] [--dry-run]` | Without `--manifest`, the same as `register-url`. With it, captures the private key automatically into a new file. |
+| `mordecai existing --app-slug SLUG` | Prints the installation URL of an existing App. |
+| `mordecai publish-bundle` | Internal. The trusted publish step calls it. |
+
+New installs use `init`. `enroll` and `scripts/bootstrap.sh` are the legacy paths.

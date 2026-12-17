@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { loadConfig } from "../scripts/factory/config.mjs";
+import {
+  DELIVERY_LABELS, bootstrapInstall, bootstrapMigrationSteps, moduleProblems, setupProblems, workflowProblems,
+} from "../scripts/factory/doctor.mjs";
+import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
+import { appPermissions, normalizeConfig } from "../scripts/factory/modules.mjs";
+import { doctor } from "../scripts/factory/onboarding/enrollment.mjs";
+import { main as sync } from "../scripts/factory/sync/cli.mjs";
+import { REPO, SHA, createWorld } from "./fixtures/factory-init-world.ts";
+
+const yamlFor = (...modules: string[]) => `version: 1\nmodules:\n${modules.map((name) => `  ${name}: {}`).join("\n")}\n`;
+const configFor = (...modules: string[]) => normalizeConfig(parseSimpleYaml(yamlFor(...modules)));
+
+/** A directory holding factory.yaml and the workflow `mordecai sync` generates from it. */
+async function adoptedDirectory(context: { after: (fn: () => void) => void }, yaml: string) {
+  const dir = mkdtempSync(join(tmpdir(), "mordecai-doctor-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "factory.yaml"), yaml);
+  const code = await sync(["--forge", "github", "--sha", SHA], {
+    cwd: dir, stdout: () => {}, stderr: () => {}, packageTag: () => "v1.6.0", git: () => ({ status: 1, stdout: "", stderr: "" }),
+  });
+  assert.equal(code, 0);
+  return dir;
+}
+
+const BRANCH_RULES = [
+  { type: "deletion" }, { type: "non_fast_forward" },
+  { type: "pull_request", parameters: { required_approving_review_count: 0, require_last_push_approval: false } },
+  { type: "required_status_checks", parameters: { required_status_checks: [
+    { context: "CI", integration_id: 15368 }, { context: "Factory Review", integration_id: 42 },
+  ] } },
+];
+
+/** What a healthy review-only repository looks like. */
+function healthy(config: any, extra: Record<string, unknown> = {}) {
+  return {
+    installationPermissions: appPermissions(config.modules),
+    environments: { "factory-publish": { exists: true, mainOnly: true }, "factory-model": { exists: true, mainOnly: true } },
+    secrets: { "factory-publish": ["FACTORY_APP_KEY", "FACTORY_REVIEW_KEY"], "factory-model": ["OPENCODE_API_KEY"] },
+    modelSecret: "OPENCODE_API_KEY",
+    variables: { FACTORY_APP_ID: "42", FACTORY_APP_SLUG: "acme-bot", FACTORY_MODEL: "opencode-go/x", FACTORY_RUNTIME_SHA: SHA },
+    workflowProblems: [],
+    ...extra,
+  };
+}
+
+// ---- setupProblems ----
+
+test("a review-only module config needs no ruleset, labels, change cap or gate script", () => {
+  const config = configFor("pullRequestReview");
+  assert.equal(config.version, 1);
+  assert.deepEqual(setupProblems(config, [], 42), []);
+  assert.deepEqual(setupProblems(configFor("dailyReview"), [], 42), []);
+});
+
+test("a delivery module keeps today's checks, and accepts the owner's twoWayDoors choice", () => {
+  const config = normalizeConfig(parseSimpleYaml("version: 1\nmodules:\n  delivery:\n    merge: twoWayDoors\n"));
+  assert.equal(config.autonomy.mergeTwoWayDoors, true);
+  assert.ok(setupProblems(config, [], 42).some((problem) => problem.includes("restrict default branch updates")));
+  assert.ok(setupProblems(config, [], 42).some((problem) => problem.includes("Require CI")));
+  assert.deepEqual(setupProblems(config, BRANCH_RULES, 42), []);
+  assert.deepEqual(setupProblems(configFor("delivery"), BRANCH_RULES, 42), []);
+});
+
+test("a legacy config gets exactly the checks it always had", () => {
+  const legacy = loadConfig();
+  assert.equal(legacy.version, 0);
+  assert.deepEqual(setupProblems(legacy, [], 42), [
+    "Require pull requests and restrict default branch updates to the owner or repository administrators",
+    "Require CI from GitHub Actions on the default branch",
+    "Require Factory Review from the configured Reviewer App on the default branch",
+  ]);
+});
+
+// ---- moduleProblems ----
+
+test("review-only passes with environments, keys, variables and a current workflow, and nothing else", () => {
+  const config = configFor("pullRequestReview");
+  assert.deepEqual(moduleProblems(config, healthy(config)), { problems: [], warnings: [] });
+});
+
+test("each missing piece of a review install is reported by name", () => {
+  const config = configFor("pullRequestReview");
+  const problems = (change: Record<string, unknown>) => moduleProblems(config, healthy(config, change)).problems;
+  assert.ok(problems({ environments: { "factory-publish": { exists: true, mainOnly: true } } }).includes("Create the factory-model environment"));
+  assert.ok(problems({ environments: { "factory-publish": { exists: true, mainOnly: false }, "factory-model": { exists: true, mainOnly: true } } })
+    .includes("factory-publish must allow only the default branch"));
+  assert.ok(problems({ secrets: { "factory-publish": ["FACTORY_APP_KEY"], "factory-model": ["OPENCODE_API_KEY"] } })
+    .includes("Set the FACTORY_REVIEW_KEY secret in the factory-publish environment"));
+  assert.ok(problems({ secrets: { "factory-publish": ["FACTORY_APP_KEY", "FACTORY_REVIEW_KEY"], "factory-model": [] } })
+    .includes("Set the OPENCODE_API_KEY secret in the factory-model environment"));
+  assert.ok(problems({ variables: { FACTORY_APP_ID: "42" } }).includes("Set the FACTORY_RUNTIME_SHA variable"));
+  assert.ok(problems({ variables: { ...healthy(config).variables, FACTORY_RUNTIME_SHA: "v1.6.0" } }).includes("FACTORY_RUNTIME_SHA must be a full commit SHA"));
+  assert.ok(problems({ workflowProblems: [".github/workflows/mordecai.yml is out of date: run `mordecai sync` and commit the result"] })
+    .some((problem) => problem.includes("out of date")));
+  assert.ok(problems({ modelSecret: null }).includes("FACTORY_MODEL names no supported provider/model"));
+});
+
+test("App permissions: a shortfall fails, extras only warn, an unverified install warns", () => {
+  const config = configFor("pullRequestReview");
+  const shortfall = moduleProblems(config, healthy(config, { installationPermissions: { contents: "read", pull_requests: "read", issues: "read", checks: "write" } }));
+  assert.deepEqual(shortfall.problems, ["The App installation requires pull_requests:write"]);
+  const extra = moduleProblems(config, healthy(config, { installationPermissions: { ...appPermissions(config.modules), contents: "write", actions: "read", metadata: "read" } }));
+  assert.deepEqual(extra.problems, []);
+  assert.match(extra.warnings[0], /contents:write, actions:read/);
+  assert.doesNotMatch(extra.warnings[0], /metadata/);
+  const unverified = moduleProblems(config, healthy(config, { installationPermissions: undefined }));
+  assert.deepEqual(unverified.problems, []);
+  assert.match(unverified.warnings[0], /not verified/);
+  assert.ok(moduleProblems(config, healthy(config, { installationPermissions: null })).problems[0].includes("Could not read"));
+});
+
+test("daily review with a publishing mode needs issues:write; preview does not", () => {
+  const preview = normalizeConfig(parseSimpleYaml("version: 1\nmodules:\n  dailyReview:\n    publish: preview\n"));
+  const publish = normalizeConfig(parseSimpleYaml("version: 1\nmodules:\n  dailyReview:\n    publish: issue\n"));
+  assert.equal(appPermissions(preview.modules).issues, "read");
+  assert.equal(appPermissions(publish.modules).issues, "write");
+  const readOnly = { contents: "read", pull_requests: "write", issues: "read", checks: "write" };
+  assert.deepEqual(moduleProblems(preview, healthy(preview, { installationPermissions: appPermissions(preview.modules) })).problems, []);
+  assert.deepEqual(moduleProblems(publish, healthy(publish, { installationPermissions: readOnly })).problems.filter((p: string) => p.includes("issues")),
+    ["The App installation requires issues:write"]);
+});
+
+test("delivery adds labels, Gate 1 and the branch rules to what a review install needs", () => {
+  const config = configFor("delivery");
+  const base = healthy(config, { labels: DELIVERY_LABELS, gateScript: true, rules: BRANCH_RULES });
+  assert.deepEqual(moduleProblems(config, base).problems, []);
+  const missing = moduleProblems(config, healthy(config, { labels: ["needs-human"], gateScript: false, rules: [] })).problems;
+  assert.ok(missing.includes("Create the ready-for-agent label"));
+  assert.ok(missing.some((problem) => problem.includes("Gate 1")));
+  assert.ok(missing.some((problem) => problem.includes("Require CI")));
+  // checks.required stands in for the gate script.
+  const withChecks = normalizeConfig(parseSimpleYaml("version: 1\nmodules:\n  delivery:\n    checks:\n      required: [\"CI / test\"]\n"));
+  assert.deepEqual(moduleProblems(withChecks, healthy(withChecks, { labels: DELIVERY_LABELS, gateScript: false, rules: BRANCH_RULES })).problems, []);
+  // Review-only never asks for any of it.
+  const review = configFor("pullRequestReview");
+  assert.deepEqual(moduleProblems(review, healthy(review, { labels: [], gateScript: false, rules: [] })).problems, []);
+});
+
+// ---- generated workflow ----
+
+test("workflowProblems runs sync --check in-process against the repository files", async (context) => {
+  const dir = await adoptedDirectory(context, yamlFor("pullRequestReview"));
+  assert.deepEqual(await workflowProblems(dir), []);
+
+  writeFileSync(join(dir, "factory.yaml"), yamlFor("pullRequestReview", "dailyReview"));
+  const stale = await workflowProblems(dir);
+  assert.equal(stale.length, 1);
+  assert.match(stale[0], /out of date: run `mordecai sync`/);
+
+  const path = join(dir, ".github/workflows/mordecai.yml");
+  writeFileSync(path, readFileSync(path, "utf8").replace("uses:", "uses: #"));
+  assert.match((await workflowProblems(dir))[0], /out of date|Cannot check/);
+
+  rmSync(path);
+  assert.match((await workflowProblems(dir))[0], /mordecai\.yml is missing/);
+});
+
+// ---- bootstrap.sh installs ----
+
+test("bootstrap.sh installs are recognised by repository secrets or a Factory ruleset", () => {
+  assert.equal(bootstrapInstall({ repoSecrets: [], rulesets: ["Mordecai owner updates", "Mordecai required checks"] }), null);
+  assert.equal(bootstrapInstall({ repoSecrets: ["UNRELATED"], rulesets: [] }), null);
+  const found = bootstrapInstall({ repoSecrets: ["FACTORY_APP_KEY", "OPENCODE_API_KEY"], rulesets: ["Factory"] });
+  assert.deepEqual(found, { secrets: ["FACTORY_APP_KEY", "OPENCODE_API_KEY"], ruleset: true });
+  const steps = bootstrapMigrationSteps(found!, REPO).join("\n");
+  assert.match(steps, /bootstrap\.sh install/);
+  assert.match(steps, /mordecai init --repo acme\/widgets/);
+  assert.match(steps, /gh secret delete FACTORY_APP_KEY --repo acme\/widgets/);
+  assert.match(steps, /Remove the 'Factory' ruleset/);
+  assert.equal(bootstrapInstall({ rulesets: ["Factory"] })?.secrets.length, 0);
+});
+
+// ---- the whole check against a fake repository ----
+
+async function moduleWorld(context: { after: (fn: () => void) => void }, overrides: Record<string, unknown> = {}) {
+  const dir = await adoptedDirectory(context, yamlFor("pullRequestReview"));
+  const world = createWorld({
+    files: {
+      "factory.yaml": readFileSync(join(dir, "factory.yaml"), "utf8"),
+      ".github/workflows/mordecai.yml": readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"),
+    },
+    environments: { "factory-publish": { custom: true, policies: [{ name: "main", type: "branch" }] }, "factory-model": { custom: true, policies: [{ name: "main", type: "branch" }] } },
+    secrets: { "factory-publish": ["FACTORY_APP_KEY", "FACTORY_REVIEW_KEY"], "factory-model": ["OPENCODE_API_KEY"] },
+    variables: { FACTORY_APP_ID: "42", FACTORY_APP_SLUG: "acme-bot", FACTORY_MODEL: "opencode-go/muse-ember-1.1-free", FACTORY_RUNTIME_SHA: SHA, FACTORY_PAUSED: "true" },
+    ...overrides,
+  });
+  context.after(() => world.cleanup());
+  return world;
+}
+
+test("doctor passes a review-only repository with no labels, rulesets or gate script", async (context) => {
+  const world = await moduleWorld(context);
+  const vars = doctor(REPO, { installationPermissions: appPermissions(configFor("pullRequestReview").modules) });
+  assert.equal(vars.FACTORY_APP_ID, "42");
+  // It read nothing delivery-specific.
+  assert.deepEqual(world.calls().filter((call) => call.some((arg) => /labels|rules\/branches|gate\.sh/.test(arg))), []);
+});
+
+test("doctor names what is missing from a review-only repository", async (context) => {
+  const world = await moduleWorld(context);
+  world.update((state) => {
+    state.secrets["factory-publish"] = ["FACTORY_APP_KEY"];
+    delete state.files[".github/workflows/mordecai.yml"];
+    delete state.variables.FACTORY_MODEL;
+  });
+  assert.throws(() => doctor(REPO, { installationPermissions: { contents: "read" } }), (error: Error) => {
+    assert.match(error.message, /requires pull_requests:write/);
+    assert.match(error.message, /Set the FACTORY_REVIEW_KEY secret in the factory-publish environment/);
+    assert.match(error.message, /Set the FACTORY_MODEL variable/);
+    assert.match(error.message, /mordecai\.yml is missing/);
+    return true;
+  });
+});
+
+test("doctor turns a bootstrap.sh install into migration steps instead of a bare failure", async (context) => {
+  const world = await moduleWorld(context, { files: { "factory.yaml": "identity: master\n" }, secrets: { repo: ["FACTORY_APP_KEY", "FACTORY_REVIEW_KEY"] }, rulesets: [{ name: "Factory" }] });
+  assert.throws(() => doctor(REPO), (error: Error) => {
+    assert.match(error.message, /bootstrap\.sh install \(repository secrets FACTORY_APP_KEY, FACTORY_REVIEW_KEY; a 'Factory' ruleset\)/);
+    assert.match(error.message, /mordecai init --repo acme\/widgets/);
+    assert.match(error.message, /gh secret delete FACTORY_REVIEW_KEY/);
+    return true;
+  });
+  assert.equal(world.called("variable", "set").length, 0);
+});
+
+test("doctor reads every file it needs from the default branch, creating nothing", async (context) => {
+  const world = await moduleWorld(context);
+  doctor(REPO, { installationPermissions: appPermissions(configFor("pullRequestReview").modules) });
+  const writes = world.calls().filter((call) => ["secret set", "variable set", "pr create", "workflow run"].includes(`${call[0]} ${call[1]}`)
+    || call.includes("--method") && call[call.indexOf("--method") + 1] !== "GET");
+  assert.deepEqual(writes, []);
+});

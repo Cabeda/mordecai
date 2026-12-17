@@ -10,6 +10,33 @@ on:
   schedule:
     - cron: "13,43 * * * *" # off the hour: the janitor already uses :00/:30
   workflow_dispatch:
+  # Called from a generated consumer workflow.
+  workflow_call:
+    inputs:
+      # Set together by a generated caller to its own pin: the runtime is
+      # materialized from runtime-repository at runtime-ref. Empty (direct
+      # runs): Cabeda/mordecai at FACTORY_RUNTIME_SHA, as before.
+      runtime-repository:
+        description: "Repository the runtime is materialized from (owner/name). Empty: Cabeda/mordecai."
+        required: false
+        type: string
+        default: ""
+      runtime-ref:
+        description: "Full commit SHA of the runtime. Empty: vars.FACTORY_RUNTIME_SHA."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      FACTORY_APP_KEY:
+        required: false
+      FACTORY_IDENTITIES:
+        required: false
+      OPENAI_API_KEY:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      OPENCODE_API_KEY:
+        required: false
 
 # Nothing here is a gate. It runs on its own clock and touches no Change's check
 # list, but the caps keep a bad sweep from burning an hour of runner.
@@ -40,7 +67,10 @@ jobs:
 
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep Cabeda/mordecai at the variable.
+          repository: ${{ inputs.runtime-repository || 'Cabeda/mordecai' }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24

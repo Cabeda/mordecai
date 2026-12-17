@@ -8,12 +8,52 @@ on:
         description: "Owner-labelled issue number"
         required: true
         type: string
+  # Called from a generated consumer workflow. Optional here because the
+  # caller also runs on `issues: labeled`, where the number comes from the
+  # event; `admit` still requires a dispatch or the ready label, read from the
+  # caller's event, so a call starts nothing a direct trigger would not.
+  workflow_call:
+    inputs:
+      issue:
+        description: "Owner-labelled issue number"
+        required: false
+        type: string
+      # Empty (direct runs, vendored runtimes): the runtime is this repository
+      # at FACTORY_RUNTIME_SHA, as before. Set together by a generated caller:
+      # the trusted scripts come from runtime-repository at runtime-ref, while
+      # the Issue, the candidate and factory.yaml stay this repository's, at
+      # BASE_SHA (a default-branch commit).
+      runtime-repository:
+        description: "Repository the runtime is checked out from (owner/name). Empty: this repository."
+        required: false
+        type: string
+        default: ""
+      runtime-ref:
+        description: "Full commit SHA of the runtime in runtime-repository. Set together with it."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      FACTORY_APP_KEY:
+        required: false
+      OPENAI_API_KEY:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      OPENCODE_API_KEY:
+        required: false
 
 permissions: {}
 env:
   ISSUE: ${{ github.event.issue.number || inputs.issue }}
+  # The commit of the workflow that started this run in this repository: the
+  # caller's under `workflow_call`, so it is always a commit of
+  # `github.repository`'s default branch, never Mordecai's.
   BASE_SHA: ${{ github.workflow_sha }}
-  RUNTIME_SHA: ${{ vars.FACTORY_RUNTIME_SHA }}
+  # Under a direct trigger both inputs are empty, so these are exactly the
+  # previous values: this repository at FACTORY_RUNTIME_SHA.
+  RUNTIME_SHA: ${{ inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA }}
+  RUNTIME_REPOSITORY: ${{ inputs.runtime-repository || github.repository }}
   FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
   FACTORY_OWNER: ${{ vars.FACTORY_OWNER }}
   FACTORY_MODEL: ${{ vars.FACTORY_MODEL }}
@@ -60,11 +100,41 @@ jobs:
       run: ${{ steps.reserve.outputs.run }}
     steps:
       - name: Require an immutable runtime revision
-        run: '[[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]]'
+        env:
+          CALLED_REPOSITORY: ${{ inputs.runtime-repository }}
+          CALLED_REF: ${{ inputs.runtime-ref }}
+        run: |
+          [[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]]
+          # A caller names its runtime with both inputs or with neither: one
+          # alone would mix this repository's pin with another repository.
+          if [[ -n "$CALLED_REPOSITORY$CALLED_REF" ]]; then
+            [[ "$CALLED_REF" == "$RUNTIME_SHA" && "$CALLED_REPOSITORY" == "$RUNTIME_REPOSITORY" && "$CALLED_REPOSITORY" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] ||
+              { echo "::error title=Runtime::runtime-repository (owner/name) and runtime-ref (a full commit SHA) must be set together"; exit 1; }
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          repository: ${{ env.RUNTIME_REPOSITORY }}
           ref: ${{ env.RUNTIME_SHA }}
           persist-credentials: false
+      # Separate runtime only: factory.yaml and the trusted instructions are
+      # this repository's at BASE_SHA — never the runtime's, never a candidate's.
+      - name: Check out the default-branch policy
+        if: inputs.runtime-repository != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: .factory-policy
+          persist-credentials: false
+          sparse-checkout: |
+            /factory.yaml
+            /factory.yml
+            /factory.json
+            /AGENTS.md
+            /VISION.md
+          sparse-checkout-cone-mode: false
+      - name: Read factory.yaml from the default branch
+        if: inputs.runtime-repository != ''
+        run: echo "FACTORY_CONFIG=$GITHUB_WORKSPACE/.factory-policy" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -129,6 +199,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          repository: ${{ env.RUNTIME_REPOSITORY }}
           ref: ${{ env.RUNTIME_SHA }}
           path: runtime
           persist-credentials: false
@@ -138,6 +209,25 @@ jobs:
           path: candidate
           fetch-depth: 0
           persist-credentials: false
+      # Separate runtime only: factory.yaml and the trusted instructions are
+      # this repository's at BASE_SHA — never the runtime's, never a candidate's.
+      - name: Check out the default-branch policy
+        if: inputs.runtime-repository != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: .factory-policy
+          persist-credentials: false
+          sparse-checkout: |
+            /factory.yaml
+            /factory.yml
+            /factory.json
+            /AGENTS.md
+            /VISION.md
+          sparse-checkout-cone-mode: false
+      - name: Read factory.yaml from the default branch
+        if: inputs.runtime-repository != ''
+        run: echo "FACTORY_CONFIG=$GITHUB_WORKSPACE/.factory-policy" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -193,14 +283,23 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          SPLIT_RUNTIME: ${{ inputs.runtime-repository }}
         run: |
+          policy=(-e FACTORY_CONFIG=/runtime/factory.yaml)
+          instructions=runtime
+          if [[ -n "$SPLIT_RUNTIME" ]]; then
+            # This repository's policy and instructions at BASE_SHA, read-only;
+            # the runtime's own are Mordecai's.
+            policy=(-e FACTORY_CONFIG=/policy -v "$PWD/.factory-policy:/policy:ro")
+            instructions=.factory-policy
+          fi
           marker="$(openssl rand -hex 24)"
           echo "::stop-commands::$marker"
           trap 'echo "::$marker::"' EXIT
           docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
             --user "$(id -u):$(id -g)" --pids-limit 256 \
             -e HOME=/tmp -e ISSUE -e FACTORY_MODEL -e FACTORY_MODEL_CHAIN -e FACTORY_APP_SLUG \
-            -e FACTORY_CONFIG=/runtime/factory.yaml -e OPENCODE_CONFIG_DIR=/runtime/.opencode \
+            "${policy[@]}" -e OPENCODE_CONFIG_DIR=/runtime/.opencode \
             -e OPENCODE_DISABLE_PROJECT_CONFIG=1 \
             -e OPENAI_API_KEY -e ANTHROPIC_API_KEY -e OPENCODE_API_KEY \
             -v "$PWD/runtime:/runtime:ro" -v "$PWD/context:/candidate/.factory-context:ro" \
@@ -210,9 +309,9 @@ jobs:
             "Implement issue #$ISSUE. Read .factory-context/issue.json and follow the factory handoff instructions.
 
           Trusted repository instructions:
-          $(cat runtime/AGENTS.md)
+          $(cat "$instructions/AGENTS.md")
 
-          $(cat runtime/VISION.md)"
+          $(cat "$instructions/VISION.md")"
       - name: Package the candidate without credentials
         if: steps.claim.outputs.run == 'true' && steps.agent.outcome != '' && !cancelled()
         env:
@@ -263,6 +362,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          repository: ${{ env.RUNTIME_REPOSITORY }}
           ref: ${{ env.RUNTIME_SHA }}
           path: runtime
           persist-credentials: false
@@ -272,6 +372,25 @@ jobs:
           path: candidate
           fetch-depth: 0
           persist-credentials: false
+      # Separate runtime only: factory.yaml and the trusted instructions are
+      # this repository's at BASE_SHA — never the runtime's, never a candidate's.
+      - name: Check out the default-branch policy
+        if: inputs.runtime-repository != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: .factory-policy
+          persist-credentials: false
+          sparse-checkout: |
+            /factory.yaml
+            /factory.yml
+            /factory.json
+            /AGENTS.md
+            /VISION.md
+          sparse-checkout-cone-mode: false
+      - name: Read factory.yaml from the default branch
+        if: inputs.runtime-repository != ''
+        run: echo "FACTORY_CONFIG=$GITHUB_WORKSPACE/.factory-policy" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -313,9 +432,40 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          repository: ${{ env.RUNTIME_REPOSITORY }}
           ref: ${{ env.RUNTIME_SHA }}
           fetch-depth: 0
           persist-credentials: false
+      # Direct: the runtime checkout is also the git target, because it is
+      # this repository. Separate runtime: classification and the push need
+      # this repository's history, so it is checked out at BASE_SHA here.
+      - name: Check out this repository as the delivery target
+        if: inputs.runtime-repository != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: .factory-target
+          fetch-depth: 0
+          persist-credentials: false
+      # Separate runtime only: factory.yaml and the trusted instructions are
+      # this repository's at BASE_SHA — never the runtime's, never a candidate's.
+      - name: Check out the default-branch policy
+        if: inputs.runtime-repository != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: .factory-policy
+          persist-credentials: false
+          sparse-checkout: |
+            /factory.yaml
+            /factory.yml
+            /factory.json
+            /AGENTS.md
+            /VISION.md
+          sparse-checkout-cone-mode: false
+      - name: Read factory.yaml from the default branch
+        if: inputs.runtime-repository != ''
+        run: echo "FACTORY_CONFIG=$GITHUB_WORKSPACE/.factory-policy" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -334,6 +484,7 @@ jobs:
           # decision reads this, not the directory (#57 review 2).
           WORKED: ${{ needs.factory.outputs.worked }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TARGET: ${{ inputs.runtime-repository != '' && '.factory-target' || '.' }}
         run: |
           node scripts/factory/issue-authority.ts
           test "$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq .state)" = open
@@ -354,7 +505,7 @@ jobs:
             exit 0
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/$DEFAULT_BRANCH" --jq .commit.sha)" = "$BASE_SHA"
-          classification="$(node scripts/factory/trusted-handoff.ts classify "$PWD/handoff" . "$ISSUE" "$BASE_SHA")"
+          classification="$(node scripts/factory/trusted-handoff.ts classify "$PWD/handoff" "$TARGET" "$ISSUE" "$BASE_SHA")"
           test "$(jq -er .head <<< "$classification")" = "$VALIDATED_HEAD"
           if jq -e '.protectedPaths | length > 0' <<< "$classification" >/dev/null; then
             # This record comes from trusted Git inspection, outside the handoff.
@@ -363,23 +514,34 @@ jobs:
           fi
       - name: Mint a repository-scoped publication token
         id: app-token
+        # Local on purpose: the workspace root is the runtime checked out at
+        # RUNTIME_SHA (from RUNTIME_REPOSITORY) above, so this is that
+        # revision's token action in both the direct and the `workflow_call`
+        # path; FACTORY_CONFIG, when set above, is this repository's policy.
         uses: ./.github/actions/factory-token
         with:
           role: implementer
           legacy-id: ${{ vars.FACTORY_APP_ID }}
           legacy-key: ${{ secrets.FACTORY_APP_KEY }}
       - name: Publish or report blocked
+        # Git operations (fetch the bundle, push to origin) run in the target:
+        # the workspace root in a direct run, this repository's own checkout
+        # when the runtime is separate.
+        working-directory: ${{ inputs.runtime-repository != '' && '.factory-target' || '.' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          HANDOFF_DIR: handoff
+          HANDOFF_DIR: ${{ github.workspace }}/handoff
+          # Names the runtime an owner publication installs (`npx github:…`);
+          # this repository in a direct run, as before.
+          MORDECAI_RUNTIME_REPOSITORY: ${{ env.RUNTIME_REPOSITORY }}
           HANDOFF_ATTEMPT: ${{ needs.factory.outputs.handoff-attempt }}
           OWNER_PUBLICATION_FILE: ${{ runner.temp }}/owner-publication.json
           # `deliver.ts` frees the lease through `admission.ts`, whose queue
           # reads this label and judges liveness with this TTL.
           FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
           FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
-        run: node scripts/factory/deliver.ts
+        run: node "$GITHUB_WORKSPACE/scripts/factory/deliver.ts"
 
   # #57: a lease taken by a run that produced no work must not outlive the run.
   # `deliver` cannot settle it — a refused re-run has `admit.outputs.run = false`
@@ -403,8 +565,28 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          repository: ${{ env.RUNTIME_REPOSITORY }}
           ref: ${{ env.RUNTIME_SHA }}
           persist-credentials: false
+      # Separate runtime only: factory.yaml and the trusted instructions are
+      # this repository's at BASE_SHA — never the runtime's, never a candidate's.
+      - name: Check out the default-branch policy
+        if: inputs.runtime-repository != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: .factory-policy
+          persist-credentials: false
+          sparse-checkout: |
+            /factory.yaml
+            /factory.yml
+            /factory.json
+            /AGENTS.md
+            /VISION.md
+          sparse-checkout-cone-mode: false
+      - name: Read factory.yaml from the default branch
+        if: inputs.runtime-repository != ''
+        run: echo "FACTORY_CONFIG=$GITHUB_WORKSPACE/.factory-policy" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24

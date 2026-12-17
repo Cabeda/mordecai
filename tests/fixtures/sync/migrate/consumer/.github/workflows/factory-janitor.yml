@@ -1,0 +1,10 @@
+name: "factory: janitor"
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+permissions: {}
+jobs:
+  janitor:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo janitor

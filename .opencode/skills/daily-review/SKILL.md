@@ -25,8 +25,9 @@ engaging**, **management-free**.
   write credentials. The optional local runner may invoke `file-issue.mjs` and
   `digest.mjs`, or comment evidence on an existing issue/Change; it never implements,
   approves, merges, deploys or applies labels directly.
-- **The trusted publisher decides promotion.** Include explicit reversibility evidence.
-  `scripts/factory/promotion.ts` validates automatic admission to `ready-for-agent`.
+- **Daily review never queues work.** You return evidence, including reversibility. The
+  publisher never adds `ready-for-agent`. Promotion belongs to the delivery module, and only
+  when it accepts untriaged work; it then consults `scripts/factory/promotion.ts`.
 - **Never merge or approve.** A comment is an argument, never a gate.
 - **No duplicates.** A finding is new only if no open issue, open Change, ADR, or closed issue in
   the last 30 days already covers it. `file-issue.mjs` enforces the fingerprint check; you still
@@ -58,88 +59,119 @@ Raw shell tools from local/global guidance do not expand this interface. Screens
 
 | Severity | Meaning | Action |
 |---|---|---|
-| **P0** | Data loss, auth bypass, payment error, secret exposure, or production outage. | Prioritise evidence for publication; mention `@Cabeda` in the digest. Local runner: file/comment immediately through the allowed paths. |
+| **P0** | Data loss, auth bypass, payment error, secret exposure, or production outage. | Rank first and say so at the top of the digest. The publisher neutralizes @-mentions, so it never pings anyone. |
 | **P1** | A core journey is blocked or unreliable, or a security weakness with a plausible exploit path. | File; this is tomorrow's work. |
 | **P2** | Measurable friction, waste, or maintenance risk with a clear fix. | File, but only if it survives the bar and the daily cap. |
 | **P3** | Polish, taste, or theoretical risk. | Do **not** file. Mention in the digest only. |
 
-Confidence must be `high` or `medium`. `low` findings are dropped. Cost is `S`, `M`, or `L`; only
+Confidence must be `high` or `medium`. `low` findings are never filed as issues. Cost is `S`, `M`, or `L`; only
 `S`/`M` are filed, unless severity is `P0`.
 
 ## Daily caps
 
-- **6 issues per run**, **2 per role**. The cap is enforced by `file-issue.mjs`.
-- **1 product proposal per week.** Before filing `[Product]`, check the last 7 days for an existing
-  one; a second proposal is a digest note, not an issue.
+- **5 issues per run** (`FACTORY_DAILY_MAX_ISSUES`), highest severity then lowest cost first.
+  The cap is enforced by `file-issue.mjs` in `issue` mode; the rest are reported as deferred.
+- **1 product proposal per week.** Before proposing `product`, check the last 7 days for an
+  existing one; a second proposal is a digest note, not a finding. The publisher does not enforce this.
 - If more than the cap clears the bar, file the highest impact and list the rest in the digest as
   **deferred**, with a one-line reason.
 
-## Finding schema
+## Output contract
 
-Each subagent returns **only** a JSON object with `findings` and optional `notes`.
-Use the fields in this example; it illustrates the format, not a finding to file:
+The orchestrator writes `.factory-daily/findings.json` as `{ "results": ExpertResult[] }`, one
+result per lens that ran. The full contract, limits and sanitizing rules are in
+[docs/reference/expert-contract.md](../../../docs/reference/expert-contract.md); the validator is
+`scripts/factory/expert-result.mjs`. The legacy shape (`{ "findings": [...] }` with `role`,
+`P0`-`P3` severity and string evidence) still validates through `fromLegacyDailyFinding()`, but new
+output must use `ExpertResult`.
 
 ```json
 {
-  "findings": [
+  "results": [
     {
-      "role": "qa",
-      "severity": "P1",
-      "confidence": "high",
-      "cost": "S",
-      "pillar": "simple-to-run",
-      "title": "Keep the February game in month-end calendar subscriptions",
-      "summary": "A monthly series anchored on the 31st skips February in the calendar feed, so subscribers miss a game the app scheduled.",
-      "whyNow": "The month-end recurrence path now schedules the short-month game but the feed still skips it.",
-      "evidence": ["src/lib/calendar.ts:95 — monthly serialization must match the app's clamped recurrence"],
-      "repro": ["Subscribe to a January 31 monthly series and expand its feed through March; February is missing"],
-      "acceptance": ["A regression test expands January 31 to February 28 and March 31 in the event timezone"],
-      "tradeoffs": "Calendar client differences require care; a small serialization fix avoids asking players to correct dates manually.",
-      "blastRadius": "Calendar recurrence serialization; an incorrect rule could move subscribed games.",
-      "files": ["src/lib/calendar.ts"],
-      "autonomy": {
-        "door": "two-way",
-        "rollback": "Revert the serialization change; no persisted data or external operation needs undoing",
-        "effects": "none",
-        "decisions": []
-      },
-      "fingerprint": "qa:src/lib/calendar.ts:month-end-example"
+      "expert": "qa",
+      "source": "builtin",
+      "input": { "kind": "snapshot", "head": "<default-branch commit sha>" },
+      "status": "completed",
+      "notes": "Optional: what you checked and deliberately did not file.",
+      "findings": [
+        {
+          "id": "qa-month-end-feb",
+          "title": "Keep the February game in month-end calendar subscriptions",
+          "severity": "high",
+          "blocking": false,
+          "summary": "A monthly series anchored on the 31st skips February in the calendar feed, so subscribers miss a game the app scheduled.",
+          "evidence": [
+            { "path": "src/lib/calendar.ts", "line": 95, "quote": "monthly serialization must match the app's clamped recurrence" }
+          ],
+          "acceptance": ["A regression test expands January 31 to February 28 and March 31 in the event timezone"],
+          "fingerprint": "qa:src/lib/calendar.ts:month-end-example",
+          "confidence": "high",
+          "cost": "S",
+          "files": ["src/lib/calendar.ts"],
+          "repro": ["Subscribe to a January 31 monthly series and expand its feed through March; February is missing"],
+          "autonomy": {
+            "door": "two-way",
+            "rollback": "Revert the serialization change; no persisted data or external operation needs undoing",
+            "effects": "none",
+            "decisions": []
+          },
+          "details": [
+            { "label": "Why now", "text": "The month-end recurrence path now schedules the short-month game but the feed still skips it." },
+            { "label": "Trade-offs", "text": "Calendar client differences require care; a small serialization fix avoids asking players to correct dates manually." },
+            { "label": "Blast radius", "text": "Calendar recurrence serialization; an incorrect rule could move subscribed games." }
+          ]
+        }
+      ]
     }
-  ],
-  "notes": "Optional: what you checked and deliberately did not file."
+  ]
 }
 ```
 
-Use `role` from the eight lens IDs, `severity` P0/P1/P2, `confidence` high/medium,
-`cost` S/M/L and `pillar` simple-to-run/fun-and-engaging/management-free.
-The validator in `scripts/daily-review/file-issue.mjs` owns field lengths and caps.
-The **fingerprint** is the dedupe key: `role:file:symbol`, stable across runs. Example:
-`qa:src/lib/applyRosterChange.server.ts:rejoin-notification`.
+This example illustrates the format; it is not a finding to file. A lens that fails or finds
+nothing still returns a result: `"status": "failed"` or `"skipped"` with a `reason` and no
+findings, or `"status": "completed"` with `"findings": []`. The publisher reports a result that
+fails validation as "expert X returned invalid output" and publishes none of it.
 
-Role-specific requirements enforced by the validator:
+How the old fields map:
+
+| Old field | ExpertResult |
+|---|---|
+| `role` | `expert` (one result per lens) |
+| `severity` P0 / P1 / P2 / P3 | `critical` / `high` / `medium` / `low` |
+| `evidence: ["file:line — text"]` | `evidence: [{ path, line, quote }]`, or `{ command, output }` |
+| `acceptance`, `fingerprint`, `confidence`, `cost`, `autonomy` | unchanged |
+| `files`, `repro` | unchanged (optional; promotion reads them) |
+| `pillar`, `whyNow`, `tradeoffs`, `blastRadius`, `measurement`, `research`, `prototype` | `details: [{ label, text }]` |
+
+Every finding needs at least one evidence entry, a stable `fingerprint` (`expert:file:symbol`,
+the dedupe key), and `blocking: false` (blocking is for pull-request review). Paths are
+repo-relative with no `..`. Text is capped (title 200, summary 4000, quote 1000, 20 evidence
+entries, 50 findings per result) and sanitized: HTML comments including `<!-- factory:... -->`
+markers, control characters and live @-mentions are removed or neutralized.
+
+Role requirements the publisher enforces before filing an issue (a finding that fails them is
+deferred in the digest, not filed):
 
 - `ux`, `qa`, `security`: at least one `repro` step.
-- `tester`: the mutant or failure sequence plus the named test that should kill it.
-- `devops`: file:line binding/pin evidence plus the live variable state where it matters.
-- `sre`: at least one `measurement`.
-- `product`: at least two `research` entries and one `prototype` entry.
+- `tester`: `repro` (the mutant or failure sequence) and `acceptance` (the test that should kill it).
+- `devops`: file:line evidence, with the live variable state where it matters.
+- `sre`: a `details` entry labelled `Measurement`.
+- `product`: two `Research` details and one `Prototype` detail.
 
-For **every lens**, include `repro` steps when proposing automatic implementation;
-architecture, SRE and product findings without them can be filed but cannot be queued.
-Keep the role-specific research, prototype and measurement evidence as well.
+Include `autonomy` for each finding. Set `door` to `two-way` only when undo is one revert;
+otherwise use `one-way`. Name the rollback and any persisted or external effects; `effects:
+"none"` means no separate data, payment, token or operational undo. Put every unresolved owner
+choice in `decisions`. If reversibility is unknown, use `one-way`, explain the uncertainty in
+rollback/effects, and record the decision needed. Missing evidence is a reason to leave a finding
+unqueued, not to invent it.
 
-Include `autonomy` for each finding. Set `door` to `two-way` only when undo is one
-revert; otherwise use `one-way`. Name the rollback and any persisted or external
-effects; `effects: "none"` means no separate data, payment, token or operational
-undo. Put every unresolved owner choice in `decisions`. If reversibility is unknown,
-use `one-way`, explain the uncertainty in rollback/effects, and record the decision
-needed. Missing evidence is a reason to leave a finding unqueued, not to invent it.
-
-The trusted publisher alone applies `ready-for-agent` when `factory.json` enables
-promotion and `scripts/factory/promotion.ts` accepts the evidence: high confidence,
-cost S, reproduction, safe relative file paths, two-way door, nonempty rollback,
-no separate effects and no unresolved decisions. Protected paths remain ineligible
-even when the model claims two-way. The model returns evidence, not a label command.
+Promotion is not yours and not the publisher's. When the delivery module accepts untriaged work,
+the publisher consults `scripts/factory/promotion.ts` and only notes on the issue that the
+evidence bar is met (high confidence, cost S, reproduction, safe relative file paths, two-way
+door, nonempty rollback, no separate effects, no unresolved decisions); delivery decides. Protected
+paths remain ineligible even when the model claims two-way. The model returns evidence, not a
+label command.
 
 ## Orchestrator flow
 
@@ -154,13 +186,14 @@ even when the model claims two-way. The model returns evidence, not a label comm
 4. **Synthesise.** Merge duplicate findings across lenses. A UX + SRE finding on the same screen
    is one issue with two evidence streams, not two issues. Apply the bar and the devil's advocate
    rule. Rank by impact, then by cost.
-5. **Prepare publication.** In Actions, write the surviving `findings` array to
+5. **Prepare publication.** In Actions, write `{ "results": [...] }` (see Output contract) to
    `.factory-daily/findings.json`; the separate publisher runs `file-issue.mjs`.
-   In the local runner, pipe the JSON to `node scripts/daily-review/file-issue.mjs`.
-   Use `--comment-on-duplicate` only for genuinely new evidence. The script owns validation,
-   caps, dedupe, labels and title prefixes. Direct `gh issue create` is outside this contract.
+   In the local runner, pipe the JSON to
+   `node scripts/daily-review/file-issue.mjs --publish preview|digest|issue`.
+   The script owns validation, caps, dedupe, labels and title prefixes. Direct `gh issue create`
+   is outside this contract.
 6. **Digest.** In Actions, write `.factory-daily/digest.md` for the separate publisher.
-   In the local runner, pipe it to `digest.mjs`. Include lenses completed, proposed/filed
+   In the local runner, pipe it to `digest.mjs` with the same `--publish` value. Include lenses completed, proposed/filed
    findings, deferred work, duplicates and failures. Artifact proposals are not yet filed
    issues; claim publication only from publisher output. The digest is the human's timeline.
 7. **Stop.** No code changes. No merges. No labels beyond what the script applies.

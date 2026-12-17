@@ -1,0 +1,5 @@
+# The smallest useful configuration: review pull requests, nothing else.
+# Everything not written here comes from the Mordecai release you pin.
+version: 1
+modules:
+  pullRequestReview: {}

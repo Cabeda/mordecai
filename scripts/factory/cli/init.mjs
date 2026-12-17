@@ -1,0 +1,496 @@
+/**
+ * `mordecai init`: adopt Mordecai in one repository, one capability at a time.
+ *
+ *   mordecai init [--module pullRequestReview|dailyReview|delivery]...
+ *                 [--repo OWNER/REPO]
+ *                 [--app-id ID --key-file PATH | --create-app [--name NAME] [--organization ORG] --key-file PATH]
+ *                 [--model PROVIDER/MODEL] [--model-key-file PATH]
+ *                 [--runtime-ref TAG] [--rulesets] [--yes] [--dry-run]
+ *
+ * It verifies the GitHub App installation, creates the two protected
+ * environments, sets secrets and variables, and opens ONE adoption pull request
+ * (branch `mordecai/adopt`) with `factory.yaml` and the generated workflow.
+ * It never pushes to the default branch and never overwrites a `factory.yaml`.
+ * Re-running resumes: whatever exists is skipped.
+ *
+ * Secrets: the App key and the model key travel on stdin to `gh secret set`;
+ * FACTORY_REVIEW_KEY is generated here and never printed or stored. The only
+ * secret ever written to disk is the App PEM the user asked `--create-app`
+ * to save (mode 0600, create-only).
+ *
+ * `io` replaces every side effect that is not a `gh`/`git` call (those are
+ * stubbed through PATH in tests): output, prompts, App verification and
+ * registration, tag resolution, and the explain module.
+ */
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { parseArgs } from "node:util";
+import { loadConfig } from "../config.mjs";
+import { DELIVERY_LABELS, FACTORY_ENVIRONMENTS, bootstrapMigrationSteps } from "../doctor.mjs";
+import { parseSimpleYaml } from "../factory-yaml.mjs";
+import { appPermissions, normalizeConfig } from "../modules.mjs";
+import { RELEASE_DEFAULTS } from "../release-defaults.mjs";
+import * as enrollment from "../onboarding/enrollment.mjs";
+import { registerApp } from "../onboarding/github-app.mjs";
+import { DEFAULT_REPOSITORY, GITHUB_WORKFLOW_PATH } from "../sync/generate.mjs";
+import { main as sync } from "../sync/cli.mjs";
+
+export const INIT_MODULES = ["pullRequestReview", "dailyReview", "delivery"];
+export const ADOPTION_BRANCH = "mordecai/adopt";
+
+const MODULE_CHOICES = [
+  ["pullRequestReview", "review pull requests"],
+  ["dailyReview", "review the codebase daily"],
+  ["delivery", "deliver approved issues"],
+];
+
+const USAGE = `Usage: mordecai init [options]
+
+  --module NAME            pullRequestReview, dailyReview or delivery (repeatable)
+  --repo OWNER/REPO        default: the repository \`gh repo view\` reports
+  --app-id ID              use an existing GitHub App ...
+  --key-file PATH          ... with this private key (also where --create-app saves the new key)
+  --create-app             register a new App with only the chosen modules' permissions
+    --name NAME            App name (default: Mordecai)
+    --organization ORG     register it under an organization
+  --model PROVIDER/MODEL   default: ${RELEASE_DEFAULTS.runtime.modelChain[0]}
+  --model-key-file PATH    the model provider key; read from a file, never from a flag
+  --runtime-ref TAG        Mordecai release to pin (default: this package's version)
+  --rulesets               delivery only: also create the delivery rulesets
+  --yes                    do not ask for confirmation
+  --dry-run                print the plan and the pull request body; change nothing
+`;
+
+class UsageError extends Error {}
+
+export function parseInitArgs(argv) {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv, allowPositionals: false,
+      options: {
+        module: { type: "string", multiple: true }, repo: { type: "string" },
+        "app-id": { type: "string" }, "key-file": { type: "string" }, "create-app": { type: "boolean" },
+        name: { type: "string" }, organization: { type: "string" },
+        model: { type: "string" }, "model-key-file": { type: "string" }, "runtime-ref": { type: "string" },
+        rulesets: { type: "boolean" }, yes: { type: "boolean" }, "dry-run": { type: "boolean" }, help: { type: "boolean" },
+      },
+    });
+  } catch (error) {
+    throw new UsageError(error.message);
+  }
+  const v = parsed.values;
+  const options = {
+    modules: [...new Set(v.module ?? [])], repo: v.repo, appId: v["app-id"], keyFile: v["key-file"],
+    createApp: v["create-app"] === true, name: v.name, organization: v.organization, model: v.model,
+    modelKeyFile: v["model-key-file"], runtimeRef: v["runtime-ref"], rulesets: v.rulesets === true,
+    yes: v.yes === true, dryRun: v["dry-run"] === true, help: v.help === true,
+  };
+  for (const name of options.modules) {
+    if (!INIT_MODULES.includes(name)) throw new UsageError(`Unknown module "${name}" (want ${INIT_MODULES.join(", ")})`);
+  }
+  if (options.repo !== undefined && !/^[\w-]+\/[\w.-]+$/.test(options.repo)) throw new UsageError("Specify the repository as OWNER/REPO");
+  if (options.appId !== undefined && !/^\d+$/.test(options.appId)) throw new UsageError("--app-id is the numeric GitHub App ID");
+  if (options.appId && options.createApp) throw new UsageError("Use either --app-id or --create-app, not both");
+  if ((options.name || options.organization) && !options.createApp) throw new UsageError("--name and --organization only apply with --create-app");
+  if (options.runtimeRef !== undefined && !/^[A-Za-z0-9._-]+$/.test(options.runtimeRef)) throw new UsageError("--runtime-ref is not a valid tag");
+  if (options.rulesets && options.modules.length && !options.modules.includes("delivery")) {
+    throw new UsageError("--rulesets only applies to the delivery module");
+  }
+  return options;
+}
+
+// ---- the plan: pure, offline ----
+
+export function modulesYaml(names) {
+  return `version: 1\nmodules:\n${names.map((name) => `  ${name}: {}`).join("\n")}\n`;
+}
+
+function packageRef() {
+  const manifest = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8"));
+  return `v${manifest.version}`;
+}
+
+/** Everything `init` would do, without doing it. Throws on an unusable module or model. */
+export function buildPlan({ repo, modules, model = RELEASE_DEFAULTS.runtime.modelChain[0], runtimeRef = packageRef(), rulesets = false }) {
+  if (!modules.length) throw new UsageError("Choose at least one module");
+  modules = INIT_MODULES.filter((name) => modules.includes(name));
+  const yaml = modulesYaml(modules);
+  const config = normalizeConfig(parseSimpleYaml(yaml));
+  const delivery = modules.includes("delivery");
+  return {
+    repo, modules: [...modules], model, runtimeRef, factoryYaml: yaml,
+    permissions: appPermissions(config.modules),
+    environments: [...FACTORY_ENVIRONMENTS],
+    secrets: { "factory-publish": ["FACTORY_APP_KEY", "FACTORY_REVIEW_KEY"], "factory-model": [enrollment.providerSecret(model)] },
+    variables: ["FACTORY_APP_ID", "FACTORY_APP_SLUG", "FACTORY_MODEL", "FACTORY_RUNTIME_SHA", "FACTORY_OWNER", "FACTORY_PAUSED=true"],
+    labels: delivery ? [...DELIVERY_LABELS] : [],
+    rulesets: delivery && rulesets,
+    files: ["factory.yaml", GITHUB_WORKFLOW_PATH],
+    branch: ADOPTION_BRANCH,
+  };
+}
+
+const list = (values) => values.join(", ");
+const permissionList = (permissions) => Object.entries(permissions).map(([scope, level]) => `${scope}:${level}`);
+
+function fallbackSummary(plan) {
+  return [`Mordecai ${plan.runtimeRef}`, ...plan.modules.map((name) => `${name}  enabled (release defaults)`),
+    `GitHub App permissions: ${list(permissionList(plan.permissions))}`].join("\n") + "\n";
+}
+
+/** The `explain` output for the planned configuration; a short summary when explain is unavailable. */
+export async function explainPlan(plan, io = {}, app = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "mordecai-init-"));
+  try {
+    writeFileSync(join(directory, "factory.yaml"), plan.factoryYaml);
+    const env = app.slug ? { FACTORY_APP_SLUG: app.slug } : {};
+    const config = loadConfig(directory, env);
+    const module = await (io.explain ?? (() => import("./explain.mjs")))();
+    return module.explain(config, { release: plan.runtimeRef, appId: app.id, appSlug: app.slug });
+  } catch {
+    return fallbackSummary(plan);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** The adoption pull request body. `checks`: names, [] for none found, undefined when not looked up. */
+export function adoptionBody(plan, explainText, checks) {
+  const lines = [
+    `## Adopt Mordecai: ${list(plan.modules)}`, "",
+    "This pull request adds the two files Mordecai needs. Nothing runs until it is merged, and the",
+    "repository stays paused (`FACTORY_PAUSED=true`) until you run `mordecai try`.", "",
+    "### What Mordecai will do", "", "```text", explainText.trimEnd(), "```", "",
+    "### Files in this pull request", "",
+    "- `factory.yaml`: the modules above and nothing else; every other value comes from the pinned release.",
+    `- \`${GITHUB_WORKFLOW_PATH}\`: generated by \`mordecai sync\` and pinned to Mordecai ${plan.runtimeRef}. Do not edit it; \`mordecai sync --check\` reports drift.`, "",
+    "### Already configured in the repository settings (not in this diff)", "",
+    `- Environments: ${list(plan.environments)} (default branch only)`,
+    `- Secrets, by name: ${Object.entries(plan.secrets).map(([env, names]) => `${env}: ${list(names)}`).join("; ")}`,
+    `- Variables: ${list(plan.variables)}`,
+    `- GitHub App permissions requested: ${list(permissionList(plan.permissions))}`, "",
+  ];
+  if (plan.modules.includes("delivery")) {
+    lines.push("### Delivery: required checks", "");
+    if (checks === undefined) lines.push("The repository's CI check names are read from the latest default-branch commit when init applies this plan.");
+    else if (checks.length) lines.push("Checks found on the latest default-branch commit:", ...checks.map((name) => `- ${name}`));
+    else lines.push("no CI checks found — configure them before enabling delivery");
+    lines.push("");
+  }
+  lines.push("### After merging", "", `Run \`mordecai try --module ${plan.modules[0]}\` to see Mordecai work on your repository.`);
+  return `${lines.join("\n")}\n`;
+}
+
+export function renderPlan(plan, body, { dryRun = true } = {}) {
+  return [
+    dryRun ? `mordecai init (dry run) for ${plan.repo}: nothing was changed.` : `mordecai init will set up ${plan.repo}:`, "",
+    `Modules: ${list(plan.modules)}`,
+    `GitHub App permissions requested: ${list(permissionList(plan.permissions))}`,
+    `Model: ${plan.model} (key stored as ${plan.secrets["factory-model"][0]})`,
+    `Environments: ${list(plan.environments)}`,
+    ...Object.entries(plan.secrets).map(([env, names]) =>
+      `Secrets in ${env}: ${list(names)}${env === "factory-publish" ? " (FACTORY_REVIEW_KEY is generated and never shown)" : ""}`),
+    `Variables: ${list(plan.variables)}`,
+    ...(plan.labels.length ? [`Labels: ${list(plan.labels)}`] : []),
+    ...(plan.rulesets ? ["Rulesets: Mordecai owner updates, Mordecai required checks"] : []),
+    `Branch ${plan.branch} and one pull request with these files:`,
+    ...plan.files.map((file) => `  ${file}`),
+    "", "Pull request body:", "-----", body.trimEnd(), "-----", "",
+  ].join("\n");
+}
+
+// ---- side effects ----
+
+function makePrompter(io) {
+  if (io.ask) return { interactive: io.interactive ?? true, ask: io.ask, close() {} };
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  let readline;
+  return {
+    interactive,
+    async ask(question) {
+      readline ??= createInterface({ input: process.stdin, output: process.stdout });
+      return (await readline.question(question)).trim();
+    },
+    close() { readline?.close(); },
+  };
+}
+
+function defaultRepository() {
+  try {
+    return JSON.parse(enrollment.gh(["repo", "view", "--json", "nameWithOwner"])).nameWithOwner;
+  } catch {
+    throw new UsageError("Could not detect the repository; pass --repo OWNER/REPO");
+  }
+}
+
+/** The commit a release tag points at; a read-only `git ls-remote`. */
+export function resolveRuntimeSha(ref, repository = DEFAULT_REPOSITORY) {
+  for (const name of [`refs/tags/${ref}^{}`, `refs/tags/${ref}`]) {
+    let output;
+    try {
+      output = execFileSync("git", ["ls-remote", `https://github.com/${repository}`, name], { encoding: "utf8", timeout: 30_000 });
+    } catch (error) {
+      throw new Error(`Could not resolve ${ref}: ${error.stderr?.toString("utf8").trim() || error.message}`);
+    }
+    const hit = output.split("\n").map((line) => line.split("\t")).find(([sha, found]) => /^[a-f0-9]{40}$/.test(sha ?? "") && found === name);
+    if (hit) return hit[0];
+  }
+  throw new Error(`Mordecai release ${ref} was not found in ${repository}`);
+}
+
+function readSecretFile(path, what) {
+  if (!existsSync(path)) throw new UsageError(`${what} file not found: ${path}`);
+  const value = readFileSync(path, "utf8");
+  if (!value.trim()) throw new UsageError(`${what} file is empty: ${path}`);
+  return value;
+}
+
+function environmentExists(repo, env) {
+  try {
+    enrollment.api(enrollment.repoPath(repo, `environments/${env}`));
+    return true;
+  } catch (error) {
+    if (/HTTP 404\b/.test(error.message)) return false;
+    throw error;
+  }
+}
+
+function environmentSecrets(repo, env) {
+  try {
+    return enrollment.secrets(repo, env);
+  } catch {
+    return new Set(); // the environment does not exist yet
+  }
+}
+
+/** Names of the CI checks on the latest default-branch commit. */
+function ciChecks(repo, branch) {
+  const head = enrollment.api(enrollment.repoPath(repo, `branches/${encodeURIComponent(branch)}`)).commit.sha;
+  const runs = enrollment.api(enrollment.repoPath(repo, `commits/${head}/check-runs?per_page=100`)).check_runs ?? [];
+  return [...new Set(runs.map(({ name }) => name))].sort();
+}
+
+function openAdoptionPullRequest(repo) {
+  const open = JSON.parse(enrollment.gh(["pr", "list", "--repo", repo, "--state", "open", "--head", ADOPTION_BRANCH, "--json", "url"]));
+  return open[0]?.url ?? null;
+}
+
+async function createAdoptionPullRequest({ repo, branch, plan, writeConfig, sha, app, io, checks }) {
+  const directory = mkdtempSync(join(tmpdir(), "mordecai-init-"));
+  const cwd = join(directory, "consumer");
+  try {
+    enrollment.gh(["repo", "clone", repo, cwd, "--", "--branch", branch]);
+    enrollment.git(cwd, ["switch", "--create", ADOPTION_BRANCH]);
+    if (writeConfig) writeFileSync(join(cwd, "factory.yaml"), plan.factoryYaml, { flag: "wx" });
+    let diagnostics = "";
+    const code = await sync(["--forge", "github", "--sha", sha], {
+      cwd, stdout: () => {}, stderr: (text) => { diagnostics += text; }, packageTag: () => plan.runtimeRef,
+      git: () => ({ status: 1, stdout: "", stderr: "offline" }),
+    });
+    if (code !== 0) throw new Error(`mordecai sync failed: ${diagnostics.trim().split("\n")[0]}`);
+    enrollment.git(cwd, ["add", "--", "factory.yaml", GITHUB_WORKFLOW_PATH]);
+    if (!enrollment.git(cwd, ["status", "--porcelain"])) return null;
+    let identity = [];
+    try { enrollment.git(cwd, ["config", "user.email"]); }
+    catch { identity = ["-c", "user.name=Mordecai", "-c", "user.email=mordecai@users.noreply.github.com"]; }
+    const title = `Adopt Mordecai: ${list(plan.modules)}`;
+    enrollment.git(cwd, [...identity, "commit", "-m", title]);
+    const ref = `refs/heads/${ADOPTION_BRANCH}`;
+    if (enrollment.git(cwd, ["ls-remote", "--heads", "origin", ref])) {
+      enrollment.git(cwd, ["fetch", "origin", ref]);
+      if (enrollment.git(cwd, ["rev-parse", "FETCH_HEAD^{tree}"]) !== enrollment.git(cwd, ["rev-parse", "HEAD^{tree}"])) {
+        throw new Error(`An existing ${ADOPTION_BRANCH} branch has different content; review or delete it, then re-run`);
+      }
+    } else {
+      enrollment.git(cwd, ["push", "origin", `HEAD:${ref}`]);
+    }
+    const explainText = await explainPlan(plan, io, app);
+    const bodyFile = join(directory, "body.md");
+    writeFileSync(bodyFile, adoptionBody(plan, explainText, checks));
+    return enrollment.gh(["pr", "create", "--repo", repo, "--base", branch, "--head", ADOPTION_BRANCH, "--title", title, "--body-file", bodyFile]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function chooseModules(options, prompter) {
+  if (options.modules.length) return options.modules;
+  if (!prompter.interactive) throw new UsageError("Choose what Mordecai should do: pass --module pullRequestReview|dailyReview|delivery");
+  const menu = MODULE_CHOICES.map(([, label], index) => `  ${index + 1}. ${label}`).join("\n");
+  const answer = await prompter.ask(`What should Mordecai do first?\n${menu}\nChoose one or more numbers (comma separated): `);
+  const chosen = answer.split(/[\s,]+/).filter(Boolean).map((entry) => MODULE_CHOICES[Number(entry) - 1]?.[0]);
+  if (!chosen.length || chosen.includes(undefined)) throw new UsageError("Choose one or more of the listed numbers");
+  return [...new Set(chosen)];
+}
+
+/** Resolves the App to use, creating it when asked. Returns { app, key } (key null when resuming). */
+async function resolveApp({ options, prompter, plan, repo, out, warn, io, current, publishSecrets }) {
+  const verify = io.verifyApp ?? enrollment.enrollmentApp;
+  let { appId, keyFile } = options;
+  if (!appId && !options.createApp && current.FACTORY_APP_ID && current.FACTORY_APP_SLUG && publishSecrets.has("FACTORY_APP_KEY")) {
+    out(`Using the App already configured for ${repo} (id ${current.FACTORY_APP_ID}).\n`);
+    return { app: { id: Number(current.FACTORY_APP_ID), slug: current.FACTORY_APP_SLUG }, key: null };
+  }
+  let create = options.createApp;
+  if (!appId && !create) {
+    if (!prompter.interactive) throw new UsageError("Connect a GitHub App: pass --app-id ID --key-file PATH, or --create-app --key-file PATH");
+    create = /^n/i.test(await prompter.ask("Use an existing GitHub App? [Y/n] ")) === true;
+    if (!create) appId = await prompter.ask("App ID: ");
+  }
+  if (!keyFile) {
+    if (!prompter.interactive) throw new UsageError("Pass --key-file PATH (the App private key)");
+    keyFile = await prompter.ask(create ? "Where should the new App key be saved? " : "Path to the App private key (.pem): ");
+  }
+  if (create) {
+    const name = options.name ?? "Mordecai";
+    out(`Registering a GitHub App with only: ${list(permissionList(plan.permissions))}\n`);
+    const created = await (io.registerApp ?? registerApp)({ name, organization: options.organization, keyFile, permissions: plan.permissions });
+    out(`The App key was saved to ${keyFile}. Keep it private and out of the repository.\n`);
+    out(`Install the App on ${repo} only (Only select repositories): ${created.url}\n`);
+    if (!prompter.interactive) {
+      out(`Then re-run: mordecai init --repo ${repo} ${plan.modules.map((name) => `--module ${name}`).join(" ")} --app-id ${created.id} --key-file ${keyFile}\n`);
+      return null;
+    }
+    await prompter.ask("Press Enter once the App is installed on the repository. ");
+    appId = String(created.id);
+  }
+  const key = readSecretFile(keyFile, "App key");
+  const app = await verify(repo, appId, key, plan.permissions, warn);
+  return { app, key };
+}
+
+function reportStep(out, label, done) {
+  out(`  ${done ? "+" : "="} ${label}${done ? "" : " (already present)"}\n`);
+}
+
+/** @returns {Promise<number>} exit code */
+export async function main(argv, io = {}) {
+  const out = io.stdout ?? ((text) => process.stdout.write(text));
+  const err = io.stderr ?? ((text) => process.stderr.write(text));
+  const warn = (text) => err(`warning: ${text}\n`);
+  const prompter = makePrompter(io);
+  try {
+    const options = parseInitArgs(argv);
+    if (options.help) { out(USAGE); return 0; }
+    const modules = await chooseModules(options, prompter);
+    const repo = options.repo ?? (io.defaultRepo ?? defaultRepository)();
+    const plan = buildPlan({ repo, modules, model: options.model, runtimeRef: options.runtimeRef, rulesets: options.rulesets });
+
+    if (options.dryRun) {
+      const explainText = await explainPlan(plan, io);
+      out(renderPlan(plan, adoptionBody(plan, explainText)));
+      return 0;
+    }
+
+    // Reads first: nothing is changed until the repository, App and inputs check out.
+    const info = enrollment.api(`repos/${repo}`);
+    if (!info.permissions?.admin || info.archived) {
+      throw new Error(`${repo} requires an owner-authenticated gh session with admin access and an active repository`);
+    }
+    const branch = info.default_branch;
+    const existingYaml = enrollment.fileContent(repo, "factory.yaml", branch);
+    let writeConfig = true;
+    if (existingYaml !== null) {
+      const existing = parseSimpleYaml(existingYaml);
+      if (existing?.version !== 1) {
+        err(`${repo} has a legacy factory.yaml. init never overwrites it; run \`mordecai sync --migrate\` to move to the module configuration.\n`);
+        return 1;
+      }
+      const missing = plan.modules.filter((name) => !existing.modules || !Object.hasOwn(existing.modules, name) || existing.modules[name] === null);
+      if (missing.length) {
+        err(`${repo} already has a factory.yaml that does not enable ${list(missing)}. Add it under modules, then run \`mordecai sync\`.\n`);
+        return 1;
+      }
+      writeConfig = false;
+    }
+    const adoptionUrl = openAdoptionPullRequest(repo);
+    const bootstrap = enrollment.bootstrapFindings(repo);
+    if (bootstrap) warn(`\n${bootstrapMigrationSteps(bootstrap, repo).join("\n")}\n`);
+    const current = enrollment.variables(repo);
+    if (current.FACTORY_PAUSED === "false") throw new Error(`Pause ${repo} (FACTORY_PAUSED=true) before changing its setup`);
+    const publishSecrets = environmentSecrets(repo, "factory-publish");
+    const modelSecrets = environmentSecrets(repo, "factory-model");
+    const modelSecret = plan.secrets["factory-model"][0];
+    if (["FACTORY_APP_KEY", "FACTORY_IDENTITIES", "FACTORY_REVIEW_KEY"].some((name) => modelSecrets.has(name)) ||
+        ["OPENCODE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"].some((name) => publishSecrets.has(name))) {
+      throw new Error(`${repo} has credentials in the wrong environment`);
+    }
+    let modelKey;
+    if (!modelSecrets.has(modelSecret)) {
+      let path = options.modelKeyFile;
+      if (!path && prompter.interactive) path = await prompter.ask(`Path to a file holding the ${modelSecret} model key: `);
+      if (!path) throw new UsageError(`Pass --model-key-file PATH (the ${modelSecret} model key)`);
+      modelKey = readSecretFile(path, "Model key").trim();
+    }
+    const owner = enrollment.api("user").login;
+    const sha = current.FACTORY_RUNTIME_SHA || await (io.resolveRuntimeSha ?? resolveRuntimeSha)(plan.runtimeRef);
+
+    const connected = await resolveApp({ options, prompter, plan, repo, out, warn, io, current, publishSecrets });
+    if (!connected) return 0;
+    const { app, key } = connected;
+    if (key === null && !current.FACTORY_APP_ID) throw new Error("No App is configured");
+
+    if (!options.yes && prompter.interactive) {
+      const explainText = await explainPlan(plan, io, app);
+      out(renderPlan(plan, adoptionBody(plan, explainText), { dryRun: false }));
+      if (!/^y/i.test(await prompter.ask("Apply this plan? [y/N] "))) { out("Nothing was changed.\n"); return 0; }
+    }
+
+    out(`Setting up ${repo}:\n`);
+    for (const env of plan.environments) {
+      const existed = environmentExists(repo, env);
+      enrollment.ensureEnvironment(repo, env, branch);
+      reportStep(out, `environment ${env}`, !existed);
+    }
+    if (key !== null) reportStep(out, "secret FACTORY_APP_KEY", enrollment.putSecret(repo, "FACTORY_APP_KEY", "factory-publish", key));
+    reportStep(out, "secret FACTORY_REVIEW_KEY",
+      enrollment.putSecret(repo, "FACTORY_REVIEW_KEY", "factory-publish", () => randomBytes(32).toString("hex")));
+    if (modelKey !== undefined) reportStep(out, `secret ${modelSecret}`, enrollment.putSecret(repo, modelSecret, "factory-model", modelKey));
+    const wanted = {
+      FACTORY_APP_ID: String(app.id), FACTORY_APP_SLUG: app.slug, FACTORY_MODEL: plan.model,
+      FACTORY_RUNTIME_SHA: sha, FACTORY_OWNER: owner, FACTORY_PAUSED: "true",
+    };
+    for (const [name, value] of Object.entries(wanted)) {
+      if (current[name] === undefined) {
+        enrollment.setVariable(repo, name, value);
+        reportStep(out, `variable ${name}`, true);
+      } else if (current[name] !== value && ["FACTORY_APP_ID", "FACTORY_APP_SLUG", "FACTORY_OWNER"].includes(name)) {
+        throw new Error(`${repo} already has a different ${name}`);
+      } else {
+        reportStep(out, `variable ${name}`, false);
+      }
+    }
+    if (plan.labels.length) {
+      enrollment.ensureLabels(repo);
+      out("  = delivery labels (created when missing)\n");
+    }
+    if (plan.rulesets) {
+      enrollment.ensureRules(repo, enrollment.api("user").id, app.id, true);
+      out("  = delivery rulesets (created when missing)\n");
+    }
+
+    let url = adoptionUrl;
+    if (url) {
+      out(`The adoption pull request is already open: ${url}\n`);
+    } else {
+      const checks = plan.modules.includes("delivery") ? ciChecks(repo, branch) : undefined;
+      url = await createAdoptionPullRequest({ repo, branch, plan, writeConfig, sha, app, io, checks });
+      out(url ? `Opened the adoption pull request: ${url}\n` : "factory.yaml and the generated workflow already match the default branch; nothing to adopt.\n");
+    }
+    out(`The repository is paused. Review and merge the adoption pull request, then run \`mordecai try --repo ${repo}\`.\n`);
+    return 0;
+  } catch (error) {
+    err(`mordecai init: ${error instanceof Error ? error.message : String(error)}\n`);
+    if (error instanceof UsageError) err(`\n${USAGE}`);
+    return error instanceof UsageError ? 2 : 1;
+  } finally {
+    prompter.close();
+  }
+}
+
+export default main;

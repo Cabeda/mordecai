@@ -20,6 +20,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { blockedLabel, loadConfig } from "./config.mjs";
+import { dispatchTarget } from "./dispatch.mjs";
 import {
   buildReadinessLedger, fetchIssueInput,
   type AdmissionEvidence, type GhRunner, type IssueLedgerInput, type LedgerRecord,
@@ -303,8 +304,12 @@ export function fetchAssembledIssue(
   let runs: RawRun[] = [];
   let runsKnown = true;
   try {
-    const listed = gh(["run", "list", "--repo", repo, "--workflow", "factory-issue.yml", "--limit", "100",
-      "--json", "databaseId,createdAt"]) as Array<{ databaseId: number; createdAt: string }>;
+    // Consumer mode: the caller workflow serves every job, so list its runs
+    // and keep the ones titled for this job.
+    const target = dispatchTarget("factory-issue.yml");
+    const raw = gh(["run", "list", "--repo", repo, "--workflow", target.workflow, "--limit", "100",
+      "--json", target.runName ? "databaseId,createdAt,displayTitle" : "databaseId,createdAt"]) as Array<{ databaseId: number; createdAt: string; displayTitle?: string }>;
+    const listed = target.runName ? raw.filter((r) => r.displayTitle === target.runName) : raw;
     const wanted = new Set((base.attempts ?? []).map((a) => a.runId));
     const listedIds = new Set(listed.map((r) => String(r.databaseId)));
     // A wanted attempt whose run fell out of the fetched window is a named

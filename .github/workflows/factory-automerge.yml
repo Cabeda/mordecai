@@ -35,6 +35,32 @@ on:
         required: false
         type: boolean
         default: true
+  # Called from a generated consumer workflow; same input, same safe default.
+  workflow_call:
+    inputs:
+      dry-run:
+        description: "Report eligibility without arming auto-merge"
+        required: false
+        type: boolean
+        default: true
+      # Set together by a generated caller to its own pin: the runtime is
+      # materialized from runtime-repository at runtime-ref. Empty (direct
+      # runs): Cabeda/mordecai at FACTORY_RUNTIME_SHA, as before.
+      runtime-repository:
+        description: "Repository the runtime is materialized from (owner/name). Empty: Cabeda/mordecai."
+        required: false
+        type: string
+        default: ""
+      runtime-ref:
+        description: "Full commit SHA of the runtime. Empty: vars.FACTORY_RUNTIME_SHA."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      FACTORY_APP_KEY:
+        required: false
+      FACTORY_IDENTITIES:
+        required: false
 
 # Reads the PR list and comments. No `contents`, so it cannot push to any branch.
 permissions:
@@ -75,13 +101,24 @@ jobs:
 
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep Cabeda/mordecai at the variable.
+          repository: ${{ inputs.runtime-repository || 'Cabeda/mordecai' }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
+      # A role whose module factory.yaml does not enable has no permissions,
+      # and the token action refuses to mint for it. Skip its work instead of
+      # failing. A runtime pin older than this check prints nothing, so the
+      # job runs as it did before (`!= 'false'`).
+      - name: Skip a role factory.yaml leaves disabled
+        id: role
+        run: node scripts/factory/role-permissions.mjs enabled merger
 
       - name: Mint an installation token for our App
         id: app-token
+        if: steps.role.outputs.enabled != 'false'
         uses: Cabeda/mordecai/.github/actions/factory-token@v1
         with:
           role: merger
@@ -93,8 +130,14 @@ jobs:
       # resolves through pnpm's hidden hoist. Node 24 strips the types itself,
       # and this matches scripts/factory/attempt.ts.
       - name: Arm auto-merge on eligible dependency bumps
+        if: steps.role.outputs.enabled != 'false'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          DRY_RUN: ${{ inputs.dry-run == 'true' }}
+          # `inputs.dry-run` is a boolean on dispatch and on call; comparing it
+          # with the string 'true' was always false, so a dry-run dispatch armed
+          # auto-merge. A schedule has no inputs (null): it arms, as it always
+          # has. The string form is accepted too, so a stringly caller cannot
+          # turn a dry run into a live one.
+          DRY_RUN: ${{ (inputs.dry-run == true || inputs.dry-run == 'true') && 'true' || 'false' }}
         run: node scripts/factory/automerge-run.ts

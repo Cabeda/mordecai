@@ -4,142 +4,104 @@
 
 # Mordecai
 
-**Mordecai is an autonomous Delivery Factory runtime that turns a labelled GitHub Issue into a reviewed, gated pull request — and merges the reversible ones itself.**
+Mordecai reviews pull requests, scans your codebase on a schedule, and delivers approved issues as reviewed pull requests. You turn on one capability at a time with a few lines in `factory.yaml`.
 
-Named for Dungeon Crawler Carl's guildmaster: the trainer who knows the System's
-rules and keeps the party pointed at the next floor.
+Mordecai merges nothing on its own unless you set `delivery.merge: twoWayDoors`. Maintainers keep every merge by default.
 
-## Quick start — autonomous in under 5 minutes
+Named for Dungeon Crawler Carl's guildmaster: the trainer who knows the System's rules and keeps the party pointed at the next floor.
 
-You need: a GitHub repo you administer, [`gh`](https://cli.github.com/) signed
-in (`gh auth login`), Node ≥ 18, and an OpenCode (Go/Zen) API key.
+## Requirements
 
-### 1. Run the one-command setup
+- Node.js 24 or later.
+- [`gh`](https://cli.github.com/), signed in as an administrator of the repository (`gh auth login`).
+- A GitHub App. `mordecai init` can create one for you or use one you already have. See [Connect a GitHub App](docs/how-to/connect-a-github-app.md).
+- A model provider key. The default model chain uses OpenCode (`OPENCODE_API_KEY`). OpenAI and Anthropic keys also work.
 
-From your consumer repo's checkout:
+## Three journeys
 
-```sh
-bash <(curl -fsSL https://raw.githubusercontent.com/Cabeda/mordecai/v1/scripts/bootstrap.sh)
-```
+Run the commands from any directory. Mordecai asks `gh` for the repository, or you pass `--repo OWNER/REPO`. Each journey ends with `mordecai try`, which shows Mordecai working on your repository.
 
-This does everything scriptable for the **minimum master bot** (one GitHub App
-shared by all roles):
+### Review pull requests
 
-- copies the `factory: *` workflow templates + trusted-events policy (existing
-  files are never overwritten),
-- opens GitHub's App-registration page and prints the exact values to paste —
-  **this is the only step only you can do**, because GitHub requires your
-  browser session: name it `<repo>-factory`, disable the webhook, install it
-  on this repo only, and grant Contents / Pull requests / Issues / Checks /
-  Discussions `read+write` and Actions `read` (nothing else),
-- captures the App ID + downloaded `.pem`, verifies the ID/key pair against
-  GitHub, and sets `FACTORY_APP_ID`, `FACTORY_APP_KEY`, `FACTORY_REVIEW_KEY`,
-  `FACTORY_MODEL` and `FACTORY_OWNER` (via `gh`),
-- writes `factory.yaml` from [`examples/dotfiles.factory.yaml`](examples/dotfiles.factory.yaml)
-  with your bot's login and your owner filled in,
-- generates a minimal consumer `scripts/factory/gate.sh` (Gate 1) from your
-  detected test command (`npm test` / `pytest` / `go test` / …) and links the
-  remaining runtime scripts beside it,
-- creates the labels (`ready-for-agent`, `factory:review`, `factory:blocked`,
-  `factory:explored`, `needs-human`), smoke-tests the config, commits and
-  pushes the adoption files to the default branch, applies the
-  trusted-events policy, creates the `Factory` branch ruleset (PR required,
-  `Factory Review` check bound to your App, zero native approvals), and
-  dispatches the `factory: setup check` workflow.
+1. `mordecai init --module pullRequestReview` connects the App, sets up the repository, and opens one adoption pull request with two files.
+2. Review and merge that pull request.
+3. `mordecai try` reviews one open pull request and prints the link to the run.
 
-It is idempotent — re-running it resumes wherever a previous run stopped, and
-`MORDECAI_NO_PUSH=1` skips the commit/push/activation half if you want to
-review the files first.
+Tutorial: [Review your first pull request](docs/tutorials/review-your-first-pull-request.md).
 
-### 2. Flip the pause switch (after the check is green)
+### Review the codebase daily
 
-Setup runs paused on purpose (`FACTORY_PAUSED=true`). Once the
-`factory: setup check` run is green:
+1. Add `dailyReview: {}` under `modules` in `factory.yaml`.
+2. `mordecai sync` regenerates the workflow. Commit both files in a pull request.
+3. `mordecai try --module dailyReview` runs the review once in preview mode. Nothing is written to GitHub.
 
-```sh
-gh variable set FACTORY_PAUSED --body false
-```
+Tutorial: [Add a daily review](docs/tutorials/add-a-daily-review.md).
 
-### 3. Watch it work
+### Deliver issues
 
-Open an Issue, label it `ready-for-agent`. Mordecai implements it on a
-`factory/*` branch, Gate 1 + CI run, the Reviewer publishes a signed
-verdict, and the merge gate merges **two-way-door** changes (undo = one
-revert) itself. One-way doors — migrations, auth, workflows, dependencies,
-deploy config — stop at `needs-human` for you; exhausted budgets stop at
-`factory:blocked` with the evidence attached. Pause everything any time with
-`gh variable set FACTORY_PAUSED --body true`.
+1. `mordecai init --module delivery` adds the delivery module, its labels, and the adoption pull request.
+2. Run `mordecai setup`, wait for it to pass, and activate one pilot issue with `mordecai try --module delivery --setup-run RUN_ID`.
+3. Add the `ready-for-agent` label to the pilot issue. Mordecai opens a pull request on a `factory/*` branch.
 
-Full operating manual: [`docs/factory/master-bot.md`](docs/factory/master-bot.md)
-(split roles into separate bots, operations/recovery, owner decisions) and
-[`docs/factory/portability.md`](docs/factory/portability.md) (the extraction
-contract).
+Tutorial: [Deliver your first issue](docs/tutorials/deliver-your-first-issue.md). Delivery activation has a current limitation; the tutorial describes it.
 
-## How it works
+## What each installation does and does not do
 
-```
-ready-for-agent Issue
-  → Factory: reproduce, implement, Gate 1, open PR
-  → CI (Gate 2) + independent Reviewer (signed verdict on the exact head)
-  → findings or red CI: Fixer repairs on the same branch (bounded rounds)
-  → Merge gate: green + approved + two-way door → merged by Mordecai
-  → anything else → needs-human / factory:blocked, with evidence
-```
+| Module | It does | It does not |
+|---|---|---|
+| `pullRequestReview` | Posts one signed review comment and a `Factory Review` check on each pull request from a branch in your repository. | Merge, push, label, or review fork pull requests. |
+| `dailyReview` | Runs experts over the default branch on a schedule and publishes a preview, a digest issue, or one issue per finding. | Queue anything for delivery. It never adds `ready-for-agent`. |
+| `delivery` | Implements issues you offer, repairs red checks, and asks for your decision when it reaches a limit. | Merge. With `merge: manual` (the default) a maintainer merges every pull request. With `merge: twoWayDoors`, Mordecai merges only changes that are green, reviewed on the exact head, and touch no one-way door. |
+| `operations` | Probes one health URL and reports, or restarts the named apps once. | Roll back, scale, or migrate. |
 
-Every role is an event or a cron; GitHub holds all the state (labels and
-comments), so a run can die mid-flight and the next one reads the truth from
-the repo. Roles (orchestrator, implementer, repairer, integrator, reviewer,
-merger, janitor, operator, sweeper) are primary agents in `.opencode/agents/`,
-each minting a short-lived, permission-subset token for its identity — the
-model never sees a publication key.
+Run `mordecai explain` at any time. It prints what will run, when, with which identity, what it can publish, and who merges. It needs no credentials.
 
-## Reference
+## Existing installs
 
-- **Layout** — `scripts/factory/` orchestration (admission, attempt/repair,
-  reviewer signing + trusted publish, merge gate, operations) including the
-  provider-agnostic model chain (`model-chain.mjs`) and the declarative config
-  loader (`config.mjs`, `factory-yaml.mjs`); `.github/workflows/factory-*.yml`
-  + `.github/actions/factory-token/` + `factory-runtime/` are the GitHub
-  Actions entry points consumers adopt; `.opencode/` agents/prompts/skills;
-  `docs/factory/` the manual; `examples/` ready consumer policies
-  (`convocados.factory.yaml` live, `dotfiles.factory.yaml` no-deploy start).
-- **Configuration precedence** (highest first): `FACTORY_*` env vars (incl.
-  repo variables workflows bind in) → `factory.yaml` at the consumer root →
-  legacy `factory.json`. Mapped env: `FACTORY_MODEL_CHAIN`,
-  `FACTORY_MODEL` (chain head), `FACTORY_CONCURRENT_CHANGES`,
-  `FACTORY_ATTEMPTS_PER_TASK`, `FACTORY_ISSUES_PER_DAY`, `FACTORY_OWNER`;
-  `FACTORY_PAUSED` is env-only. No credentials needed to verify the seam:
-  `FACTORY_CONFIG=./factory.yaml node scripts/smoke-config.mjs`.
-- **Gate 1 stays consumer-owned**: `scripts/factory/gate.sh` runs your
-  validation commands. The runtime shipped here carries Convocados' pnpm gate
-  as the reference — adapt the command lines per repo (the bootstrap's
-  generated gate is the minimal starting point).
-- **Versions** are semver tags on `main`, setup-node shaped: push `vX.Y.Z` →
-  release workflow floats `vX`. Consumers pin `@v1` (floating major,
-  recommended), `@v1.2.0`, or a full SHA; the runtime materializes at job
-  time (`.factory-runtime/` + symlinked `scripts/factory`, `factory-kit`,
-  `.opencode` — a consumer's real entry point always wins, with sibling
-  runtime files linked individually beside a consumer `gate.sh`). Current
-  release: **v1.0.0** (`@v1` floats to it). A release that changes workflow
-  bodies must be picked up by re-copying templates; runtime code flows with
-  the ref.
-- **Status**: Convocados consumes Mordecai live; the same smoke script proves
-  the config seam against the Convocados policy and the dotfiles example.
+A `factory.yaml` without `version: 1` is the legacy shape. It keeps working and loads exactly as before. Your copied `factory-*.yml` workflows keep working too.
+
+To move to the module shape, run `mordecai sync --migrate` from your repository. It prints a plan, and `--apply` writes the generated workflow and deletes the copies that are identical to the release they came from. Locally modified copies are kept for you to decide. See [Migrate from copied workflows](docs/how-to/migrate-from-copied-workflows.md).
+
+`mordecai init` never overwrites an existing `factory.yaml`. The legacy install path, `scripts/bootstrap.sh`, still works. New installs should use `mordecai init`.
+
+## GitLab status
+
+GitLab support is partial.
+
+- Configuration, `mordecai explain --forge gitlab`, and `mordecai sync --forge gitlab` work. Sync writes `.gitlab/mordecai.yml` for `pullRequestReview` and `dailyReview`. It refuses `delivery` and `operations`.
+- A forge adapter for GitLab exists in `scripts/factory/forge/`, and it passes the same contract tests as the GitHub adapter.
+- Running reviews on GitLab is not supported yet. The review path still calls `gh` directly, and there is no GitLab review entry point. `mordecai init` and `mordecai try` work on GitHub only.
+
+The [evals design](docs/factory/design/evals.md) lists exactly what each journey supports on each forge.
+
+## Documentation
+
+- Tutorials: [review a pull request](docs/tutorials/review-your-first-pull-request.md), [add a daily review](docs/tutorials/add-a-daily-review.md), [deliver an issue](docs/tutorials/deliver-your-first-issue.md).
+- How-to guides:
+  [connect a GitHub App](docs/how-to/connect-a-github-app.md),
+  [upgrade Mordecai](docs/how-to/upgrade-mordecai.md),
+  [migrate from copied workflows](docs/how-to/migrate-from-copied-workflows.md),
+  [operate and recover](docs/how-to/operate-and-recover.md),
+  [add a skill](docs/how-to/add-a-skill.md),
+  [add an expert](docs/how-to/add-an-expert.md),
+  [add an MCP tool](docs/how-to/add-an-mcp-tool.md),
+  [call the reusable workflows](docs/how-to/call-the-reusable-workflows.md).
+- Reference: [`factory.yaml`](docs/reference/factory-yaml.md), [CLI](docs/reference/cli.md), [permissions](docs/reference/permissions.md), [one-way paths](docs/reference/one-way-paths.md), [expert contract](docs/reference/expert-contract.md).
+- Explanation: [how it works](docs/explanation/how-it-works.md), [vision](VISION.md).
+- Operating manual for contributors and owners: [docs/factory/README.md](docs/factory/README.md), [glossary](docs/factory/CONTEXT.md), [design notes](docs/factory/design/modular-adoption.md), [evals](docs/factory/design/evals.md).
+- Examples: [`examples/v1/`](examples/v1) holds module-shape files. [`examples/convocados.factory.yaml`](examples/convocados.factory.yaml) and [`examples/dotfiles.factory.yaml`](examples/dotfiles.factory.yaml) use the legacy shape.
+
+## Reference notes
+
+- **Configuration precedence**, highest first: `FACTORY_*` environment variables (repository variables that workflows bind in), then `factory.yaml`, then the release defaults. A legacy install falls back to `factory.json` when it has no YAML. `FACTORY_PAUSED` is read only from the environment. Check the seam without credentials: `FACTORY_CONFIG=./factory.yaml node scripts/smoke-config.mjs`. Full table: [factory.yaml reference](docs/reference/factory-yaml.md).
+- **Versions** are semver tags on `main`. Pushing `vX.Y.Z` makes the release workflow float `vX`. The generated workflow pins a full commit SHA with the tag as a comment, so an upgrade is a one-line diff (`mordecai sync --upgrade vX.Y.Z`). Current release: **v1.6.0**.
+- **Gate 1 stays consumer-owned.** `scripts/factory/gate.sh` runs your validation commands. Delivery needs Gate 1, or `modules.delivery.checks.required`, before it starts.
+- **Status**: Convocados consumes Mordecai live with the legacy shape. [`examples/v1/convocados.factory.yaml`](examples/v1/convocados.factory.yaml) expresses the same policy in the module shape.
 
 ## Mordecai as a consumer
 
-The root `factory.yaml` describes Mordecai's own delivery policy. Validate the
-checkout with Node.js 24 and `bash scripts/factory/gate.sh`. CI also runs
-`actionlint` and publishes the `CI` check on pull requests.
+The root `factory.yaml` describes Mordecai's own delivery policy. Validate the checkout with Node.js 24 and `bash scripts/factory/gate.sh`. CI also runs `actionlint` and publishes the `CI` check on pull requests.
 
-Enrollment starts paused with one issue slot and manual merges. Leave
-`FACTORY_PAUSED` unset or set it to `true` until the owner has reviewed the
-trusted runtime, installed the App on this repository, configured its
-credentials and model access, and run `factory: setup check`. Keep
-`FACTORY_AUTOMERGE` unset or false. App installation and protected branch
-configuration are owner actions. Success requires a real
-`ready-for-agent` issue, an App-created pull request, and the checks on its
-head.
+Enrollment starts paused with one issue slot and manual merges. Leave `FACTORY_PAUSED` unset or set it to `true` until the owner has reviewed the trusted runtime, installed the App on this repository, configured its credentials and model access, and run `factory: setup check`. Keep `FACTORY_AUTOMERGE` unset or false. App installation and protected branch configuration are owner actions. Success requires a real `ready-for-agent` issue, an App-created pull request, and the checks on its head.
 
-Use the [local App installer and self-delivery runbook](docs/factory/self-delivery.md)
-to enroll Mordecai or another selected repository.
+Use the [local App installer and self-delivery runbook](docs/factory/self-delivery.md) to enroll Mordecai or another selected repository.

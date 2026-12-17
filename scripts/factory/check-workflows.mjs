@@ -70,8 +70,14 @@ export function checkWorkflow(file, text, consumer = false) {
     }
     const remote = line.match(/uses:\s*(Cabeda\/mordecai\/\S+)/);
     if (consumer && remote) {
-      const ref = remote[1].split("@")[1] ?? "";
-      if (!PINNED.test(ref)) {
+      const [target, ref = ""] = remote[1].split("@");
+      if (/^Cabeda\/mordecai\/\.github\/workflows\//.test(target)) {
+        // A reusable workflow runs with `secrets: inherit` and, for review,
+        // under pull_request_target: a tag can move under it, a commit cannot.
+        if (!/^[a-f0-9]{40}$/.test(ref) || !/^Cabeda\/mordecai\/\.github\/workflows\/[a-z\d][a-z\d-]*\.ya?ml$/.test(target)) {
+          report(lineNo, `Mordecai reusable workflow ref @${ref || "(none)"} is not a full commit SHA — run \`mordecai sync\``);
+        }
+      } else if (!PINNED.test(ref)) {
         report(lineNo, `Mordecai ref @${ref || "(none)"} is not pinned — use @v<major>[.<minor>[.<patch>]] or a full SHA`);
       }
     }

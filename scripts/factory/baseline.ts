@@ -10,6 +10,7 @@
  * records the pilot step. Repeat after each cap change to compare.
  */
 import { reportedBlockKind, type BlockKind } from "./block-report.ts";
+import { dispatchTarget } from "./dispatch.mjs";
 import { blockedLabel, loadConfig, resolveRole } from "./config.mjs";
 import { execFileSync } from "node:child_process";
 
@@ -232,10 +233,12 @@ function main(args: string[]): number {
     "run", "list", "--workflow", "CI", "--limit", "100",
     "--json", "createdAt,updatedAt,status,conclusion",
   ]);
-  const reviewRuns = gh<BaselineRun[]>([
-    "run", "list", "--workflow", "factory-reviewer.yml", "--limit", "100",
-    "--json", "createdAt,updatedAt,status,conclusion",
+  const reviewTarget = dispatchTarget("factory-reviewer.yml");
+  const reviewListed = gh<Array<BaselineRun & { displayTitle?: string }>>([
+    "run", "list", "--workflow", reviewTarget.workflow, "--limit", "100",
+    "--json", reviewTarget.runName ? "createdAt,updatedAt,status,conclusion,displayTitle" : "createdAt,updatedAt,status,conclusion",
   ]);
+  const reviewRuns = reviewTarget.runName ? reviewListed.filter((r) => r.displayTitle === reviewTarget.runName) : reviewListed;
   type Ruleset = { rules?: Array<{ type: string }> };
   let mergeQueue = false;
   try {

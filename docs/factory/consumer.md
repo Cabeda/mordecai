@@ -1,5 +1,7 @@
 # Consuming Mordecai: the opinionated shape
 
+> For new installs use `mordecai init`; this page documents the legacy copied-workflow install. See the [README](../../README.md) and [Review your first pull request](../tutorials/review-your-first-pull-request.md). To move an existing install, see [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md).
+
 Mordecai is consumed, not copied. A consumer repo makes six decisions and
 inherits everything else; this document is the whole contract, and the
 lessons that produced it (Convocados migration, December 2026 — see

@@ -11,6 +11,14 @@ Authority, The Delivery Factory). The vocabulary lives in
 When adapting the factory to another codebase or preparing a shared runtime, read
 [the extraction interface](portability.md) for configuration and repository-specific adapters.
 
+New here? Start with the [README](../../README.md), then the tutorials in
+[docs/tutorials/](../tutorials/review-your-first-pull-request.md). The module-shaped
+`factory.yaml`, the CLI and the generated workflow are documented in
+[docs/reference/](../reference/factory-yaml.md), and
+[how it works](../explanation/how-it-works.md) condenses the architecture. This
+page is the operating manual for contributors and owners, including the
+legacy copied-workflow install.
+
 ## Master identity rollout
 
 `factory.json` defines identities, role permission profiles, concurrency and autonomous scope.
@@ -36,7 +44,7 @@ factory:explored Issue (evidence only; not queued)
   → ready-for-agent Issue
   → Factory: reproduce, implement, Gate 1, fresh delivery token, open Change
   → Gate 2 (GitHub CI) and independent Reviewer
-  → findings or red CI: Fixer on the same branch (≤3 rounds), then owner decision
+  → findings or red CI: Fixer on the same branch (within the round budget), then owner decision
   → Merge gate: green + exact-head approval + two-way door → merged
   → Cabeda merges a one-way door
 ```
@@ -150,7 +158,7 @@ Each role is a **primary agent** in `.opencode/agents/` — primary, because the
 | `operator` | Five-minute operations schedule, completed Release or manual dispatch | verify health, defer during deployment, execute one preflighted restart batch, report redacted failures and ask Cabeda when blocked (ADR 0057) | repeat a reserved attempt without owner resume, remediate while paused, roll back, scale, migrate |
 
 There is no Repairer. A red Gate on a factory Change is answered by a round of the Fixer in repair
-mode (`factory-fix-loop.yml`, ten rounds per Change): `next-fix.ts` counts a failing required
+mode (`factory-fix-loop.yml`; the round budget is `limits.attemptsPerTask`, 3 by release default and 10 in this repository's policy): `next-fix.ts` counts a failing required
 check as a reason for a round, and a failed `check_suite` on a `factory/*` branch kicks one. The
 separate `factory-repairer.yml` never ran — its filter compared the PR number with the Issue
 number in `factory/<issue>-work`, so it was false for every suite — and it was removed rather than fixed, because two workflows for one job is how the first went unnoticed.
@@ -207,7 +215,7 @@ Three conditions, all required:
 - **the Reviewer's verdict is `approve` and names that exact head** — the merge reads the marker,
   not the job status, because a scheduled review's check attaches to the default branch, not the PR;
 - **the Change is not behind its base and not a draft** — a green run on a stale base proves
-  nothing about the base it lands on (#1256).
+  nothing about the base it lands on (Cabeda/convocados#1256).
 
 The merge uses `--match-head-commit`, so a push between the decision and the merge cannot land
 untested code.
@@ -268,7 +276,7 @@ Issues are legacy and ignored. A Claim is a comment
 on the Issue; the next run reads claims before selecting, and a stale claim is reclaimed
 after its run's own timeout.
 
-Budgets: 10 Attempts per Gate, 6 per Issue, 500k tokens per Issue, 5M per day. `steps` in
+Budgets (Convocados values; `limits` in `factory.yaml` sets yours): 10 Attempts per Gate, 6 per Issue, 500k tokens per Issue, 5M per day. `steps` in
 the agent frontmatter caps in-run iteration; `scripts/factory/attempt.ts` caps it across
 runs. Spending a Budget ends the run as **Blocked** with evidence, never as a shrug.
 
@@ -322,9 +330,9 @@ Steps 2 and 3 are where the risk is, and they are deliberately cheap.
 
 | Role | Trigger | Does | Never |
 |---|---|---|---|
-| **Fixer** | Review findings or a red required check | Repairs the existing `factory/*` Change, ten rounds at most | Merge, label, promote an Issue, implement unpromoted findings |
+| **Fixer** | Review findings or a red required check | Repairs the existing `factory/*` Change, within the round budget (`limits.attemptsPerTask`) | Merge, label, promote an Issue, implement unpromoted findings |
 | **Factory** | Issue labelled `ready-for-agent` | Implements, gates, opens the Change, iterates on red | Merge, release, self-label |
-| **Reviewer** | Any non-draft PR whose run can mint its App token (not Dependabot, not a fork) | Independent review; pushes fixes to `factory/*` | Approve, touch a human branch |
+| **Reviewer** | Any non-draft PR whose run can mint its App token (not Dependabot, not a fork) | Independent review and a signed verdict; pushes nothing, for any head | Approve, push, touch a human branch |
 | **Sweeper** | Schedule (30 min) | Files one evidenced Issue per stuck open Change; comments once | Edit code, push, adopt work, queue anything |
 | **Explorer** | *Not wired.* Agent files only; no workflow schedules them | Files well-evidenced Issues (Design, Bugs, Security, Performance) | Write code, self-label |
 | **Sentinel** | *Not wired.* Agent file and ADR 0045 only | Files the incident, drafts the postmortem, pages the human | Remediate anything |
@@ -468,7 +476,7 @@ comparing run generations (or job starts within a rerun). A newer passing or que
 supersedes an older failure; missing or ambiguous identity/timing never erases one. The event
 relay revalidates that reason under the PR lock, and the Attempt comment records the current
 check and URL, signed review head, conflict, or explicit repair dispatch. Merge checks and
-the three-Attempt limit are unchanged.
+the Attempt limit are unchanged.
 
 **Handoff.** The Factory's terminal state is **awaiting-human**, never "done". It labels
 the Change `factory:review` and comments a summary: what changed, linked Issue, gates

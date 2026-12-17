@@ -27,19 +27,19 @@ These are implementation and verification tasks. They do not require another bot
 
 ## Prioritized remaining gaps
 
-### P0 — Conditional approval still bypasses mandatory evidence (#2110, open)
+### P0 — Conditional approval still bypasses mandatory evidence (Cabeda/convocados#2110, open)
 
-Observed failure: [#2110](https://github.com/Cabeda/Convocados/issues/2110) records a signed approval on #2109 despite mandatory real-calendar imports remaining an owner pre-merge step; a manual hold prevented automatic acceptance. The owner later explicitly accepted alternative automated evidence. The missing contract is enforcing that decision, not requiring manual validation for every reversible change. Current trusted publisher accepts the model's `approve|refuse` file and nonempty prose without structured mandatory-criterion outcomes (`.github/workflows/factory-reviewer.yml:334–367,397–403`). The signature proves origin/freshness, not completion of acceptance evidence.
+Observed failure: [#2110](https://github.com/Cabeda/Convocados/issues/2110) records a signed approval on Cabeda/convocados#2109 despite mandatory real-calendar imports remaining an owner pre-merge step; a manual hold prevented automatic acceptance. The owner later explicitly accepted alternative automated evidence. The missing contract is enforcing that decision, not requiring manual validation for every reversible change. Current trusted publisher accepts the model's `approve|refuse` file and nonempty prose without structured mandatory-criterion outcomes (`.github/workflows/factory-reviewer.yml:334–367,397–403`). The signature proves origin/freshness, not completion of acceptance evidence.
 
 Acceptance: drive the real trusted publisher with `approve` plus one unverified mandatory criterion; it must produce a merge-blocking result and concrete owner notification, spend no code-repair attempts on human-only validation, and accept explicitly owner-approved alternative evidence. A complete two-way review must still merge normally ([#2110 acceptance](https://github.com/Cabeda/Convocados/issues/2110)).
 
-### P1 — Retained repair validation cannot resume independently (#2116, open)
+### P1 — Retained repair validation cannot resume independently (Cabeda/convocados#2116, open)
 
 Observed failure: [#2116](https://github.com/Cabeda/Convocados/issues/2116) names run 47557393752/artifact 15949109986: implementation existed, but missing E2E infrastructure prevented publication. Current workflow retains the bundle yet gates publication on the original round result and labels unsuccessful rounds `needs-human`; its dispatch inputs provide PR/kick, not retained-artifact validation (`.github/workflows/factory-fix-loop.yml:41–51,404–415,457–490,507–531`). Fixed prerequisites and generation guards do not implement validation-only continuation.
 
 Acceptance: inject a validation-infrastructure failure after a completed repair, fix infrastructure, and resume the exact retained bundle with zero model calls. Reject foreign/mismatched/stale artifacts, reconcile current main safely, rerun the unchanged full applicable gate, keep validation read-only and publication separately privileged, and bound durable validation retries ([#2116](https://github.com/Cabeda/Convocados/issues/2116)).
 
-### P1 — Daily success does not prove complete evidence (#2117, open)
+### P1 — Daily success does not prove complete evidence (Cabeda/convocados#2117, open)
 
 Primary retained evidence: [47589531518 / artifact 15962586984](https://github.com/Cabeda/Convocados/actions/runs/47589531518), `digest.md`, sections Lenses, Failures and evidence gaps, Counts. All six returned, Product was quiet, but four lacked repository/issue-helper evidence; UX lacked screenshots and SRE lacked live measurements. The run nevertheless succeeded. [#2117's later log correction](https://github.com/Cabeda/Convocados/issues/2117) identifies parent requests containing disallowed wrappers/pipes/redirections and `pwd`; it does not prove a bare allowed helper call fails in every child. QA/Product used the helper successfully.
 
@@ -49,25 +49,25 @@ Acceptance: exact bare helper calls execute through every real lens tool path un
 
 Related concrete contract gap: dynamic-route brackets are rejected in `files`/fingerprints, and the retained digest records substituting supporting paths. Promotion checks the supplied path list, so it must retain the actual affected routes (`scripts/daily-review/file-issue.mjs:40–41,89–98`; `scripts/factory/promotion.ts:13–19`). Acceptance: `[id]` paths survive validation/rendering/deduplication and one-way classification examines the real changed surface ([#2117](https://github.com/Cabeda/Convocados/issues/2117)).
 
-### P1 — Evidence publication still required operator completion (#2169, open)
+### P1 — Evidence publication still required operator completion (Cabeda/convocados#2169, open)
 
 [#2112](https://github.com/Cabeda/Convocados/pull/2112) is now **merged**, with 41 passing checks at inspection; its comments record a resumed repair and owner's later screenshot-publication handoff. This is a delivered feature, not a remaining feature defect. Generic body publication has shipped (`scripts/factory/round-publication.ts:24–39`), but that writer validates sections/closing references and publishes Markdown; it does not upload screenshot assets. Repair packaging retains only `.factory-handoff/` (`.github/workflows/factory-fix-loop.yml:457–464`).
 
 Acceptance: a UI repair carries before/after images through retained artifacts, trusted asset publication and final PR URLs without operator reconstruction; verify those URLs resolve before final review. Re-running the trusted publisher must neither lose evidence nor duplicate assets. Tracked in [#2169](https://github.com/Cabeda/Convocados/issues/2169); no universal screenshot-publication implementation was found in the inspected writer/workflows ([#2112](https://github.com/Cabeda/Convocados/pull/2112)).
 
-### P1 — Phone Android CI compiles tests without executing them (#2168, open)
+### P1 — Phone Android CI compiles tests without executing them (Cabeda/convocados#2168, open)
 
 Root verified `.github/workflows/test.yml:478–483` invokes `:app:compileDebugUnitTestKotlin`; it does not invoke `:app:testDebugUnitTest`. Wear explicitly executes unit and screenshot tests (`:525–531`). This is a validation gap, not evidence that current phone behavior is broken. Local targeted verification for the MockK repair executed 7 phone and 22 Wear tests successfully, but those local results do not replace a required CI execution contract.
 
 Acceptance: execute the applicable phone suite in the required CI path, prove a failing assertion makes CI fail, then restore and verify passing reports. Stabilize the Compose/Robolectric harness without deleting assertions, excluding failures or weakening thresholds. Preserve Wear tests and report measured latency. Track implementation in [#2168](https://github.com/Cabeda/Convocados/issues/2168).
 
-### P1 — Delivery recovery remains a separate missing step (#1717, open)
+### P1 — Delivery recovery remains a separate missing step (Cabeda/convocados#1717, open)
 
 [#1717](https://github.com/Cabeda/Convocados/issues/1717) now has technical holds removed and an explicit owner-directed implementation plan. Current Release starts after successful main CI or manual dispatch, serializes `release-main`, but has no automatic recovery trigger and checkout does not explicitly bind `workflow_run.head_sha` (`.github/workflows/release.yml:3–25,37–41`). Tag reuse exists (`:134–145`). Latest five inspected Release runs succeeded; skipped historical runs alone do not prove a currently stranded commit ([latest inspected success](https://github.com/Cabeda/Convocados/actions/runs/47639923417)).
 
 Acceptance: under the release lock, re-read current main/exact-SHA CI/tag/covering-release state; recover only an untagged, tested candidate lacking a successful/active covering release within 15 minutes. Duplicate events/tagged reruns must not issue another Android/Play publication. This workflow change requires owner merge; it is not an unanswered product choice or suitable for a role denied workflow edits ([#1717's current plan](https://github.com/Cabeda/Convocados/issues/1717)).
 
-### P2 — GitOps has one real command, not a general feedback channel (#2152, open)
+### P2 — GitOps has one real command, not a general feedback channel (Cabeda/convocados#2152, open)
 
 The current controller recognizes exact standalone `/factory resume` from the configured owner, only for tracked blocked/pending work. It durably acknowledges resume and preserves pending wake recovery (`scripts/factory/decisions.ts:9–13,30–41,58–95`; `.github/workflows/factory-decisions.yml:94–138`). Ordinary feedback, mentions, status/queue/hold/improve commands are not implemented by that parser ([#2152](https://github.com/Cabeda/Convocados/issues/2152)).
 
@@ -93,7 +93,7 @@ Acceptance, if dependency maintenance is in unattended scope: an authorized depe
 
 ## Throughput and the one-minute objective
 
-Repeated complete pre-push suites, base refreshes and duplicate reviews serialize delivery. The #2166 history includes two approvals on the same head, and a refusal that missed an already recorded owner decision. That supports better scheduling and complete decision context; it does not prove a stale approval was accepted. Exact-head signing and merge guards remain necessary.
+Repeated complete pre-push suites, base refreshes and duplicate reviews serialize delivery. The Cabeda/convocados#2166 history includes two approvals on the same head, and a refusal that missed an already recorded owner decision. That supports better scheduling and complete decision context; it does not prove a stale approval was accepted. Exact-head signing and merge guards remain necessary.
 
 Measure queue time, applicable-gate execution, model review time, repair rework and release delay separately. Keep a fast required result for provably unaffected changes, cache immutable inputs, cancel superseded work, and reuse evidence only when its input/provenance contract remains valid. Preserve security coverage and the measurement ratchet. A universal hard one-minute completion guarantee is not established by this audit; remote queues and full security/Android execution can exceed it. Use [#2049](https://github.com/Cabeda/Convocados/issues/2049) for review throughput and [#2052](https://github.com/Cabeda/Convocados/issues/2052) for operator visibility.
 

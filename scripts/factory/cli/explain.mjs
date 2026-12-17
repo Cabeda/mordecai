@@ -1,0 +1,445 @@
+/**
+ * `mordecai explain [--module X] [--json]`
+ *
+ * Offline and credential-free: reads factory.yaml (honouring FACTORY_CONFIG and
+ * the FACTORY_* variables, which is how repository variables arrive) and says,
+ * in plain language, what each module runs on, with which identity, model and
+ * tools, what it can publish and who merges. `explain()` is pure; `main()` does
+ * the I/O.
+ *
+ * Exit codes: 0 ok, 64 usage error (unknown module or flag), 1 unreadable or
+ * invalid configuration.
+ */
+import { readFileSync } from "node:fs";
+import { env } from "node:process";
+import { fileURLToPath, URL } from "node:url";
+import { loadConfig } from "../config.mjs";
+import { MODULE_NAMES } from "../modules.mjs";
+import { REQUIRED_CHECKS } from "../automerge-eligibility.ts";
+
+const EX_USAGE = 64;
+const READY_LABEL = "ready-for-agent";
+const DIGEST_LABEL = "factory:explored";
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** Environment variable behind each env-overridable dotted path. */
+const ENV_FOR_PATH = {
+  "overrides.runtime.modelChain": "FACTORY_MODEL_CHAIN",
+  "modules.delivery.limits.concurrentChanges": "FACTORY_CONCURRENT_CHANGES",
+  "modules.delivery.limits.concurrentReviews": "FACTORY_CONCURRENT_REVIEWS",
+  "modules.delivery.limits.attemptsPerTask": "FACTORY_ATTEMPTS_PER_TASK",
+  "modules.delivery.limits.issuesPerDay": "FACTORY_ISSUES_PER_DAY",
+  "modules.delivery.limits.riskLabels": "FACTORY_RISK_LABELS",
+  "identities.master.login": "FACTORY_APP_SLUG",
+  owner: "FACTORY_OWNER",
+};
+
+/** Paths of a legacy file that the release, not the file, decides. */
+const LEGACY_RELEASE_PATHS = new Set([
+  "modules.dailyReview.schedule",
+  "modules.dailyReview.timezone",
+  "modules.dailyReview.publish",
+]);
+
+// ---- small helpers ----
+
+const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const list = (items) => items.join(", ");
+
+function two(n) {
+  return String(n).padStart(2, "0");
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "(invalid URL)";
+  }
+}
+
+/** A five-field cron in words; unusual shapes fall back to the raw expression. */
+export function describeCron(expression) {
+  const fields = String(expression).trim().split(/\s+/);
+  if (fields.length !== 5) return `cron \`${expression}\``;
+  const [minute, hour, dayOfMonth, month, dayOfWeek] = fields;
+  if (!/^\d+$/.test(minute) || !/^\d+$/.test(hour) || dayOfMonth !== "*" || month !== "*") {
+    return `cron \`${expression}\``;
+  }
+  const at = `${two(Number(hour))}:${two(Number(minute))}`;
+  if (dayOfWeek === "*") return `every day at ${at}`;
+  const names = [];
+  for (const part of dayOfWeek.split(",")) {
+    const range = /^(\d)-(\d)$/.exec(part);
+    if (range) {
+      const [from, to] = [Number(range[1]) % 7, Number(range[2]) % 7];
+      if (names.length === 0 && !dayOfWeek.includes(",")) {
+        return `${DAYS[from]} to ${DAYS[to]} at ${at}`;
+      }
+      for (let d = Number(range[1]); d <= Number(range[2]); d += 1) names.push(DAYS[d % 7]);
+    } else if (/^\d$/.test(part)) names.push(DAYS[Number(part) % 7]);
+    else return `cron \`${expression}\``;
+  }
+  return `${names.join(", ")} at ${at}`;
+}
+
+function intakeWording(intake) {
+  const base = `issues labelled ${READY_LABEL}`;
+  if (intake === "handle") {
+    return `${base}; Mordecai assesses new issues and offers them itself, and only genuine owner choices escalate, as a question`;
+  }
+  if (intake === "advise") {
+    return `${base}; Mordecai assesses new issues and comments, and the label is applied only after the owner agrees`;
+  }
+  return `${base}; a maintainer applies the label, Mordecai never offers issues itself`;
+}
+
+function publishWording(publish) {
+  if (publish === "preview") return "a job summary only; nothing is posted";
+  if (publish === "issue") return "one issue per finding, at most 5 per run, never queued for delivery";
+  return `one issue per run labelled ${DIGEST_LABEL}, never queued for delivery`;
+}
+
+function sourceLabel(source, path) {
+  if (source === "env") return `env ${ENV_FOR_PATH[path] ?? "FACTORY_*"}`;
+  if (source === "file") return "factory.yaml";
+  return "release default";
+}
+
+function valueText(value) {
+  if (typeof value === "string") return value === "" ? '""' : value;
+  return JSON.stringify(value);
+}
+
+/** Dotted leaf paths of a module view, arrays and null kept whole. */
+function leaves(value, prefix, out = []) {
+  if (isMap(value)) {
+    for (const [key, child] of Object.entries(value)) leaves(child, `${prefix}.${key}`, out);
+  } else out.push([prefix, value]);
+  return out;
+}
+
+// ---- data model ----
+
+function sourceOf(config, path, legacy) {
+  // The file spells requiredChecks as checks.required.
+  const recorded = config.sources?.[path.replace(/\.requiredChecks$/, ".checks.required")];
+  if (recorded === "env") return "env";
+  if (legacy) return LEGACY_RELEASE_PATHS.has(path) ? "default" : "file";
+  if (recorded) return recorded;
+  const limit = /^modules\.delivery\.limits\.(.+)$/.exec(path);
+  if (limit && config.sources?.[`overrides.limits.${limit[1]}`]) return config.sources[`overrides.limits.${limit[1]}`];
+  return "default";
+}
+
+function modelOf(config, legacy) {
+  const chain = config.runtime?.modelChain ?? [];
+  const path = "overrides.runtime.modelChain";
+  const source = legacy ? (config.sources?.[path] === "env" ? "env" : "file") : (config.sources?.[path] ?? "default");
+  return { model: chain[0] ?? null, source: sourceLabel(source, path) };
+}
+
+function identityOf(config, { appId, appSlug }, legacy) {
+  const login = config.identities?.[config.identity]?.login;
+  const fromEnv = config.sources?.["identities.master.login"] === "env";
+  let slug = null;
+  if (appSlug) slug = String(appSlug).replace(/\[bot\]$/, "");
+  else if (legacy || fromEnv) slug = login ? login.replace(/\[bot\]$/, "") : null;
+  return {
+    login: slug ? `${slug}[bot]` : null,
+    text: slug ? `${slug}[bot]` : "the GitHub App configured by FACTORY_APP_SLUG",
+    appId: appId ? String(appId) : null,
+  };
+}
+
+function expertsOf(config) {
+  const custom = config.customExperts ?? {};
+  const tools = config.tools ?? {};
+  const describeTool = (name) => {
+    const tool = tools[name];
+    return {
+      name,
+      type: tool?.type ?? "mcp",
+      host: tool?.url ? hostOf(tool.url) : null,
+      secret: tool?.tokenFrom ?? null,
+    };
+  };
+  const names = config.modules.dailyReview.experts;
+  const experts = names.map((name) => {
+    const entry = custom[name];
+    return entry
+      ? { name, source: "custom", instructions: entry.instructions, tools: entry.tools.map(describeTool) }
+      : { name, source: "builtin", instructions: null, tools: [] };
+  });
+  const used = new Set(experts.flatMap((expert) => expert.tools.map((tool) => tool.name)));
+  return { experts, tools: [...used].map(describeTool) };
+}
+
+function moduleData(name, config, ctx, legacy) {
+  const view = config.modules[name];
+  const common = { enabled: view.enabled === true, ...(view.impliedBy ? { impliedBy: view.impliedBy } : {}) };
+  if (!common.enabled) {
+    const example = name === "operations" ? "operations: { url: https://example.com/health }" : `${name}: {}`;
+    return { ...common, howToEnable: `add \`${example}\` under modules` };
+  }
+  const forge = ctx.forge === "gitlab" ? "gitlab" : "github";
+  const request = forge === "gitlab" ? "merge requests" : "pull requests";
+  const identity = ctx.identity;
+  const model = ctx.model;
+  if (name === "pullRequestReview") {
+    return {
+      ...common,
+      runsOn: `${request} opened, updated, reopened or marked ready, from branches in this repository (forks are skipped)`,
+      identity,
+      model,
+      skills: [...view.skills],
+      publishes: forge === "gitlab"
+        ? 'one review comment and a "Factory Review" status per head'
+        : 'one review comment and a "Factory Review" check per head',
+      merges: "never. Merges stay with maintainers.",
+    };
+  }
+  if (name === "dailyReview") {
+    const { experts, tools } = expertsOf(config);
+    return {
+      ...common,
+      runsOn: `${describeCron(view.schedule)} (${view.timezone}), or on demand`,
+      schedule: view.schedule,
+      timezone: view.timezone,
+      identity,
+      model,
+      experts,
+      tools,
+      publish: view.publish,
+      publishes: publishWording(view.publish),
+    };
+  }
+  if (name === "delivery") {
+    const twoWay = view.merge === "twoWayDoors";
+    const checks = [...new Set([...REQUIRED_CHECKS, ...view.requiredChecks])];
+    return {
+      ...common,
+      runsOn: intakeWording(view.intake),
+      intake: view.intake,
+      identity,
+      model,
+      publishes: "Changes on factory/* branches",
+      merge: view.merge,
+      merges: twoWay
+        ? `two-way-door Changes that pass review and required checks: ${list(checks)}; one-way doors wait for the owner`
+        : "never. Merges stay with maintainers.",
+      requiredChecks: twoWay ? checks : [...view.requiredChecks],
+      conflicts: view.conflicts,
+      limits: { ...view.limits },
+    };
+  }
+  return {
+    ...common,
+    runsOn: view.url ? `health URL ${view.url} every 5 minutes` : "no health URL configured; nothing is probed",
+    url: view.url,
+    apps: [...view.apps],
+    recovery: view.recovery,
+    identity,
+    publishes: view.recovery === "restart-once"
+      ? `health reports; restarts ${view.apps.length ? list(view.apps) : "each app"} once when a check fails`
+      : "health reports; apps are never restarted",
+  };
+}
+
+function resolvedValues(name, config, legacy) {
+  return leaves(config.modules[name], `modules.${name}`).map(([path, value]) => ({
+    path,
+    value,
+    source: sourceLabel(sourceOf(config, path, legacy), path),
+  }));
+}
+
+function buildReport(config, options) {
+  const legacy = !config.version;
+  const ctx = {
+    forge: options.forge,
+    identity: identityOf(config, options, legacy),
+    model: modelOf(config, legacy),
+  };
+  const modules = {};
+  for (const name of MODULE_NAMES) {
+    modules[name] = moduleData(name, config, ctx, legacy);
+  }
+  return {
+    release: options.release ?? "unknown",
+    configVersion: legacy ? null : config.version,
+    legacy,
+    header: header(options.release ?? "unknown", legacy),
+    modules,
+  };
+}
+
+function header(release, legacy) {
+  return `Mordecai ${release} · ${legacy ? "legacy factory.yaml (no version key)" : "factory.yaml v1"}`;
+}
+
+// ---- rendering ----
+
+const LABEL_WIDTH = 13;
+
+function wrapped(text, indent, width = 100) {
+  const lines = [];
+  let line = "";
+  for (const word of text.split(" ")) {
+    if (line && indent + line.length + 1 + word.length > width) {
+      lines.push(line);
+      line = word;
+    } else line = line ? `${line} ${word}` : word;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function row(label, text) {
+  const pad = "  " + label.padEnd(LABEL_WIDTH);
+  const [first, ...rest] = wrapped(text, pad.length);
+  return [pad + first, ...rest.map((line) => " ".repeat(pad.length) + line)];
+}
+
+function renderModule(name, data) {
+  const head = name.padEnd(19);
+  if (!data.enabled) return [`${head}disabled (${data.howToEnable})`];
+  const lines = [`${head}enabled${data.impliedBy ? ` (required by ${data.impliedBy})` : ""}`];
+  lines.push(...row("Runs on", data.runsOn));
+  const id = data.identity;
+  lines.push(...row("Identity", id.appId ? `${id.text} (GitHub App ${id.appId})` : id.text));
+  if (data.model) {
+    lines.push(...row("Model", data.model.model ? `${data.model.model} (${data.model.source})` : "none configured"));
+  }
+  if (data.skills?.length) lines.push(...row("Skills", list(data.skills)));
+  if (data.experts) {
+    lines.push(...row("Experts", list(data.experts.map((expert) => expert.name))));
+    for (const expert of data.experts.filter((entry) => entry.source === "custom")) {
+      const tools = expert.tools.length ? `; tools: ${list(expert.tools.map((tool) => tool.name))}` : "";
+      lines.push(...row("", `${expert.name}: custom, instructions ${expert.instructions}${tools}`));
+    }
+    for (const tool of data.tools) {
+      lines.push(...row("Tool", `${tool.name}: ${tool.type}, host ${tool.host ?? "unknown"}, token from secret ${tool.secret ?? "unknown"}`));
+    }
+  }
+  if (data.recovery) lines.push(...row("Recovery", data.recovery));
+  lines.push(...row("Publishes", data.publishes));
+  if (data.merges) lines.push(...row("Merges", data.merges));
+  if (data.limits) {
+    const l = data.limits;
+    const parts = [
+      `${l.concurrentChanges} Change${l.concurrentChanges === 1 ? "" : "s"} at a time`,
+      `${l.attemptsPerTask} attempts per task`,
+      `${l.issuesPerDay} issues per day`,
+    ];
+    if (l.riskLabels?.length) parts.push(`exclusive risk lanes: ${list(l.riskLabels)}`);
+    lines.push(...row("Limits", parts.join(" · ")));
+  }
+  return lines;
+}
+
+function renderTable(name, rows) {
+  const width = Math.max(...rows.map((entry) => entry.path.length), 4);
+  const valueWidth = Math.max(...rows.map((entry) => valueText(entry.value).length), 5);
+  const line = (a, b, c) => `  ${a.padEnd(width)}  ${b.padEnd(valueWidth)}  ${c}`.trimEnd();
+  return [
+    "",
+    `Resolved values for ${name}`,
+    line("Path", "Value", "Source"),
+    ...rows.map((entry) => line(entry.path, valueText(entry.value), entry.source)),
+  ];
+}
+
+/**
+ * Pure: the explanation of one loaded config.
+ * @param {any} config            result of loadConfig
+ * @param {{ module?: string, json?: boolean, release?: string, appId?: string|number, appSlug?: string, forge?: string }} [options]
+ * @returns {string}
+ */
+export function explain(config, options = {}) {
+  if (options.module !== undefined && !MODULE_NAMES.includes(options.module)) {
+    throw new Error(`Unknown module "${options.module}" (want ${MODULE_NAMES.join(", ")})`);
+  }
+  const report = buildReport(config, options);
+  const legacy = report.legacy;
+  const selected = options.module;
+  if (options.json) {
+    if (selected) {
+      report.resolved = { [selected]: resolvedValues(selected, config, legacy) };
+    }
+    return `${JSON.stringify(report, null, 2)}\n`;
+  }
+  const lines = [report.header, ""];
+  for (const name of MODULE_NAMES) {
+    lines.push(...renderModule(name, report.modules[name]));
+  }
+  if (selected) lines.push(...renderTable(selected, resolvedValues(selected, config, legacy)));
+  return `${lines.join("\n")}\n`;
+}
+
+// ---- CLI ----
+
+function usage() {
+  return `usage: mordecai explain [--module ${MODULE_NAMES.join("|")}] [--json] [--forge github|gitlab] [--app-id ID] [--app-slug SLUG]\n`;
+}
+
+function parseArgs(argv) {
+  const options = { json: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const [flag, inline] = arg.startsWith("--") && arg.includes("=") ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] : [arg, undefined];
+    const value = () => {
+      if (inline !== undefined) return inline;
+      i += 1;
+      return argv[i];
+    };
+    if (flag === "--json") options.json = true;
+    else if (flag === "--module") options.module = value();
+    else if (flag === "--forge") options.forge = value();
+    else if (flag === "--app-id") options.appId = value();
+    else if (flag === "--app-slug") options.appSlug = value();
+    else if (flag === "--help" || flag === "-h") options.help = true;
+    else return { error: `Unknown argument: ${arg}` };
+  }
+  return { options };
+}
+
+function releaseVersion() {
+  const file = fileURLToPath(new URL("../../../package.json", import.meta.url));
+  return `v${JSON.parse(readFileSync(file, "utf8")).version}`;
+}
+
+/** @param {string[]} argv @returns {Promise<number>} exit code */
+export async function main(argv = []) {
+  const parsed = parseArgs(argv);
+  if (parsed.error) {
+    process.stderr.write(`${parsed.error}\n${usage()}`);
+    return EX_USAGE;
+  }
+  const options = parsed.options;
+  if (options.help) {
+    process.stdout.write(usage());
+    return 0;
+  }
+  if (options.module !== undefined && !MODULE_NAMES.includes(options.module)) {
+    process.stderr.write(`Unknown module "${options.module}". Modules: ${MODULE_NAMES.join(", ")}\n`);
+    return EX_USAGE;
+  }
+  if (options.forge !== undefined && !["github", "gitlab"].includes(options.forge)) {
+    process.stderr.write(`Unknown forge "${options.forge}". Forges: github, gitlab\n`);
+    return EX_USAGE;
+  }
+  let config;
+  try {
+    config = loadConfig(undefined, env);
+  } catch (error) {
+    process.stderr.write(`Cannot read factory.yaml: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+  process.stdout.write(explain(config, { ...options, release: releaseVersion() }));
+  return 0;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  process.exitCode = await main(process.argv.slice(2));
+}

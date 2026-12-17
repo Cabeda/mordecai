@@ -1,0 +1,73 @@
+# Add a daily review
+
+You will turn on a scheduled review of your codebase, preview its first report, and then choose how it publishes. It takes about 10 minutes. You need a repository that already has Mordecai installed. If you do not have one, start with [Review your first pull request](review-your-first-pull-request.md).
+
+The daily review never queues work for delivery. It never adds `ready-for-agent`.
+
+## 1. Enable the module
+
+Edit `factory.yaml`:
+
+```yaml
+version: 1
+modules:
+  pullRequestReview: {}
+  dailyReview: {}
+```
+
+`{}` means "use this release's defaults": every day at 07:17 UTC, all eight built-in experts (`ux`, `security`, `qa`, `tester`, `devops`, `architecture`, `sre`, `product`), and `publish: digest`.
+
+To choose your own schedule, time zone, experts or publishing mode:
+
+```yaml
+  dailyReview:
+    schedule: "0 8 * * 1-5"       # quote it: `*` is plain text only inside quotes
+    timezone: Europe/Lisbon
+    experts: [architecture, security]
+    publish: preview              # preview | digest | issue
+```
+
+## 2. See what it will do
+
+```sh
+mordecai explain --module dailyReview
+```
+
+You get the schedule, the experts, and what it publishes. For `publish: preview` it says nothing is written to GitHub.
+
+## 3. Regenerate the workflow
+
+```sh
+mordecai sync
+```
+
+`sync` prints the diff and writes `.github/workflows/mordecai.yml`. The cron expression is written into the file, because GitHub does not read schedules from configuration at run time. A schedule change is therefore a workflow change you review. The `timezone` becomes the schedule item's `timezone:` key.
+
+Commit `factory.yaml` and the workflow in one pull request. Merge it.
+
+If the repository was installed with `mordecai init`, the App needs `issues: write` to publish a digest or issues. With `publish: preview` it needs only `issues: read`. If you start with a review-only App, grant the extra permission before you switch off `preview`. See [Permissions](../reference/permissions.md).
+
+## 4. Preview the first report
+
+```sh
+mordecai try --module dailyReview
+```
+
+`try` dispatches the `daily-review` job in preview mode and prints the link. Preview writes the report to the run's job summary and to an artifact. It makes no GitHub writes.
+
+## 5. Choose how it publishes
+
+| `publish` | Result |
+|---|---|
+| `preview` | The job summary and an artifact only. |
+| `digest` | One issue per day titled `Mordecai daily review YYYY-MM-DD`, labelled `factory:digest`. Today's issue is edited, never duplicated. This is the default. |
+| `issue` | One `factory:explored` issue per finding, at most 5 per run, deduplicated by fingerprint, plus the digest that links them. |
+
+Change the value in `factory.yaml`, run `mordecai sync`, and merge the result. A manual run from the Actions tab can override the mode for that run.
+
+Findings are validated against the [expert contract](../reference/expert-contract.md) before anything is published. Text is sanitized, and a result that fails validation is reported and never published.
+
+## Next
+
+- [Add an expert](../how-to/add-an-expert.md) and [add a skill](../how-to/add-a-skill.md).
+- [Deliver your first issue](deliver-your-first-issue.md).

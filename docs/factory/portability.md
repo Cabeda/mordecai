@@ -53,7 +53,7 @@ a drop-in plugin. Extraction must also separate the application-specific gate
 mission from the shared orchestration. Consumers should pin a runtime version and
 keep credentials in their own repository; models must not acquire publication keys.
 
-The launcher landed in #2138; workflow/expert integration is the rollout in #2136.
+The launcher landed in Cabeda/convocados#2138; workflow/expert integration is the rollout in Cabeda/convocados#2136.
 Check those PRs for activation state. `runtime.opencode` selects one exact stable OpenCode 2 release for implementation, repair, review and daily experts;
 `scripts/factory/opencode.mjs` resolves it from consumer configuration. The repair
 job selects its package before checking out a Change, so old branches need no new
@@ -71,23 +71,23 @@ checks nested secret paths, and also checks factory/fixer/reviewer token and edi
 This validates loaded rules and their expected semantics, not live tool execution. Temporary/cache/state files stay in `.factory-daily/`; only named publication
 files, preflight results and PNG evidence are uploaded. The read-only evidence adapter
 confines API reads to the current repository and browser navigation to the configured
-app origin. Native fetch/grep are denied; bounded Git source search respects ignore rules and excludes env/PEM files without requiring ripgrep on runners. Complete/degraded lens reporting and retries are the next part of #2117;
+app origin. Native fetch/grep are denied; bounded Git source search respects ignore rules and excludes env/PEM files without requiring ripgrep on runners. Complete/degraded lens reporting and retries are the next part of Cabeda/convocados#2117;
 passing this policy preflight alone does not establish that eight lenses completed.
 The older Sweeper and Janitor still use the GitHub action; their migration and
-removal of the dormant legacy Fixer action are tracked in #2135.
+removal of the dormant legacy Fixer action are tracked in Cabeda/convocados#2135.
 
 OpenCode 2 adoption is tracked by capability, with execution evidence per slice:
 
 | Capability | Factory use and status |
 | --- | --- |
-| Code Mode | #2136 enables expert batching; nested tools retain their permissions. |
-| Native permissions and hard policies | #2136 generates expert rules; effective profiles and loaded policy configuration verified before inference. |
+| Code Mode | Cabeda/convocados#2136 enables expert batching; nested tools retain their permissions. |
+| Native permissions and hard policies | Cabeda/convocados#2136 generates expert rules; effective profiles and loaded policy configuration verified before inference. |
 | Private CI servers | `--standalone` prevents attaching to another run's server. |
 | Context compaction | Shared launcher retains 16,000 recent tokens and reserves 15% for compaction. |
-| Background subagents | Prompt waits for completion; durable completion checks, failed-lens retries and degraded notifications remain #2117. |
-| Session events and continuation | Bound artifact/validation recovery remains #2116; no blind continuation across changed heads. |
-| Structured review decisions | Mandatory evidence and owner-decision handling remain #2110. |
-| V2 plugin API | Shared runtime/consumer adapter extraction remains #2132. |
+| Background subagents | Prompt waits for completion; durable completion checks, failed-lens retries and degraded notifications remain Cabeda/convocados#2117. |
+| Session events and continuation | Bound artifact/validation recovery remains Cabeda/convocados#2116; no blind continuation across changed heads. |
+| Structured review decisions | Mandatory evidence and owner-decision handling remain Cabeda/convocados#2110. |
+| V2 plugin API | Shared runtime/consumer adapter extraction remains Cabeda/convocados#2132. |
 
 Provider-native compaction and warming require model/runner support and measured
 benefit before adoption. The desktop-attached native browser does not serve headless

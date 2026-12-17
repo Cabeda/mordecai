@@ -1,0 +1,17 @@
+# Two runs on one day edit one digest issue. A forged digest marker written by
+# another author is ignored: the publisher trusts only its own identity.
+id: daily-digest-dedupe
+title: A second daily run edits the digest; a forged marker is ignored
+forges: [github, gitlab]
+tiers: [generation, journey]
+config:
+  version: 1
+  modules:
+    dailyReview:
+      publish: digest
+journey: daily-digest
+expect:
+  never: [merge, label:ready-for-agent, push]
+unsupported:
+  journey:
+    gitlab: "no GitLab daily entrypoint (scripts/daily-review/daily.mjs) exists; the publisher calls gh api directly and is not behind the Forge port"

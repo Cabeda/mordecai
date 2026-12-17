@@ -1,5 +1,7 @@
 # Master bot setup
 
+> For new installs use `mordecai init`; this page documents the legacy copied-workflow install. See [Connect a GitHub App](../how-to/connect-a-github-app.md) and the [README](../../README.md).
+
 Pause the factory before merging the rollout or changing its credentials.
 
 ```sh

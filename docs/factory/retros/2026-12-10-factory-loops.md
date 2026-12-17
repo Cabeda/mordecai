@@ -14,7 +14,7 @@ per-PR detail is reproducible with the same queries.
 | Recorded review Attempts | 74 (raw; resumes reset the ledger) |
 | Mechanical-retry comments (`factory:retry`) | 11 |
 | Merge commits merged into factory branches | **63** |
-| Changes with ≥4 Attempts | 5 (#2233: 14, #2206: 13, #2256: 7, #2212/#2197: 4) |
+| Changes with ≥4 Attempts | 5 (Cabeda/convocados#2233: 14, Cabeda/convocados#2206: 13, Cabeda/convocados#2256: 7, Cabeda/convocados#2212 and Cabeda/convocados#2197: 4) |
 | Changes with ≥3 merge commits | 9 |
 
 The median Change is fine (1 Attempt). The loop problem is the tail: the
@@ -31,9 +31,9 @@ head SHA; the signed verdict names the exact head SHA (`next-review.ts`
 `needsReview`, publish signing); so each merge forced a fresh review of a
 semantically unchanged diff.
 
-Evidence: #2231 carries nine merge commits and seven consecutive review
+Evidence: Cabeda/convocados#2231 carries nine merge commits and seven consecutive review
 comments on successive merge-only heads (2026-12-10 14:55–15:52), identical in
-substance. #2256 and #2206 each carry seven merge commits interleaved with
+substance. Cabeda/convocados#2256 and Cabeda/convocados#2206 each carry seven merge commits interleaved with
 real fixes.
 
 **Fix landed:** the integration step now runs only for `integrator` rounds
@@ -50,16 +50,16 @@ head, and the Fixer to make "the smallest change that answers the findings"
 and re-run only the moved gate. Neither was asked to enumerate the paths
 through the changed seam. The predictable result:
 
-- #2256 (payments): six rounds, each surfacing the next money path —
+- Cabeda/convocados#2256 (payments): six rounds, each surfacing the next money path —
   `DELETE /cost` drops the roll, redeemed unit returned twice, `sent`
   self-report credits nothing, cancelled Game credited… each fix "stopped
   half a route short" (the Reviewer's words, round 2).
-- #2206 (digest settings): eight rounds — screenshot pair missing, digest
+- Cabeda/convocados#2206 (digest settings): eight rounds — screenshot pair missing, digest
   fires 13×/hour, auto-confirm overwrites an explicit decline, push mute
   ignored, summary hardcoded English — one per round, several of them
   non-blocking polish that still cost a Fixer session, a Gate 1, and a
   re-review each.
-- #2297 (human-authored): ten signed reviews before approval.
+- Cabeda/convocados#2297 (human-authored): ten signed reviews before approval.
 
 **Fixes landed:**
 
@@ -81,16 +81,16 @@ through the changed seam. The predictable result:
 
 ## Root cause 3 — mechanical deaths spent judgement budget and lost verdicts
 
-- #2233 burned Attempts 1–10 on a single head: nine rounds died mechanically
+- Cabeda/convocados#2233 burned Attempts 1–10 on a single head: nine rounds died mechanically
   (missing `google-services.json` on a fresh runner) before a technical
   block. The Attempt was recorded at round start and never refunded.
-- #2307's Reviewer reached "leaning approve" in its log four times and died
+- Cabeda/convocados#2307's Reviewer reached "leaning approve" in its log four times and died
   before writing the verdict file — step limit spent verifying lens claims
   (28 steps on a migration-scale diff), once on a cancelled web-search
   request. The publisher synthesized an empty refusal; the Fixer had nothing
   to answer and the round repeated.
 
-Credit where due: #2294 already landed the placeholder `google-services.json`
+Credit where due: Cabeda/convocados#2294 already landed the placeholder `google-services.json`
 in Gate 1 (`gate.sh:106–115`) and advisory-cap/park-unrelated-blocker handling.
 This change closes the remaining mechanics:
 
@@ -114,7 +114,7 @@ This change closes the remaining mechanics:
 The repair prompt read the findings from
 `gh pr view --json reviews --jq '.reviews[-1].body'`. But factory reviews are
 posted as issue *comments* — GitHub refuses a formal review by the App on its
-own PR (#2256's publish job notes exactly this) — so `reviews` is empty on
+own PR (Cabeda/convocados#2256's publish job notes exactly this) — so `reviews` is empty on
 factory Changes (0 formal reviews on 36 of the 37 sampled PRs). The Fixer was
 answering a null and reconstructing the findings from the thread each round.
 
@@ -143,7 +143,7 @@ integration (landed) is the mitigation until it ships.
 Issue` (missing closing keyword — a one-line body fix the trusted publisher
 can make deterministically; the helper exists:
 `scripts/check-pr-closing-keyword.mjs`) and CLA failures burn Fixer rounds
-(#2256 round 1, #2260 round 1, #2231 round 2). Acceptance: hygiene/CLA-only
+(Cabeda/convocados#2256 round 1, Cabeda/convocados#2260 round 1, Cabeda/convocados#2231 round 2). Acceptance: hygiene/CLA-only
 red is healed by the trusted publisher (closing keyword appended at deliver
 time, CLA exemption for bot authors) with zero Attempt comments; only CI and
 Factory Review failures start agent rounds.
@@ -163,7 +163,7 @@ The ledger already records everything (`factory: attempt` comments are the
 budget). Report, per week: median and p90 signed verdicts per factory
 Change, merge commits per Change, mechanical refunds. Target: median ≤2
 verdicts, p90 ≤4, merge commits ≈0 outside conflicts. Without the number,
-"1–2 loops" is a hope; with it, regressions like #2233's ten mechanical
+"1–2 loops" is a hope; with it, regressions like Cabeda/convocados#2233's ten mechanical
 rounds are visible the week they happen.
 
 ## What this change touched
@@ -186,6 +186,6 @@ rounds are visible the week they happen.
   `netAttempts`.
 
 Consumer note: Convocados pins this runtime as a submodule (migration
-#2307). Bump the pin there and re-run its `workflows.test.ts` /
+Cabeda/convocados#2307). Bump the pin there and re-run its `workflows.test.ts` /
 `automerge-eligibility.test.ts` suites, which pin workflow predicates and
 attempt counting against the vendored copies.

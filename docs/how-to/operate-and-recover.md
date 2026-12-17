@@ -1,0 +1,61 @@
+# Operate and recover
+
+Day-to-day controls for an installed Mordecai. This page is a short list. The long explanations are in [the operating manual](../factory/README.md) and the [master bot guide](../factory/master-bot.md).
+
+## Pause everything
+
+`FACTORY_PAUSED` is a repository variable and the global emergency stop. When it is `true`, every entry point stops.
+
+```sh
+gh variable set FACTORY_PAUSED --body true --repo OWNER/REPO
+```
+
+Mordecai itself never sets or clears it. Only `mordecai init` (sets `true`), `mordecai try` (sets `false` after you agree) and `mordecai try --module delivery` (activation) change it. Operations monitoring continues while paused, and a genuine outage still opens an incident.
+
+## Resume
+
+```sh
+gh variable set FACTORY_PAUSED --body false --repo OWNER/REPO
+```
+
+Before you resume, run:
+
+```sh
+mordecai doctor --repo OWNER/REPO
+```
+
+`doctor` checks the App installation permissions, the `factory-publish` and `factory-model` environments, secrets by name, variables, the generated workflow (it runs `sync --check` against `factory.yaml`) and, for delivery, labels, Gate 1 and the default branch rules. It prints each problem as an instruction. It does not start any run.
+
+A repository set up with `scripts/bootstrap.sh` fails `doctor` with the steps to move to `mordecai init`.
+
+## Check what is configured
+
+```sh
+mordecai explain
+mordecai sync --check
+```
+
+`explain` shows what runs, when, with which identity, and who merges. `sync --check` exits 1 when `.github/workflows/mordecai.yml` was edited by hand or no longer matches `factory.yaml`.
+
+## When work is blocked
+
+Delivery stops at a limit and says so on the issue or pull request.
+
+| Label | Meaning | What you do |
+|---|---|---|
+| `factory:review` | A change is waiting for you. | Review and merge, or comment. |
+| `factory:blocked` | A budget is spent or the target is unreachable. The evidence is attached. | Read it, make the decision, then comment `/factory resume` from the `owner` account. |
+| `needs-human` | A one-way door or a decision only you can make. | Decide. See [One-way paths](../reference/one-way-paths.md). |
+
+`/factory resume` must come from the account in `owner` (or `FACTORY_OWNER`) and be later than the latest block. It clears the hold and renews the bounded repair budget. Other commenters cannot renew it. Details: [master bot guide](../factory/master-bot.md#operations-and-owner-decisions).
+
+## Roll back
+
+- **A bad Mordecai release:** `mordecai sync --upgrade OLD_TAG`, then merge. The pin returns to the earlier release. See [Upgrade Mordecai](upgrade-mordecai.md).
+- **A bad change Mordecai opened:** close the pull request, or revert the merge commit. A two-way door is by definition one revert.
+- **A bad configuration change:** revert the `factory.yaml` or `mordecai.yml` pull request.
+- **A leaked credential:** pause, rotate the App key or model key in the environment, run `mordecai doctor`, then resume. For the App key, generate a new key in the App settings and update the `FACTORY_APP_KEY` environment secret.
+
+## Look at a run
+
+`mordecai try` prints a run link. Otherwise open the Actions tab and the workflow named `mordecai`. Each job is named for its module job: `pull-request-review`, `daily-review`, `delivery-*`, `operations`. To start one by hand, use **Run workflow** and choose the job.

@@ -1,6 +1,6 @@
 # CodeQL advanced setup: staged preparation
 
-Issue #2159 records Cabeda's approval to prepare this migration, not to change
+Issue Cabeda/convocados#2159 records Cabeda's approval to prepare this migration, not to change
 security settings before the replacement is validated. The current default
 setup and all branch rules stay active during preparation.
 

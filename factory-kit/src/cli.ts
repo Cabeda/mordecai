@@ -3,13 +3,12 @@
  * `factory validate --config factory.yaml`
  *
  * Exit codes: 0 valid · 3 invalid config · 64 bad usage.
- * The gate and doctor commands land in the next slice.
  */
-import { ConfigError, readConfig } from "./config.ts";
+import { ConfigError, enabledModules, readConfig } from "./config.ts";
 
-const USAGE = `agentic pipeline
+const USAGE = `factory-kit
 
-  factory validate [--config <path>]   parse and check a config
+  factory validate [--config <path>]   check a version 1 factory.yaml
 
 exit codes: 0 valid · 3 invalid config · 64 bad usage`;
 
@@ -23,10 +22,8 @@ function main(args: string[]): number {
   }
   const path = namedFile ? value : "factory.yaml";
   try {
-    const config = readConfig(path);
-    const { implementer, reviewer } = config.agents;
-    console.log(`valid: ${config.vcs.repo} · ${config.pipeline.gates.length} gate(s) · ` +
-      `${implementer.provider}/${implementer.model} → ${reviewer.provider}/${reviewer.model}`);
+    const modules = enabledModules(readConfig(path));
+    console.log(`valid: ${modules.length ? modules.join(", ") : "no modules enabled"}`);
     return 0;
   } catch (error) {
     if (error instanceof ConfigError) {

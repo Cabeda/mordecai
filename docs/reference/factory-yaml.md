@@ -1,0 +1,191 @@
+# `factory.yaml`
+
+`factory.yaml` at the repository root is the only Mordecai configuration you commit. It has two shapes:
+
+- **Version 1** (the module shape). It has `version: 1`. You list the modules you want. Everything else comes from the Mordecai release you pin.
+- **Legacy**. It has no `version` key. It loads exactly as before. See [Legacy shape](#legacy-shape).
+
+Detection looks only at `version`, never at the structure, because the top-level `experts:` key means a lens list in the legacy shape and a map of custom experts in version 1.
+
+Sources of truth: [`scripts/factory/modules.mjs`](../../scripts/factory/modules.mjs) (validation and normalization), [`scripts/factory/release-defaults.mjs`](../../scripts/factory/release-defaults.mjs) (defaults) and [`scripts/factory/config.mjs`](../../scripts/factory/config.mjs) (loading and precedence). Examples: [`examples/v1/`](../../examples/v1).
+
+Check any file offline with `FACTORY_CONFIG=path/to/factory.yaml mordecai explain`. It prints the resolved result. `--json` prints the same facts as JSON. Where a value can come from more than one place, `explain` says which (for example `release default`, or the `FACTORY_*` variable that set it).
+
+## Rules
+
+- A module is enabled when its key is present with a map as its value. Write `{}` for "this release's defaults". Remove the key to disable the module.
+- A key with no value (`pullRequestReview:` and nothing after it) is an error. The message tells you to write `{}`.
+- Unknown keys are errors in version 1. The message lists the allowed keys.
+- A legacy key at the top level of a version 1 file (`identity`, `identities`, `roles`, `autonomy`, `limits`, `runtime`, `workspace`, `operations`) is an error that names its version 1 replacement.
+- The parser is a dependency-free YAML subset. Lists of maps are not supported. Quote values that contain `*`, such as a cron expression.
+- The validator reports every problem in one run. Each message starts with the key path, for example `modules.delivery.limits.attemptsPerTask: expected an integer >= 1`.
+
+## Schema
+
+```yaml
+version: 1                  # required
+owner: your-github-login    # optional; FACTORY_OWNER wins
+
+modules:                    # a module that is absent is disabled
+  pullRequestReview:
+    skills: []
+  dailyReview:
+    schedule: "17 7 * * *"
+    timezone: UTC
+    experts: [ux, security, qa, tester, devops, architecture, sre, product]
+    publish: digest
+  delivery:
+    intake: off
+    merge: manual
+    conflicts: manual
+    checks:
+      required: []
+    limits:
+      concurrentChanges: 1
+      attemptsPerTask: 3
+      issuesPerDay: 2
+      riskLabels: []
+    generatedPaths: []
+  operations:
+    url: https://example.com/health   # required when operations is enabled
+    apps: []
+    recovery: report
+
+experts: {}                 # custom experts; see below
+tools: {}                   # MCP tools; see below
+overrides: {}               # advanced; see below
+```
+
+The values shown are the release defaults. Only `operations.url` has none.
+
+### `owner`
+
+A GitHub login. `FACTORY_OWNER` overrides it. The owner is the account whose `/factory resume` and `/factory agree` comments count.
+
+### `modules.pullRequestReview`
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `skills` | list of repository paths | `[]` | Accepted and validated; not yet executed. See [Add a skill](../how-to/add-a-skill.md). |
+
+### `modules.dailyReview`
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `schedule` | 5-field cron | `"17 7 * * *"` | Written into the generated workflow. Day-of-week and month names (`MON`, `JAN`) are accepted. Ranges must ascend. |
+| `timezone` | IANA zone | `UTC` | Written as the schedule item's `timezone:` key. |
+| `experts` | list, at least one | all eight built-ins | Each is a built-in name or a custom expert defined under `experts`. No duplicates. |
+| `publish` | `preview`, `digest`, `issue` | `digest` | `preview` writes only the job summary. `digest` files one issue per day. `issue` files one issue per finding and the digest. |
+
+Built-in experts: `ux`, `security`, `qa`, `tester`, `devops`, `architecture`, `sre`, `product`.
+
+### `modules.delivery`
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `intake` | `off`, `advise`, `handle` | `off` | `off`: a person applies the ready label. `advise`: Mordecai assesses the backlog on the record and applies the label only after the owner comments `/factory agree`. `handle`: Mordecai offers assessed-ready issues itself. |
+| `merge` | `manual`, `twoWayDoors` | `manual` | `manual`: Mordecai never merges. `twoWayDoors`: it merges changes that are green, approved on the exact head, and touch no [one-way path](one-way-paths.md). Setting this is an owner decision. |
+| `conflicts` | `manual`, `resolve` | `manual` | `resolve` lets the integrator repair merge conflicts under the same attempt budget. |
+| `checks.required` | list of check names | `[]` | Added to the built-in list, never replaces it. |
+| `limits.concurrentChanges` | integer ≥ 1 | `1` | Changes in flight at once. |
+| `limits.concurrentReviews` | integer ≥ 1 | no release default; the code uses 3 | Reviews one run fans out to. |
+| `limits.attemptsPerTask` | integer ≥ 1 | `3` | The repair-round budget per change. See [Round](../factory/CONTEXT.md#round). |
+| `limits.issuesPerDay` | integer ≥ 0 | `2` | New issues admitted per day. |
+| `limits.riskLabels` | list of labels, each at most 50 characters, no commas | `[]` | Exclusive risk lanes: at most one issue with each label in flight. |
+| `generatedPaths` | list of repository paths | `[]` | Paths the workspace regenerates and ignores. |
+
+### `modules.operations`
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `url` | `https` URL | none, required | No credentials, query string or fragment. |
+| `apps` | list of names (letters, digits, `.`, `_`, `-`; at most 63 characters) | `[]` | The apps `restart-once` may restart. |
+| `recovery` | `report`, `restart-once` | `report` | `report` never restarts. `restart-once` restarts each app once per incident. |
+
+### `experts`
+
+A map of custom experts. Accepted and validated; not yet executed. See [Add an expert](../how-to/add-an-expert.md).
+
+| Key | Type | Notes |
+|---|---|---|
+| `<name>.instructions` | repository path ending in `.md` | Required. No `..`, leading `/`, `~`, drive letter, backslash or control character. |
+| `<name>.tools` | list of tool names | Default `[]`. Each must exist under `tools`. |
+
+Names are lowercase letters and hyphens, at least two characters.
+
+### `tools`
+
+A map of MCP tools. Accepted and validated; not yet executed. See [Add an MCP tool](../how-to/add-an-mcp-tool.md).
+
+| Key | Type | Notes |
+|---|---|---|
+| `<name>.type` | `mcp` | Required. |
+| `<name>.url` | `https` URL | Required. No credentials, query string or fragment. |
+| `<name>.tokenFrom` | secret **name**, `UPPER_SNAKE_CASE` | Required. Must not start with `FACTORY_` or `GITHUB_`. |
+
+### `overrides`
+
+Advanced. `mordecai explain` shows what you override.
+
+| Key | Notes |
+|---|---|
+| `roles.<role>.model` | A `provider/model` string. |
+| `roles.<role>.permissions` | Scope to `read`, `write` or `none`. See below. |
+| `limits.<key>` | Same keys and checks as `modules.delivery.limits`. Applies after the module value. |
+| `runtime.opencode`, `runtime.browser` | Pinned version such as `2.4.5`. Defaults `2.4.5` and `0.45.0`. |
+| `runtime.modelChain` | Ordered list of `provider/model`. Defaults `opencode-go/muse-ember-1.1-free`, then `opencode-go/deepseek-v4.1-flash`. |
+| `runtime.compaction.keepTokens`, `.buffer` | Integer ≥ 1, default `16000`. Percentage string such as `"15%"`, default `"15%"`. |
+
+Role names: `orchestrator`, `implementer`, `repairer`, `integrator`, `reviewer`, `merger`, `janitor`, `operator`, `sweeper`.
+
+Permission overrides follow these rules:
+
+- You can lower a scope (`write` to `read`, or `none` to remove it).
+- You cannot raise a scope above what the enabled modules grant that role. The validator names the key.
+- You cannot grant a scope that the role's release profile carries when its module is off. Enable the module instead.
+- You can grant a scope no release profile carries. Convocados grants `orchestrator.discussions: write` this way. The grant is recorded as coming from the file.
+- `administration`, `workflows` and `secrets` can never be granted.
+
+See [Permissions](permissions.md) for what each module derives.
+
+## Precedence
+
+Highest first:
+
+1. `FACTORY_*` environment variables. Repository variables reach Mordecai this way, because workflows bind `vars.FACTORY_*` into the job environment. Empty values count as unset.
+2. `factory.yaml`.
+3. The release defaults of the pinned Mordecai release (version 1 only).
+
+A legacy install has no release-default layer and falls back to `factory.json` when no YAML file exists. `FACTORY_CONFIG` selects a file, or a directory, and wins over the project-root lookup.
+
+| Variable | Overrides |
+|---|---|
+| `FACTORY_MODEL_CHAIN` | `overrides.runtime.modelChain` (the whole chain, comma-separated) |
+| `FACTORY_MODEL` | The head of the model chain. It keeps the committed fallbacks. |
+| `FACTORY_CONCURRENT_CHANGES` | `modules.delivery.limits.concurrentChanges` |
+| `FACTORY_CONCURRENT_REVIEWS` | `modules.delivery.limits.concurrentReviews` |
+| `FACTORY_ATTEMPTS_PER_TASK` | `modules.delivery.limits.attemptsPerTask` |
+| `FACTORY_ISSUES_PER_DAY` | `modules.delivery.limits.issuesPerDay` |
+| `FACTORY_RISK_LABELS` | `modules.delivery.limits.riskLabels` (comma-separated) |
+| `FACTORY_APP_SLUG` | The App identity. Version 1 has no identity key; this variable is the only source. |
+| `FACTORY_OWNER` | `owner` |
+
+`FACTORY_PAUSED`, the admission settings (`FACTORY_MAX_IN_FLIGHT`, `FACTORY_ACTIVE_HOURS`) and the label overrides (`FACTORY_READY_LABEL`, `FACTORY_BLOCKED_LABEL`) are read from the environment only.
+
+## Legacy shape
+
+A file without `version` is the legacy shape. Its top-level keys are `identity`, `identities`, `roles` (permissions per role), `autonomy`, `limits`, `experts` (`orchestratorPrompt` and `lenses`), `runtime`, `workspace`, `operations`, `delivery.requiredChecks` and `owner`. The files [`examples/convocados.factory.yaml`](../../examples/convocados.factory.yaml) and [`examples/dotfiles.factory.yaml`](../../examples/dotfiles.factory.yaml) show it.
+
+The legacy loader is lenient and complete: it needs every role and has no defaults. A legacy install gets a read-only `modules` view that `explain`, `doctor` and `sync` use:
+
+| Legacy | Module view |
+|---|---|
+| A reviewer role with permissions | `pullRequestReview` enabled |
+| `experts.lenses` not empty | `dailyReview` enabled, `publish: issue` |
+| An implementer role with permissions | `delivery` enabled |
+| `autonomy.triageMode` (or `promoteIssues: true`) | `delivery.intake` (`handle` for `promoteIssues`) |
+| `autonomy.mergeTwoWayDoors` | `delivery.merge` |
+| `autonomy.resolveConflicts` | `delivery.conflicts` |
+| `operations` map | `operations` |
+
+To move a legacy install to version 1, see [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md). [`examples/v1/convocados.factory.yaml`](../../examples/v1/convocados.factory.yaml) is the Convocados legacy file expressed in version 1.

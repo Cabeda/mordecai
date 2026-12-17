@@ -1,5 +1,7 @@
 # Mordecai self-delivery
 
+> For new installs use `mordecai init`; this page documents the legacy copied-workflow install and the self-delivery runbook. See the [README](../../README.md) and [Deliver your first issue](../tutorials/deliver-your-first-issue.md).
+
 The default-branch workflow orchestrates the bootstrap. Every delivery and
 review job checks out the same owner-selected 40-character
 `FACTORY_RUNTIME_SHA`. The issue candidate starts at the workflow's

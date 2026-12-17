@@ -1,0 +1,31 @@
+Mordecai v1.6.0 · factory.yaml v1
+
+pullRequestReview  enabled
+  Runs on      pull requests opened, updated, reopened or marked ready, from branches in this
+               repository (forks are skipped)
+  Identity     the GitHub App configured by FACTORY_APP_SLUG
+  Model        opencode-go/muse-ember-1.1-free (release default)
+  Publishes    one review comment and a "Factory Review" check per head
+  Merges       never. Merges stay with maintainers.
+dailyReview        enabled
+  Runs on      every day at 07:17 (UTC), or on demand
+  Identity     the GitHub App configured by FACTORY_APP_SLUG
+  Model        opencode-go/muse-ember-1.1-free (release default)
+  Experts      ux, architecture, qa, tester, security, devops, sre, product
+  Publishes    one issue per finding, at most 5 per run, never queued for delivery
+delivery           enabled
+  Runs on      issues labelled ready-for-agent; Mordecai assesses new issues and offers them itself,
+               and only genuine owner choices escalate, as a question
+  Identity     the GitHub App configured by FACTORY_APP_SLUG
+  Model        opencode-go/muse-ember-1.1-free (release default)
+  Publishes    Changes on factory/* branches
+  Merges       two-way-door Changes that pass review and required checks: CI, Analyze
+               (javascript-typescript), Typecheck, Lint, Dependency Audit, Build, PR Links Issue;
+               one-way doors wait for the owner
+  Limits       3 Changes at a time · 10 attempts per task · 6 issues per day · exclusive risk lanes:
+               database
+operations         enabled
+  Runs on      health URL https://convocados.cabeda.dev/api/health every 5 minutes
+  Identity     the GitHub App configured by FACTORY_APP_SLUG
+  Recovery     restart-once
+  Publishes    health reports; restarts convocados, convocados-scheduler once when a check fails

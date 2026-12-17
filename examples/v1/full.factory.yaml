@@ -1,0 +1,64 @@
+# Every module, one custom expert with one tool, and the advanced overrides.
+# Values not written here come from the Mordecai release you pin
+# (scripts/factory/release-defaults.mjs); `mordecai explain` shows which.
+version: 1
+owner: your-github-login
+
+modules:
+  # Review pull requests from branches in this repository.
+  pullRequestReview:
+    skills:
+      - .agents/skills/api-compatibility
+
+  # Scan the codebase on a schedule. Quote the cron: `*` is text only when quoted.
+  dailyReview:
+    schedule: "0 8 * * 1-5"
+    timezone: Europe/Lisbon
+    experts: [architecture, security, qa]
+    publish: issue          # preview | digest | issue
+
+  # Deliver approved issues as pull requests. Merging stays with you.
+  delivery:
+    intake: advise          # off | advise | handle
+    merge: manual           # manual | twoWayDoors
+    conflicts: manual       # manual | resolve
+    checks:
+      required: ["CI / test"]
+    limits:
+      concurrentChanges: 1
+      attemptsPerTask: 3
+      issuesPerDay: 2
+      riskLabels: [database]
+    generatedPaths:
+      - dist/schema.d.ts
+
+  # Probe a public health URL and report (or restart once) when it fails.
+  operations:
+    url: https://app.example.com/api/health
+    apps: [web]
+    recovery: report        # report | restart-once
+
+# A custom expert replaces the built-in one of the same name.
+experts:
+  architecture:
+    instructions: .github/mordecai/architecture.md
+    tools: [serviceCatalog]
+
+# A tool names the SECRET that holds its token, never the token itself.
+tools:
+  serviceCatalog:
+    type: mcp
+    url: https://catalog.internal.example/mcp
+    tokenFrom: SERVICE_CATALOG_TOKEN
+
+# Advanced. A permission override can only lower what the modules grant, or
+# add a scope no release profile carries.
+overrides:
+  limits:
+    concurrentChanges: 1
+  roles:
+    reviewer:
+      model: opencode-go/deepseek-v4.1-flash
+    sweeper:
+      permissions:
+        pull_requests: read

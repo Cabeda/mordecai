@@ -4,6 +4,7 @@ import { basename, extname, join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { parseSimpleYaml } from "./factory-yaml.mjs";
 import { parseModelChain } from "./model-chain.mjs";
+import { isV1, legacyModules, normalizeConfig } from "./modules.mjs";
 
 /**
  * Factory configuration, in precedence order (highest first):
@@ -28,6 +29,11 @@ import { parseModelChain } from "./model-chain.mjs";
  * FACTORY_CONFIG (env or the explicit file argument) selects the file — or a
  * directory, resolved by the same yaml-before-json rule — and wins over the
  * project-root lookup. File format follows the extension.
+ *
+ * Two shapes. A file with `version: 1` is the module shape (modules.mjs turns
+ * it into the internal shape below, using this release's defaults). A file
+ * without `version` is the legacy shape and loads exactly as before; it only
+ * gains `version: 0` and a `modules` view of what it effectively enables.
  */
 const CONFIG_NAMES = ["factory.yaml", "factory.yml", "factory.json"];
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -93,6 +99,11 @@ export function readyLabel(sourceEnv = env) {
 export function applyFactoryEnvOverrides(config, sourceEnv = env) {
   config.runtime ??= {};
   config.limits ??= {};
+  // A v1 config carries a `sources` map (where each resolved value came from);
+  // an env override marks the value it replaced. Legacy configs have none.
+  const mark = (path) => {
+    if (config.sources) config.sources[path] = "env";
+  };
 
   if (present(sourceEnv.FACTORY_MODEL_CHAIN)) {
     const entries = String(sourceEnv.FACTORY_MODEL_CHAIN).split(",").map((entry) => entry.trim());
@@ -102,6 +113,7 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
       throw new Error(`Invalid FACTORY_MODEL_CHAIN: ${error instanceof Error ? error.message : String(error)}`);
     }
     config.runtime.modelChain = entries;
+    mark("overrides.runtime.modelChain");
   }
 
   if (present(sourceEnv.FACTORY_MODEL)) {
@@ -127,32 +139,40 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
     const rest = parseModelChain(config.runtime.modelChain ?? [model]).slice(1)
       .filter((entry) => `${entry.providerID}/${entry.id}` !== model);
     config.runtime.modelChain = [model, ...rest.map((entry) => `${entry.providerID}/${entry.id}`)];
+    mark("overrides.runtime.modelChain");
   }
 
   if (present(sourceEnv.FACTORY_CONCURRENT_CHANGES)) {
     config.limits.concurrentChanges = parseCount(sourceEnv, "FACTORY_CONCURRENT_CHANGES", 1);
+    mark("modules.delivery.limits.concurrentChanges");
   }
   if (present(sourceEnv.FACTORY_CONCURRENT_REVIEWS)) {
     config.limits.concurrentReviews = parseCount(sourceEnv, "FACTORY_CONCURRENT_REVIEWS", 1);
+    mark("modules.delivery.limits.concurrentReviews");
   }
   if (present(sourceEnv.FACTORY_ATTEMPTS_PER_TASK)) {
     config.limits.attemptsPerTask = parseCount(sourceEnv, "FACTORY_ATTEMPTS_PER_TASK", 1);
+    mark("modules.delivery.limits.attemptsPerTask");
   }
   if (present(sourceEnv.FACTORY_ISSUES_PER_DAY)) {
     config.limits.issuesPerDay = parseCount(sourceEnv, "FACTORY_ISSUES_PER_DAY", 0);
+    mark("modules.delivery.limits.issuesPerDay");
   }
   if (present(sourceEnv.FACTORY_APP_SLUG)) {
     const slug = String(sourceEnv.FACTORY_APP_SLUG).trim();
     if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) throw new Error("Invalid FACTORY_APP_SLUG");
     config.identities[config.identity].login = `${slug}[bot]`;
+    mark("identities.master.login");
   }
 
   if (present(sourceEnv.FACTORY_OWNER)) {
     config.owner = String(sourceEnv.FACTORY_OWNER).trim();
+    mark("owner");
   }
   if (present(sourceEnv.FACTORY_RISK_LABELS)) {
     config.limits.riskLabels = String(sourceEnv.FACTORY_RISK_LABELS)
       .split(",").map((entry) => entry.trim()).filter(Boolean);
+    mark("modules.delivery.limits.riskLabels");
   }
 
   const triage = config.autonomy?.triageMode;
@@ -184,8 +204,22 @@ export function loadConfig(file, sourceEnv = env) {
   const target = resolveConfigFile(file, sourceEnv);
   const text = readFileSync(target, "utf8");
   const extension = extname(String(target)).toLowerCase();
-  const config = extension === ".yaml" || extension === ".yml" ? parseSimpleYaml(text) : JSON.parse(text);
-  return applyFactoryEnvOverrides(config, sourceEnv);
+  const raw = extension === ".yaml" || extension === ".yml" ? parseSimpleYaml(text) : JSON.parse(text);
+  if (isV1(raw)) {
+    const config = applyFactoryEnvOverrides(normalizeConfig(raw), sourceEnv);
+    // The modules view reports the effective limits, including env overrides.
+    config.modules.delivery.limits = { ...config.modules.delivery.limits, ...config.limits };
+    return config;
+  }
+  // `version` selects the module shape; any other value is not a legacy file
+  // and must not be silently read as one.
+  if (raw !== null && typeof raw === "object" && !Array.isArray(raw) && Object.hasOwn(raw, "version")) {
+    throw new Error(`Unsupported factory config version: ${JSON.stringify(raw.version)} (this release reads version: 1, or no version for the legacy shape)`);
+  }
+  const config = applyFactoryEnvOverrides(raw, sourceEnv);
+  config.version = 0;
+  config.modules = legacyModules(config);
+  return config;
 }
 
 export function resolveRole(config, role) {

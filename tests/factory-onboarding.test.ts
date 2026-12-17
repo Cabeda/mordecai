@@ -7,9 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  APP_PERMISSIONS, appJwt, buildManifest, installationProblems, installUrl, registrationUrl, verifyRegistration,
-  verifySharedApp,
+  APP_PERMISSIONS, appJwt, buildManifest, installationProblems, installationWarnings, installUrl, registrationUrl,
+  verifyRegistration, verifySharedApp,
 } from "../scripts/factory/onboarding/github-app.mjs";
+import { appPermissions, normalizeConfig } from "../scripts/factory/modules.mjs";
+import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import { branchRules, environmentIsMainOnly, providerSecret, rulesMatch, safeDestination, setupIsFresh } from "../scripts/factory/onboarding/enrollment.mjs";
 
 test("the manifest uses a local callback and grants only factory permissions", () => {
@@ -81,6 +83,51 @@ test("the existing-App flow validates install scope and never asks for admin per
   assert.ok(installationProblems({ ...app, permissions: { administration: "write" } }, installation, "cabeda/mordecai").length);
   assert.equal(installUrl("mordecai-fixture"), "https://github.com/apps/mordecai-fixture/installations/new");
   assert.throws(() => installUrl("https://example.invalid"));
+});
+
+test("an installation needs at least what the enabled modules need; extras warn instead of failing", () => {
+  const modules = (...names: string[]) =>
+    normalizeConfig(parseSimpleYaml(`version: 1\nmodules:\n${names.map((name) => `  ${name}: {}`).join("\n")}\n`)).modules;
+  const review = appPermissions(modules("pullRequestReview"));
+  const app = { id: 42, permissions: review };
+  const installation = { app_id: 42, repository_selection: "selected", account: { login: "Cabeda" }, permissions: { ...review, metadata: "read" } };
+
+  // A review-only installation passes for review, in either form of the argument, and fails the legacy full set.
+  assert.deepEqual(installationProblems(app, installation, "cabeda/mordecai", review), []);
+  assert.deepEqual(installationProblems(app, installation, "cabeda/mordecai", modules("pullRequestReview")), []);
+  assert.deepEqual(installationWarnings(app, installation, review), []);
+  assert.ok(installationProblems(app, installation, "cabeda/mordecai").some((problem) => problem.includes("contents:write")));
+
+  // Delivery needs more than review grants.
+  const delivery = installationProblems(app, installation, "cabeda/mordecai", modules("delivery"));
+  assert.ok(delivery.includes("The installation requires contents:write"));
+  assert.ok(delivery.includes("The installation requires issues:write"));
+
+  // The full legacy set is a superset of review: it passes, with a warning naming what is extra.
+  const full = { ...installation, permissions: APP_PERMISSIONS };
+  assert.deepEqual(installationProblems(app, full, "cabeda/mordecai", review), []);
+  assert.deepEqual(installationProblems(app, full, "cabeda/mordecai"), []);
+  assert.match(installationWarnings(app, full, review)[0], /contents:write/);
+  assert.match(installationWarnings(app, full, review)[0], /actions:read/);
+  assert.deepEqual(installationWarnings(app, full), []);
+
+  // Admin permissions are still refused, however much the modules need.
+  assert.ok(installationProblems(app, { ...installation, permissions: { ...review, administration: "write" } }, "cabeda/mordecai", review)
+    .some((problem) => problem.includes("administration")));
+  // A higher level satisfies a lower one.
+  assert.deepEqual(installationProblems(app, { ...installation, permissions: { ...review, issues: "write" } }, "cabeda/mordecai", review), []);
+});
+
+test("the manifest and the registration URL request only the permission set they are given", () => {
+  const review = { contents: "read", pull_requests: "write", issues: "read", checks: "write" };
+  const manifest = buildManifest("Mordecai Fixture", "http://127.0.0.1:43100/callback", review);
+  assert.deepEqual(manifest.default_permissions, review);
+  assert.deepEqual(buildManifest("Mordecai Fixture", "http://127.0.0.1:43100/callback").default_permissions, APP_PERMISSIONS);
+  const url = new URL(registrationUrl("Mordecai Factory", review));
+  assert.equal(url.searchParams.get("contents"), "read");
+  assert.equal(url.searchParams.get("pull_requests"), "write");
+  assert.equal(url.searchParams.has("actions"), false);
+  assert.equal(url.searchParams.has("administration"), false);
 });
 
 test("App auth uses the supplied RSA key and short expiration", () => {

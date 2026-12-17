@@ -24,6 +24,7 @@ set -euo pipefail
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 ref="${FACTORY_REF:-main}"
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ "${FACTORY_PAUSED:-}" = "true" ]; then
   echo "FACTORY_PAUSED=true — the factory is stopped. Nothing dispatched." >&2
@@ -32,8 +33,31 @@ fi
 
 # Runs that exist but have not started: a dispatch now would only queue behind them.
 waiting() {
-  gh run list --repo "$repo" --workflow "$1" --limit 30 --json status \
-    --jq '[.[] | select(.status == "queued" or .status == "pending" or .status == "waiting" or .status == "requested")] | length'
+  local target workflow run_name
+  target="$(node "$here/dispatch.mjs" target "$1")"
+  workflow="${target%%$'\t'*}"
+  run_name="$(node "$here/dispatch.mjs" run-filter "$1")"
+  if [ -z "$run_name" ]; then
+    gh run list --repo "$repo" --workflow "$workflow" --limit 30 --json status \
+      --jq '[.[] | select(.status == "queued" or .status == "pending" or .status == "waiting" or .status == "requested")] | length'
+  else
+    # One caller serves every job: tell them apart by the run title.
+    FACTORY_RUN_TITLE="$run_name" gh run list --repo "$repo" --workflow "$workflow" --limit 100 --json status,displayTitle \
+      --jq '[.[] | select(.displayTitle == $ENV.FACTORY_RUN_TITLE) | select(.status == "queued" or .status == "pending" or .status == "waiting" or .status == "requested")] | length'
+  fi
+}
+
+# gh_dispatch <workflow-file> [gh workflow run -f ...]: native file, or the caller plus job=<id>.
+gh_dispatch() {
+  local file="$1" target workflow
+  shift
+  local -a extra=()
+  target="$(node "$here/dispatch.mjs" target "$file")"
+  workflow="${target%%$'\t'*}"
+  if [ "$target" != "$workflow" ]; then
+    IFS=$'\t' read -r -a extra <<< "${target#*$'\t'}"
+  fi
+  gh workflow run "$workflow" --repo "$repo" --ref "$ref" ${extra[@]+"${extra[@]}"} "$@"
 }
 
 # dispatch <workflow-file> <max-waiting> [gh workflow run -f ...]
@@ -46,7 +70,7 @@ dispatch() {
     echo "- \`$file\`: $queued run(s) already waiting — skipped" | tee -a "$summary"
     return 0
   fi
-  gh workflow run "$file" --repo "$repo" --ref "$ref" "$@"
+  gh_dispatch "$file" "$@"
   echo "- \`$file\`${*:+ ($*)}: dispatched" | tee -a "$summary"
 }
 
@@ -79,7 +103,7 @@ if [ -n "$ready_issues" ]; then
   while IFS= read -r ready_issue; do
     [ -n "$ready_issue" ] || continue
     [ "$dispatched_now" -lt "$room" ] || break
-    gh workflow run factory-issue.yml --repo "$repo" --ref "$ref" -f issue="$ready_issue"
+    gh_dispatch factory-issue.yml -f issue="$ready_issue"
     echo "- \`factory-issue.yml\` (issue=$ready_issue): dispatched" | tee -a "$summary"
     dispatched_now=$((dispatched_now + 1))
   done <<< "$ready_issues"

@@ -1,0 +1,37 @@
+# examples/convocados.factory.yaml (the legacy shape) expressed in version 1.
+# It mirrors the running Convocados policy, not a template default: automatic
+# promotion, two-way-door merges and conflict resolution are deliberate,
+# owner-approved settings, and changing them is an owner decision.
+version: 1
+owner: Cabeda
+
+modules:
+  pullRequestReview: {}
+  dailyReview:
+    experts: [ux, architecture, qa, tester, security, devops, sre, product]
+    publish: issue
+  delivery:
+    intake: handle
+    merge: twoWayDoors
+    conflicts: resolve
+    limits:
+      concurrentChanges: 3
+      attemptsPerTask: 10
+      issuesPerDay: 6
+      # Exclusive risk lane: at most one database-labelled issue in flight.
+      riskLabels: [database]
+    generatedPaths:
+      - .astro/types.d.ts
+  operations:
+    url: https://convocados.cabeda.dev/api/health
+    apps: [convocados, convocados-scheduler]
+    recovery: restart-once
+
+overrides:
+  roles:
+    orchestrator:
+      permissions:
+        discussions: write
+    sweeper:
+      permissions:
+        pull_requests: read

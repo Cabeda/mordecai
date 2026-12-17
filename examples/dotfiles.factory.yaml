@@ -4,7 +4,8 @@
 identity: master
 identities:
   master:
-    login: convocados-master[bot]
+    # Replace with your GitHub App's slug: `<slug>[bot]`. FACTORY_APP_SLUG overrides it.
+    login: your-app[bot]
 roles:
   orchestrator:
     permissions:

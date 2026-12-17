@@ -5,7 +5,16 @@ import { parseArgs } from "node:util";
 import { buildManifest, installUrl, registerApp, registrationUrl, verifySharedApp } from "./onboarding/github-app.mjs";
 import { activate, doctor, enroll, enrollmentApp, enrollmentPlan, startSetupCheck } from "./onboarding/enrollment.mjs";
 
-const usage = `Mordecai GitHub App onboarding
+const usage = `Mordecai
+
+Start here:
+  init     connect a GitHub App, choose a module, open the adoption pull request
+  try      run the enabled module once on real work (a pull request, a daily preview, one issue)
+  explain  what runs, when, with which identity and tools, what it publishes, who merges
+  sync     regenerate .github/workflows/mordecai.yml from factory.yaml (--check, --upgrade, --migrate)
+Run \`mordecai <command> --help\` for options.
+
+Lower-level onboarding:
   register-url [--name NAME] [--no-open] [--dry-run]  open GitHub's pre-filled registration form (URL-parameter template)
   register [--manifest --name NAME --key-file PATH [--organization ORG]] [--dry-run]  URL template by default; --manifest captures the PEM automatically
   existing --app-slug SLUG

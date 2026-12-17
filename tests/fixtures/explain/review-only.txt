@@ -1,0 +1,12 @@
+Mordecai v1.6.0 · factory.yaml v1
+
+pullRequestReview  enabled
+  Runs on      pull requests opened, updated, reopened or marked ready, from branches in this
+               repository (forks are skipped)
+  Identity     the GitHub App configured by FACTORY_APP_SLUG
+  Model        opencode-go/muse-ember-1.1-free (release default)
+  Publishes    one review comment and a "Factory Review" check per head
+  Merges       never. Merges stay with maintainers.
+dailyReview        disabled (add `dailyReview: {}` under modules)
+delivery           disabled (add `delivery: {}` under modules)
+operations         disabled (add `operations: { url: https://example.com/health }` under modules)

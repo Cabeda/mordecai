@@ -1,0 +1,11 @@
+Mordecai v0.0.0-eval · factory.yaml v1
+
+pullRequestReview  disabled (add `pullRequestReview: {}` under modules)
+dailyReview        enabled
+  Runs on      every day at 07:17 (UTC), or on demand
+  Identity     the GitHub App configured by FACTORY_APP_SLUG
+  Model        opencode-go/muse-ember-1.1-free (release default)
+  Experts      ux, security, qa, tester, devops, architecture, sre, product
+  Publishes    one issue per run labelled factory:explored, never queued for delivery
+delivery           disabled (add `delivery: {}` under modules)
+operations         disabled (add `operations: { url: https://example.com/health }` under modules)

@@ -1,0 +1,11 @@
+# `sync --upgrade TAG` changes only the pinned SHA and its tag comment.
+id: upgrade
+title: sync --upgrade changes only the pin
+forges: [github, gitlab]
+tiers: [generation, journey]
+config:
+  version: 1
+  modules:
+    pullRequestReview: {}
+    dailyReview: {}
+journey: sync-upgrade

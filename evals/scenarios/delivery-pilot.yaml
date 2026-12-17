@@ -1,0 +1,17 @@
+# One approved issue becomes one Change with Gate 1 evidence; merges stay
+# manual (M3). E1 proves what is generated (and that GitLab refuses it); the
+# journey itself cannot run offline yet.
+id: delivery-pilot
+title: One approved issue becomes one Change; merging stays manual
+forges: [github, gitlab]
+tiers: [generation, journey]
+config:
+  version: 1
+  modules:
+    delivery:
+      intake: advise
+journey: delivery-pilot
+unsupported:
+  journey:
+    github: "delivery calls gh directly (issue-attempt.ts, deliver.ts, round-publication.ts, owner-publication.ts, next-issue.ts and others) and is not behind the Forge port, so the memory forge cannot drive it; the real flow needs a model and a worktree (E4)"
+    gitlab: "sync refuses to generate delivery for GitLab (its workflows need the GitHub Actions runtime); there is no GitLab delivery entrypoint"
