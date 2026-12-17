@@ -13,7 +13,13 @@ Run the commands from a checkout of the Mordecai release you want to use, or fro
 
 ## Pin a commit
 
-No Mordecai release has callable workflows yet, so `init` cannot pick a release for you. Pin a commit of `Cabeda/mordecai` that has them. The examples write it as `<commit>` (a full 40-character SHA) and `PATH` (a local clone of `Cabeda/mordecai` checked out at that commit). `--runtime PATH` lets Mordecai check the pin without the network. See [Versions](../../README.md#reference-notes).
+No Mordecai release has callable workflows yet, so `init` cannot pick a release for you. Pin a commit of `Cabeda/mordecai` that has them. Every example in these docs uses this pin, and the other pages link here instead of repeating it.
+
+1. Clone `Cabeda/mordecai` to a directory `PATH`, for example `~/src/mordecai`.
+2. Check out the commit that includes modular adoption: the PR #140 merge commit, or `main` after that pull request merges.
+3. Run `git -C PATH rev-parse HEAD`. Its output is `<commit>`, a full 40-character SHA.
+
+Pass `--sha <commit>` and `--runtime PATH`. `--runtime` lets Mordecai check the pin without the network, and it refuses a commit whose workflows cannot be called.
 
 ## 1. Preview the plan
 
@@ -22,7 +28,7 @@ mordecai init --module pullRequestReview --repo OWNER/REPO \
   --sha <commit> --runtime PATH --dry-run
 ```
 
-`--dry-run` changes nothing. It prints the GitHub App permissions Mordecai will request, the environments, secrets and variables it will set, and the body of the adoption pull request. For this module the permissions are `contents: read`, `pull_requests: write`, `issues: read` and `checks: write`. It exits 2 if the pin cannot be called.
+`--dry-run` changes nothing. It prints the GitHub App permissions Mordecai will request, the environments, secrets and variables it will set, and the body of the adoption pull request. For this module the permissions are `contents: read`, `pull_requests: write`, `issues: read` and `checks: write`. It exits 2 if the pin cannot be called. When inputs are missing, it lists them under `Inputs still needed for a real run: ...`.
 
 ## 2. Connect and set up
 
@@ -36,6 +42,8 @@ mordecai init --module pullRequestReview --repo OWNER/REPO \
 ```
 
 To create the App instead, replace `--app-id 123456` with `--create-app`, and give `--key-file` a path that does not exist yet. See [Connect a GitHub App](../how-to/connect-a-github-app.md).
+
+A real run stops with a sign-in message and exits 2 when `gh` is not signed in. Run `gh auth login` and try again.
 
 `init` then:
 

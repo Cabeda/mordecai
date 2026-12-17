@@ -16,7 +16,7 @@ No release has callable workflows yet, so pin a commit. Run from your repository
 mordecai sync --migrate --from v1.5.0 --sha <commit> --runtime PATH
 ```
 
-`--from` takes the Mordecai tag or the full commit SHA that your copies came from. `--runtime PATH` is a local clone of `Cabeda/mordecai` at the pinned commit. See [Upgrade Mordecai](upgrade-mordecai.md#which-pin-to-use).
+`--from` is optional. It takes the Mordecai tag or the full commit SHA that your copies came from. When you pass a SHA, the header shows it as `<sha> (<tag>)`, with the tag that points at it. `--runtime PATH` is a local clone of `Cabeda/mordecai` at the pinned commit. To get `<commit>` and `PATH`, see [Pin a commit](../tutorials/review-your-first-pull-request.md#pin-a-commit).
 
 The plan compares each copy with one ref. The ref is chosen in this order:
 
@@ -92,7 +92,7 @@ mordecai doctor --repo OWNER/REPO
 - `--migrate` works on GitHub only. It cannot be combined with `--check` or `--upgrade`.
 - A `factory.yaml` with a `modules:` key and no `version: 1` is handled by `--migrate`, in one of two ways:
   - If `modules:` is the only key, the plan says `factory.yaml has modules: without version: 1; the conversion adds version: 1`. `--apply` adds `version: 1` to `factory.yaml` and to `factory.json` if that file exists.
-  - If the file also has legacy keys, the plan prints `factory.yaml mixes legacy keys (<list>) with modules:. Remove the modules: block (legacy files work with mordecai.yml) or convert the file to version: 1 by hand (docs/reference/factory-yaml.md).` `--apply` refuses until you fix the file. Remove the `modules:` block to keep the legacy shape, or convert the file to `version: 1` by hand.
+  - If the file also has legacy keys, the plan prints the note `factory.yaml mixes legacy keys (<list>) with modules:` first. Its add line for the generated file reads `blocked   .github/workflows/mordecai.yml (fix factory.yaml first)`. The plan has no `Re-run with --apply` line, and `--apply` exits 2 until you fix the file. Remove the `modules:` block to keep the legacy shape, or convert the file to `version: 1` by hand (docs/reference/factory-yaml.md).
 - Pass `--ci-workflow NAME` and `--release-workflow NAME` if your CI and release workflows are not called `CI` and `Release`. The delivery heartbeat and the operations module follow those workflows.
 - The reusable workflows are one-way doors in Mordecai itself (`.github/` is in [one-way paths](../reference/one-way-paths.md)). In your repository, changing `mordecai.yml` is also a workflow change. Review it like one.
 - A repository set up with `scripts/bootstrap.sh` keeps repository-level secrets and a `Factory` ruleset. `mordecai doctor` rejects that layout and prints the steps to move to `mordecai init`. Run `mordecai init` before you delete the repository-level secrets.

@@ -16,7 +16,7 @@ The generated caller calls the workflows with `workflow_call`. The pin must be a
 No Mordecai release accepts workflow_call yet (newest: vX.Y.Z). Pin a commit instead: mordecai sync --sha <sha> --runtime PATH
 ```
 
-Until a release includes modular adoption, pin a commit. Every journey does this:
+Until a release includes modular adoption, pin a commit. Every journey does this. To get `<commit>` and `PATH`, see [Pin a commit](../tutorials/review-your-first-pull-request.md#pin-a-commit):
 
 ```sh
 mordecai sync --sha <40-hex sha> --runtime PATH
@@ -30,7 +30,7 @@ Without `--runtime`, `init` and `sync` fetch the workflow files from `raw.github
 could not verify ...; pass --runtime PATH, or --no-verify-pin to skip
 ```
 
-`--no-verify-pin` skips the check. Use it only when you have checked the commit another way.
+On success they print `verified <label> accepts workflow_call (raw.githubusercontent.com)`. `--no-verify-pin` skips the check. Use it only when you have checked the commit another way.
 
 A pin that cannot be called is refused, with a message in this form:
 
@@ -81,8 +81,10 @@ Fetch the tags in that checkout, or pass `--sha` for the commit.
 `sync` refuses to move the pin to an older release. It stops with:
 
 ```text
-vX.Y.Z (<sha>) is older than the current pin <sha>; pass --allow-downgrade to move back
+--sha <sha> (<tag>|untagged) is older than the current pin <sha> (<tag>); pass --allow-downgrade to move back
 ```
+
+`--upgrade` prints the same message in the same shape.
 
 Pass `--allow-downgrade` with `--upgrade` or `--sha` only when you mean to roll back:
 
@@ -92,7 +94,7 @@ mordecai sync --upgrade vX.Y.Z --allow-downgrade
 
 ## Modules that were removed
 
-`sync` refuses to drop a module that the generated workflow still runs, unless you pass `--yes`. The check applies to write mode, `--dry-run` and `--check`:
+`sync` refuses to drop a module that the generated workflow still runs, unless you pass `--yes`. The check applies to write mode, `--dry-run` and `--check`. Without `--yes`, `--dry-run` and `--check` print the warning and the diff, then exit 2. Other drift under `--check` exits 1:
 
 ```text
 warning: <module> is enabled in .github/workflows/mordecai.yml but not in factory.yaml; this sync removes it
@@ -124,7 +126,7 @@ An upgrade can change what a module does. Before you merge it:
 
 1. Read the release notes for the tag.
 2. Run `mordecai sync --dry-run --upgrade vX.Y.Z` and read the diff.
-3. Run `mordecai explain` with the new release checked out, and compare it with the previous output. Release defaults can change what `{}` means. The header of `explain` shows the release the generated workflow pins.
+3. Run `mordecai explain` with the new release checked out, and compare it with the previous output. Release defaults can change what `{}` means. `explain` prints `Pinned: <sha> (<tag>|untagged)` from `mordecai.yml`. Its header's `CLI` line shows the checkout you run it from, so check that it is the release you expect.
 4. Run `mordecai doctor --repo OWNER/REPO`. A release can raise the App permissions a module needs.
 
 If the upgrade goes wrong, revert the pull request. The pin returns to the previous SHA.

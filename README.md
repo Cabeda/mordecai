@@ -21,7 +21,7 @@ Named for Dungeon Crawler Carl's guildmaster: the trainer who knows the System's
 
 Run the commands from any directory. Mordecai asks `gh` for the repository, or you pass `--repo OWNER/REPO`. Each journey ends with `mordecai try`, which shows Mordecai working on your repository.
 
-No released tag up to v1.22.0 has callable workflows, so every journey pins a commit. Replace `<commit>` with a full 40-character SHA of `Cabeda/mordecai` that has them, and `PATH` with a local clone of `Cabeda/mordecai` at that commit. See [Versions](#reference-notes).
+No released tag up to v1.22.0 has callable workflows, so every journey pins a commit. Replace `<commit>` with a full 40-character SHA of `Cabeda/mordecai` that has them, and `PATH` with a local clone of `Cabeda/mordecai` at that commit. See [Pin a commit](docs/tutorials/review-your-first-pull-request.md#pin-a-commit).
 
 ### Review pull requests
 
@@ -33,7 +33,7 @@ Tutorial: [Review your first pull request](docs/tutorials/review-your-first-pull
 
 ### Review the codebase daily
 
-1. Add `dailyReview: {}` under `modules` in `factory.yaml`. The file needs `version: 1` at the top. A file with only a `modules:` key gets it from `mordecai sync --migrate --apply`. A file with other legacy keys must be converted first; see [Existing installs](#existing-installs).
+1. Add `dailyReview: {}` under `modules` in `factory.yaml`. The file needs `version: 1` at the top. A file with only a `modules:` key gets it from `mordecai sync --migrate --from TAG --sha <commit> --runtime PATH --apply`. A file with other legacy keys must be converted first; see [Existing installs](#existing-installs).
 2. `mordecai sync --sha <commit> --runtime PATH` regenerates the workflow. Run `mordecai sync --dry-run` first to see the diff. Commit both files in a pull request.
 3. `mordecai try --module dailyReview` runs the review once in preview mode. Nothing is written to GitHub.
 
@@ -66,8 +66,8 @@ To move to the module shape, run `mordecai sync --migrate` from your repository.
 
 A `factory.yaml` with a `modules:` key and no `version: 1` is handled by `mordecai sync --migrate`:
 
-- If `modules:` is the only key, `mordecai sync --migrate --from TAG --apply` adds `version: 1`.
-- If the file also has legacy keys, the plan refuses with `factory.yaml mixes legacy keys (<list>) with modules:`. Remove the `modules:` block (legacy files work with `mordecai.yml`), or convert the file to `version: 1` by hand. See the [factory.yaml reference](docs/reference/factory-yaml.md). `--apply` refuses until you fix it.
+- If `modules:` is the only key, `mordecai sync --migrate --from TAG --sha <commit> --runtime PATH --apply` adds `version: 1`. `--from TAG` is optional. It names the release the copies came from.
+- If the file also has legacy keys, the plan prints `factory.yaml mixes legacy keys (<list>) with modules:` first. Its add line reads `blocked   .github/workflows/mordecai.yml (fix factory.yaml first)`, and it has no `Re-run with --apply` line. `--apply` exits 2 until you fix the file. Remove the `modules:` block (legacy files work with `mordecai.yml`), or convert the file to `version: 1` by hand. See the [factory.yaml reference](docs/reference/factory-yaml.md).
 
 See [Migrate from copied workflows](docs/how-to/migrate-from-copied-workflows.md).
 
@@ -106,8 +106,8 @@ The [evals design](docs/factory/design/evals.md) lists exactly what each journey
 - **Versions** are semver tags on `main`. Pushing `vX.Y.Z` makes the release workflow float `vX`. The generated workflow pins a full commit SHA with the tag as a comment, so an upgrade is a one-line diff (`mordecai sync --upgrade vX.Y.Z`). The generated caller calls Mordecai's workflows with `workflow_call`, so the pin must be a release or commit whose workflows accept that trigger. No tag up to v1.22.0 does.
   - `init` and `sync` pick the newest `vX.Y.Z` release whose workflows accept `workflow_call`, and print `pinning vX.Y.Z (newest release)` when they pick a tag. If none qualifies, they stop with `No Mordecai release accepts workflow_call yet (newest: vX.Y.Z). Pin a commit instead: mordecai sync --sha <sha> --runtime PATH`.
   - `--runtime PATH` is a local clone of `Cabeda/mordecai` at the pinned commit. With it, `init` and `sync` check the pin locally and refuse one that predates callable workflows.
-  - Without `--runtime`, `init` and `sync` fetch the workflow files from `raw.githubusercontent.com` to check the pin. If that fails they exit 2: `could not verify ...; pass --runtime PATH, or --no-verify-pin to skip`.
-  - `mordecai explain`'s header shows the release the generated workflow pins.
+  - Without `--runtime`, `init` and `sync` fetch the workflow files from `raw.githubusercontent.com` to check the pin. On success they print `verified <label> accepts workflow_call (raw.githubusercontent.com)`. If that fails they exit 2: `could not verify ...; pass --runtime PATH, or --no-verify-pin to skip`. Only `--no-verify-pin` skips the check.
+  - `mordecai explain` prints `Pinned: <sha> (<tag>|untagged)` from `mordecai.yml`. Its header's `CLI` line shows the checkout the command runs from.
 - **Gate 1 stays consumer-owned.** `scripts/factory/gate.sh` runs your validation commands. Delivery needs Gate 1, or `modules.delivery.checks.required`, before it starts.
 - **Status**: Convocados consumes Mordecai live with the legacy shape. [`examples/v1/convocados.factory.yaml`](examples/v1/convocados.factory.yaml) expresses the same policy in the module shape.
 

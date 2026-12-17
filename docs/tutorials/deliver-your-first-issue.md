@@ -2,7 +2,7 @@
 
 You will let Mordecai implement one small issue as a pull request, with Gate 1 evidence and a signed review. You merge it. It takes about an hour, most of it waiting for runs.
 
-Delivery is the largest module. It writes code, so it asks for more permissions and more setup than review. Do [Review your first pull request](review-your-first-pull-request.md) first.
+Delivery is the largest module. It writes code, so it asks for more permissions and more setup than review. Do [Review your first pull request](review-your-first-pull-request.md) first. Its [Pin a commit](review-your-first-pull-request.md#pin-a-commit) section explains the `--sha` and `--runtime` values used below.
 
 ## Current limitation
 
@@ -27,9 +27,9 @@ modules:
       required: ["CI"]   # must match a check your CI reports; added to the built-in checks
 ```
 
-`version: 1` must be the first key of `factory.yaml`. An empty `version:` or `version: "0"` is read as the legacy shape.
+We recommend `version: 1` as the first line of `factory.yaml`. The loader accepts it anywhere. An empty `version:` or `version: "0"` is read as the legacy shape.
 
-Leave `merge: manual`. Mordecai then merges nothing. Set `merge: twoWayDoors` only after you have read [One-way paths](../reference/one-way-paths.md) and agree with that list. Changing a merge setting is an owner decision.
+Leave `merge: manual`. Mordecai then merges nothing. Set `merge: twoWayDoors` only after you have read [One-way paths](../reference/one-way-paths.md) and agree with that list. Changing a merge setting is an owner decision. `doctor`'s setup check does not block either setting; see [factory.yaml](../reference/factory-yaml.md#legacy-shape).
 
 ## 2. Add delivery
 

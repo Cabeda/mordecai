@@ -9,7 +9,7 @@ Detection looks only at `version`, never at the structure, because the top-level
 
 Sources of truth: [`scripts/factory/modules.mjs`](../../scripts/factory/modules.mjs) (validation and normalization), [`scripts/factory/release-defaults.mjs`](../../scripts/factory/release-defaults.mjs) (defaults) and [`scripts/factory/config.mjs`](../../scripts/factory/config.mjs) (loading and precedence). Examples: [`examples/v1/`](../../examples/v1).
 
-Check any file offline with `FACTORY_CONFIG=path/to/factory.yaml mordecai explain`. It prints the resolved result. `--json` prints the same facts as JSON. Where a value can come from more than one place, `explain` says which (for example `release default`, or the `FACTORY_*` variable that set it).
+Check any file offline with `FACTORY_CONFIG=path/to/factory.yaml mordecai explain`. It prints the resolved result. `--json` prints the same facts as JSON. Where a value can come from more than one place, `explain` says which (for example `release default`, or the `FACTORY_*` variable that set it). With no `factory.yaml` in the directory, `explain` stops with ``Run `mordecai init --module pullRequestReview --sha <commit> --runtime PATH` to start, or set FACTORY_CONFIG.``
 
 ## Rules
 
@@ -189,5 +189,7 @@ The legacy loader is lenient and complete: it needs every role and has no defaul
 | `autonomy.mergeTwoWayDoors` | `delivery.merge` |
 | `autonomy.resolveConflicts` | `delivery.conflicts` |
 | `operations` map | `operations` |
+
+`doctor`'s setup check passes with either setting: a legacy file with `autonomy.mergeTwoWayDoors: true`, or a version 1 file with `delivery.merge: twoWayDoors`. Turning on two-way-door merges is an owner decision either way.
 
 To move a legacy install to version 1, see [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md). [`examples/v1/convocados.factory.yaml`](../../examples/v1/convocados.factory.yaml) is the Convocados legacy file expressed in version 1. It has no identity key, so it equals the legacy policy only when `FACTORY_APP_SLUG=convocados-master` is set.

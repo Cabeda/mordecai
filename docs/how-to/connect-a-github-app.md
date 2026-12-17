@@ -12,7 +12,7 @@ mordecai init --module pullRequestReview --repo OWNER/REPO \
   --sha <commit> --runtime PATH
 ```
 
-Until a release includes modular adoption, `init` needs the `--sha` and `--runtime` pin. See [Upgrade Mordecai](upgrade-mordecai.md#which-pin-to-use).
+Until a release includes modular adoption, `init` needs the `--sha` and `--runtime` pin. To get `<commit>` and `PATH`, see [Pin a commit](../tutorials/review-your-first-pull-request.md#pin-a-commit).
 
 `init` checks that:
 

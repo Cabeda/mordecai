@@ -23,7 +23,7 @@ Config errors name the file that was actually read, so check that path first whe
 Adopt Mordecai in one repository, one capability at a time. It verifies the GitHub App, creates the `factory-publish` and `factory-model` environments, sets secrets and variables, and opens one adoption pull request from the branch `mordecai/adopt` with `factory.yaml` and `.github/workflows/mordecai.yml`. It never pushes to the default branch and never overwrites an existing `factory.yaml`. Re-running it resumes: whatever exists is skipped.
 
 ```text
-mordecai init [options]
+Usage: mordecai init [options]
 
   --module NAME            pullRequestReview, dailyReview or delivery (repeatable)
   --repo OWNER/REPO        default: the repository `gh repo view` reports
@@ -35,9 +35,10 @@ mordecai init [options]
   --model PROVIDER/MODEL   default: opencode-go/muse-ember-1.1-free
   --model-key-file PATH    the model provider key; read from a file, never from a flag
   --runtime-ref TAG        Mordecai release to pin (default: the newest vX.Y.Z release that accepts workflow_call)
-  --sha SHA                pin this commit (full 40-character SHA) instead of a release
-  --runtime PATH           a local clone of Cabeda/mordecai; checks the pin without the network
-  --no-verify-pin          skip the check that the pin accepts workflow_call
+  --sha SHA                pin this commit instead (with --runtime-ref TAG, --runtime checks that TAG is this commit)
+  --runtime PATH           a Mordecai checkout: tags resolve there, and the pin is checked for workflow_call there
+                           (without it the check reads raw.githubusercontent.com)
+  --no-verify-pin          do not check that the pinned commit accepts workflow_call (a note is printed instead)
   --rulesets               delivery only: also create the delivery rulesets
   --yes                    do not ask for confirmation
   --dry-run                print the plan and the pull request body; change nothing
@@ -66,7 +67,7 @@ Exit codes: `0` success, `1` failure, `2` usage error, `gh` not signed in, or an
 Run the enabled module once on real work, after the adoption pull request is merged. It refuses until `.github/workflows/mordecai.yml` is on the default branch and `factory.yaml` has `version: 1`.
 
 ```text
-mordecai try [options]
+Usage: mordecai try [options]
 
   --module NAME      pullRequestReview, dailyReview or delivery (default: the first enabled)
   --repo OWNER/REPO  default: the repository `gh repo view` reports
@@ -91,7 +92,14 @@ Exit codes: `0` success, `1` refusal or failure, `2` usage error or `gh` not sig
 Offline and credential-free. Reads `factory.yaml` (honouring `FACTORY_CONFIG` and the `FACTORY_*` variables) and says what each module runs on, with which identity and model, what it can publish and who merges.
 
 ```text
-mordecai explain [--module pullRequestReview|dailyReview|delivery|operations] [--json] [--forge github|gitlab] [--app-id ID] [--app-slug SLUG]
+Usage: mordecai explain [options]
+
+  --module NAME      pullRequestReview, dailyReview, delivery, operations: also show every resolved value of that module and where it came from
+  --json             print the report as JSON instead of text
+  --forge NAME       github or gitlab: say "pull requests" or "merge requests" and leave out what GitLab cannot do (default: github)
+  --app-id ID        the GitHub App id, shown with the identity
+  --app-slug SLUG    the GitHub App slug, shown as the bot login (SLUG[bot])
+  --help             print this text
 ```
 
 | Flag | Meaning |
@@ -106,7 +114,7 @@ Exit codes: `0` success, `1` unreadable or invalid configuration, `2` no `factor
 `explain` and `sync` read `factory.yaml` from the current directory. Outside a repository with one, they stop with:
 
 ```text
-No factory.yaml in <cwd>. Run `mordecai init --module pullRequestReview` to start, or set FACTORY_CONFIG.
+No factory.yaml in <cwd>. Run `mordecai init --module pullRequestReview --sha <commit> --runtime PATH` to start, or set FACTORY_CONFIG.
 ```
 
 What `explain` says about each module:
@@ -122,23 +130,30 @@ What `explain` says about each module:
 Regenerate the forge caller from `factory.yaml`, print the diff, and write the file. On GitHub the file is `.github/workflows/mordecai.yml`. On GitLab it is `.gitlab/mordecai.yml`.
 
 ```text
-mordecai sync [options]
+Usage: mordecai sync [options]
 
   --check                   exit 1 and print the diff when the generated file is out of date
-  --dry-run                 print the diff, write nothing
+                            (exit 2, with the diff, when the file would also drop a module and --yes is absent)
+  --dry-run                 print the diff, write nothing (same exit 2 and diff for a module that would be dropped)
   --forge github|gitlab     default: detected from `git remote get-url origin`
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA); refuses an older release than the current pin
-  --allow-downgrade         with --upgrade or --sha: allow the pin to move to an older release
-  --sha SHA                 pin this commit (full 40-character SHA; no tag lookup)
-  --runtime PATH            a local Mordecai checkout: tags (--upgrade, --from, the newest release) resolve there before the network, and the pin is checked there
-  --no-verify-pin           skip the check that the pin accepts workflow_call
+  --allow-downgrade         with --upgrade or --sha: allow a commit older than the current pin
+  --sha SHA                 pin this commit (no tag lookup; with --migrate also pass --runtime to stay offline).
+                            With --upgrade TAG, --runtime checks that TAG is this commit; without it the file names no tag
   --ci-workflow NAME        name of your CI workflow, for the delivery heartbeat (repeatable)
   --release-workflow NAME   name of your release workflow, for operations (repeatable)
+  --runtime PATH            a Mordecai checkout: --upgrade and --from tags resolve there (never on the network), and the pin is
+                            checked for workflow_call there; the newest release comes from its tags when it has any
+  --no-verify-pin           do not check that the pinned commit accepts workflow_call (a note is printed instead)
   --force                   write mordecai.yml even though copied factory-*.yml workflows exist
-  --yes                     write even though a module enabled in the current mordecai.yml is no longer enabled in factory.yaml
+  --yes                     write even though modules enabled in the current mordecai.yml are no longer enabled in factory.yaml
   --migrate                 plan the move from copied factory-*.yml workflows
     --apply                 with --migrate: write the caller and delete identical copies
-    --from TAG|SHA          with --migrate: the Mordecai ref the copies were taken from (see the ref order in the migration guide)
+    --from TAG|SHA          with --migrate: the Mordecai ref the copies were taken from (default: compare against the pin)
+
+Without a pin in the file, --sha or --upgrade, sync pins the newest vX.Y.Z release that accepts workflow_call
+(it looks through the newest five; none qualifies yet: pin a commit with --sha).
+Every pin is checked for workflow_call: with --runtime in that checkout, otherwise on raw.githubusercontent.com.
 ```
 
 Without a pin in the file, `--sha` or `--upgrade`, `sync` pins the newest `vX.Y.Z` release that accepts `workflow_call`.
@@ -169,7 +184,7 @@ The message adds `or --upgrade <tag>` only when a qualifying release exists. Unt
 
 A `--upgrade TAG --sha SHA` pair with `--runtime` fails when `TAG` does not point at `SHA`: `tag TAG points at <real>, not <sha>; drop --sha or pass the matching commit`. A tag missing from `--runtime PATH` fails without network access: `tag TAG not found in --runtime PATH; fetch tags there or pass --sha`.
 
-With `--upgrade` or `--sha`, `sync` refuses to move the pin to an older release unless you pass `--allow-downgrade`. The message is `vX.Y.Z (<sha>) is older than the current pin <sha>; pass --allow-downgrade to move back`.
+With `--upgrade` or `--sha`, `sync` refuses to move the pin to an older release unless you pass `--allow-downgrade`. The message names the target as `--sha <sha> (<tag>|untagged)` or `vX.Y.Z (<sha>)` and ends with `is older than the current pin <sha> (<tag>); pass --allow-downgrade to move back`.
 
 `sync` refuses to drop a module that the generated workflow still runs unless you pass `--yes`. This applies to write mode, `--dry-run` and `--check`. The message is `warning: <module> is enabled in .github/workflows/mordecai.yml but not in factory.yaml; this sync removes it`.
 
@@ -182,8 +197,10 @@ Exit codes: `0` success, `1` drift under `--check` or copied workflows present u
 ## `mordecai doctor`
 
 ```text
-mordecai doctor --repo OWNER/REPO
-mordecai doctor --help
+Usage: mordecai doctor --repo OWNER/REPO
+
+Check a repository's enrollment: environments, secrets, variables, App installation and rules.
+Changes nothing. Exits non-zero and lists the problems when something is missing.
 ```
 
 Checks what the enabled modules need: the App installation permissions, both environments (default branch only), secrets by name, variables, the generated workflow (an offline `sync --check`) and, for delivery, the labels, Gate 1 and the default branch rules. It prints each problem as an instruction and starts nothing. `--help` prints doctor's usage. A `bootstrap.sh` install fails with migration steps.
@@ -201,3 +218,79 @@ Checks what the enabled modules need: the App installation permissions, both env
 | `mordecai publish-bundle` | Internal. The trusted publish step calls it. |
 
 New installs use `init`. `enroll` and `scripts/bootstrap.sh` are the legacy paths.
+
+## Usage of the lower-level commands
+
+The output of `mordecai COMMAND --help`, for each lower-level command.
+
+### `mordecai setup`
+
+```text
+Usage: mordecai setup --repo OWNER/REPO
+
+Run `doctor`, then dispatch the factory setup check on the default branch.
+```
+
+### `mordecai activate`
+
+```text
+Usage: mordecai activate --repo OWNER/REPO --pilot ISSUE --setup-run RUN_ID
+
+Activate delivery for one pilot issue after a successful setup run (sets FACTORY_PAUSED=false).
+```
+
+### `mordecai enroll`
+
+```text
+Usage: mordecai enroll --repo OWNER/REPO [--repo OWNER/REPO] --model PROVIDER/MODEL
+       mordecai enroll --apply --repo OWNER/REPO --model PROVIDER/MODEL --app-id ID --key-file PATH [--model-key-file PATH]
+
+Without --apply, prints the enrollment plan and changes nothing. With --apply, creates the
+environments, secrets and variables, and enrolls each repository paused.
+  --share-app-key   allow one App key to serve several repositories
+```
+
+### `mordecai register-url`
+
+```text
+Usage: mordecai register-url [--name NAME] [--no-open] [--dry-run]
+
+Open GitHub's pre-filled App registration form (URL-parameter template). No key is captured.
+  --name NAME   App name (default: Mordecai Factory)
+  --no-open     print the URL, do not open a browser
+  --dry-run     print the URL, do not open a browser
+```
+
+### `mordecai register`
+
+```text
+Usage: mordecai register [--dry-run]
+       mordecai register --manifest --name NAME --key-file PATH [--organization ORG] [--dry-run]
+
+Without --manifest this is register-url. With --manifest, registers the App through GitHub's
+manifest flow and saves its private key to --key-file (a new file; it is never overwritten).
+  --dry-run     print the manifest, register nothing
+```
+
+### `mordecai existing`
+
+```text
+Usage: mordecai existing --app-slug SLUG
+
+Print the installation URL of an App you already registered.
+```
+
+### `mordecai publish-bundle`
+
+```text
+Usage: mordecai publish-bundle OWNER/REPO RUN ATTEMPT ISSUE BASE HEAD [--apply]
+
+Review a protected candidate the factory could not publish itself, and open it as a draft pull request.
+Run it locally with your own GitHub CLI login (no GITHUB_TOKEN or GH_TOKEN set).
+
+  OWNER/REPO   the repository the factory run was for
+  RUN ATTEMPT  the factory run and attempt that produced the candidate
+  ISSUE        the issue number
+  BASE HEAD    the full commit SHAs of the default branch the candidate was built on, and of the candidate
+  --apply      push the candidate and open the draft pull request; without it the diff is shown and nothing is published
+```
