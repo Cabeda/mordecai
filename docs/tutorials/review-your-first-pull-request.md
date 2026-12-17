@@ -30,7 +30,7 @@ mordecai init --module pullRequestReview --repo OWNER/REPO \
   --sha <commit> --runtime PATH --dry-run
 ```
 
-`--dry-run` changes nothing. It prints the GitHub App permissions Mordecai will request, the environments, secrets and variables it will set, and the body of the adoption pull request. For this module the permissions are `contents: read`, `pull_requests: write`, `issues: read` and `checks: write`. It exits 2 if the pin cannot be called. When gh cannot tell what is configured, it adds `Inputs still needed for a real run (if not already configured): ...` and lists the inputs.
+`--dry-run` changes nothing. It prints the GitHub App permissions Mordecai will request, the environments, secrets and variables it will set, and the body of the adoption pull request. The body has a section titled `Set by mordecai init on a real run (not in this diff; not checked)`. It lists what a real run sets, and a dry run does not check those items. For this module the permissions are `contents: read`, `pull_requests: write`, `issues: read` and `checks: write`. It exits 2 if the pin cannot be called. When gh cannot tell what is configured, it adds `Inputs still needed for a real run (if not already configured): ...` and lists the inputs.
 
 On a legacy-shaped `factory.yaml`, `--dry-run` exits 1 with the convert message and prints no plan, the same as a real run. Convert the file first; see [Add a daily review](add-a-daily-review.md#1-enable-the-module).
 

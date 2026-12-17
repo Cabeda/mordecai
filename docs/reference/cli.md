@@ -34,7 +34,7 @@ Usage: mordecai init [options]
     --organization ORG     register it under an organization
   --model PROVIDER/MODEL   default: opencode-go/muse-ember-1.1-free
   --model-key-file PATH    the model provider key; read from a file, never from a flag
-  --runtime-ref TAG        Mordecai release to pin (default: the newest vX.Y.Z release that accepts workflow_call; none qualifies yet, so pass --sha and --runtime)
+  --runtime-ref TAG        Mordecai release to pin (default: the newest vX.Y.Z release that accepts workflow_call; if none does, pass --sha and --runtime)
   --sha SHA                pin this commit instead (with --runtime-ref TAG, --runtime checks that TAG is this commit)
   --runtime PATH           a Mordecai checkout: tags resolve there, and the pin is checked for workflow_call there
                            (without it the check reads raw.githubusercontent.com)
@@ -141,7 +141,7 @@ Usage: mordecai sync [options]
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA); refuses an older release than the current pin
   --runtime-ref TAG         the same as --upgrade TAG (the name "mordecai init" uses)
   --allow-downgrade         with --upgrade or --sha: allow a commit older than the current pin
-  --sha SHA                 pin this commit (no tag lookup; with --migrate also pass --runtime to stay offline).
+  --sha SHA                 pin this commit (no tag lookup); the pin is checked in --runtime PATH, or on raw.githubusercontent.com without it
                             With --upgrade TAG, --runtime checks that TAG is this commit; without it the file names no tag
   --ci-workflow NAME        name of your CI workflow, for the delivery heartbeat (repeatable)
   --release-workflow NAME   name of your release workflow, for operations (repeatable)
@@ -157,7 +157,7 @@ Usage: mordecai sync [options]
                             fills with the release default (the model chain, a limit); the plan lists them
 
 Without a pin in the file, --sha or --upgrade, sync pins the newest vX.Y.Z release that accepts workflow_call
-(it looks through the newest five; none qualifies yet: pin a commit with --sha).
+(it looks through the newest five; if none does, pass --sha).
 Every pin is checked for workflow_call: with --runtime in that checkout, otherwise on raw.githubusercontent.com.
 ```
 

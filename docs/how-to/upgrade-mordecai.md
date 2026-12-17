@@ -13,8 +13,10 @@ The generated caller calls the workflows with `workflow_call`. The pin must be a
 `init` and `sync` pick the newest `vX.Y.Z` release whose workflows accept `workflow_call`. They print `pinning vX.Y.Z (newest release)` when they pick a tag. If no release qualifies, they stop with:
 
 ```text
-No Mordecai release accepts workflow_call yet (newest: vX.Y.Z). Pin a commit instead: mordecai sync --sha <sha> --runtime PATH
+Pin a commit: mordecai sync --sha <commit> --runtime PATH (<reason>)
 ```
+
+The command name is the one you ran, `init` or `sync`. `<reason>` says why no release was chosen. For example, no release accepts `workflow_call` yet (newest: vX.Y.Z).
 
 Until a release includes modular adoption, pin a commit. Every journey does this. To get `<commit>` and `PATH`, see [Pin a commit](../tutorials/review-your-first-pull-request.md#pin-a-commit):
 

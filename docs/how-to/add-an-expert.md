@@ -19,7 +19,7 @@ version: 1
 modules:
   pullRequestReview: {}
   dailyReview:
-    experts: [security, api-review]
+    experts: [security]
 
 experts:
   api-review:
@@ -34,6 +34,8 @@ tools:
 ```
 
 Keep `pullRequestReview: {}` under `modules`. An existing install has it, and dropping it changes what runs.
+
+Define a custom expert under `experts` only. Do not list it in `dailyReview.experts`. Custom names are not run, and the daily run keeps them out.
 
 `mordecai sync` refuses to drop a module that the generated workflow still runs unless you pass `--yes`. Without it, `sync` fails with `warning: <module> is enabled in .github/workflows/mordecai.yml but not in factory.yaml; this sync removes it`.
 

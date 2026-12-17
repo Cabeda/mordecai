@@ -138,13 +138,15 @@ Advanced. `mordecai explain` shows what you override.
 
 Role names: `orchestrator`, `implementer`, `repairer`, `integrator`, `reviewer`, `merger`, `janitor`, `operator`, `sweeper`.
 
-Permission overrides follow these rules:
+Permission overrides follow these rules. Version 1 files and conversion apply the same rules.
 
-- You can lower a scope (`write` to `read`, or `none` to remove it).
-- You can add a scope the role's release profile does not have. Convocados grants `orchestrator.discussions: write` this way for upstream defect reports.
-- You can grant a role up to its release profile even when the module that grants it is off. Conversion uses this for latent grants: a permission no enabled module needs stays as an explicit override, so behaviour does not change. `mordecai explain` shows such a role as `enabled by overrides`.
-- You cannot raise a scope that the role's release profile already has above its release level. The validator names the key.
-- `administration`, `workflows` and `secrets` can never be granted.
+- Lowering is always allowed. You can change `write` to `read`, or `none` to remove a scope.
+- You can add a scope that the role's release profile does not have, on any role. The scope must be one of `contents`, `pull_requests`, `issues`, `checks`, `actions`, `discussions` or `statuses`. Convocados grants `orchestrator.discussions: write` this way for upstream defect reports.
+- A role whose module is off can be granted up to its release profile. Conversion uses this for latent grants: a permission no enabled module needs stays as an explicit override, so behaviour does not change. `mordecai explain` shows such a role as `enabled by overrides (<scopes>)`.
+- You cannot raise a scope that the role's release profile already has. The validator names the key.
+- Any other scope is rejected with its key path. This includes `administration`, `workflows`, `secrets`, `organization_*`, `members`, `*_secrets`, `environments` and `repository_hooks`. The rule applies in version 1 files and in conversion.
+
+Preview mode (`publish: preview`) writes nothing. That describes what Mordecai derives from the module. An explicit override grant is your decision, so `mordecai explain` shows it as `enabled by overrides (<scopes>)`.
 
 See [Permissions](permissions.md) for what each module derives.
 
@@ -178,7 +180,7 @@ A file without `version` is the legacy shape. Its top-level keys are `identity`,
 
 A legacy file may set `delivery.requiredChecks`. The merge gate enforces these checks in addition to the built-in checks.
 
-The legacy loader is lenient and complete: it needs every role and has no defaults. A legacy install gets a read-only `modules` view that `explain`, `doctor` and `sync` use:
+The legacy loader has no defaults. A role that a legacy file leaves out has no permissions, so that role is disabled. A legacy install gets a read-only `modules` view that `explain`, `doctor` and `sync` use:
 
 | Legacy | Module view |
 |---|---|

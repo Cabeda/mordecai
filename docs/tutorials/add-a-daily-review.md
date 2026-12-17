@@ -33,7 +33,19 @@ duplicate key: dailyReview under modules (line N); it is already enabled above â
 
 Otherwise, add `dailyReview: {}` under `modules` as shown above.
 
-`init` does not add a module to an existing `factory.yaml`. Add `dailyReview: {}` under `modules` yourself, then run `mordecai sync`.
+`init` does not add a module to an existing `factory.yaml`. If `factory.yaml` exists and does not enable `dailyReview`, `init` exits 2 and prints:
+
+```text
+factory.yaml exists and does not enable dailyReview. Add this under modules, then run mordecai sync again:
+```
+
+Add `dailyReview: {}` under `modules` as shown above, then run `mordecai sync`.
+
+Quote the schedule if you change it. Mordecai's parser accepts an unquoted cron expression, but it warns:
+
+```text
+modules.dailyReview.schedule: quote it ("* * * * *"); other YAML tools read a leading * as an alias
+```
 
 To choose your own schedule, time zone, experts or publishing mode:
 

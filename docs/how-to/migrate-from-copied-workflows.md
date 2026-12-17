@@ -2,7 +2,7 @@
 
 Older installs copied `factory-*.yml` workflows into `.github/workflows/`. `mordecai sync --migrate` replaces the identical copies with one generated `mordecai.yml` that calls the same workflows at a pinned commit. Your existing `factory.yaml`, legacy or v1, keeps working during the move.
 
-While copies that duplicate an enabled module exist, plain `mordecai sync` refuses to run. It exits 2, and its message starts `Found copied Mordecai workflows (` and names `--migrate`. `--force` overrides that refusal. Use `--migrate` instead. `--dry-run` prints the same message as a warning and continues. `--check` prints the warning and exits 1, because `mordecai.yml` is missing or differs. Copies of disabled modules do not block `sync`. They keep running on their own triggers, and the plan notes them.
+While copies that duplicate an enabled module exist, plain `mordecai sync` refuses to run. It exits 2, and its message starts `Found copied Mordecai workflows (` and names `--migrate`. `--force` overrides that refusal. Use `--migrate` instead. `--dry-run` prints the same message as a warning and continues. `--check` exits 1 while copies of an enabled module's workflow exist, even when `mordecai.yml` is current. It also exits 1 when `mordecai.yml` is missing or differs. Copies of disabled modules do not block `sync`. They keep running on their own triggers, and the plan notes them.
 
 A repository pinned to a release that predates `workflow_call` cannot move to `mordecai.yml`. Keep the copies, and do not run `--migrate` until you upgrade. `--migrate` refuses the same way that `sync` does, with the `predates callable workflows` message from [Upgrade Mordecai](upgrade-mordecai.md).
 
@@ -89,7 +89,7 @@ mordecai explain
 mordecai doctor --repo OWNER/REPO
 ```
 
-`sync --check` confirms that the generated file matches `factory.yaml` and the pin you pass. `explain` shows what runs. `doctor` verifies the repository settings.
+`sync --check` confirms that the generated file matches `factory.yaml` and the pin you pass. It exits 1 while copies of an enabled module's workflow exist, even when `mordecai.yml` is current. `explain` shows what runs. `doctor` verifies the repository settings.
 
 ## Convert factory.yaml to version 1
 
@@ -116,13 +116,24 @@ The plan prints `convert   factory.yaml (legacy → version 1)` and then the con
 
 Latent grants are role permissions that no enabled module needs. For example, `merger` may hold a write permission for manual merges while no delivery module is enabled. The conversion keeps each one as an explicit `overrides.roles.<role>.permissions` entry, so behaviour does not change. An override can grant a role up to its release profile even when its module is off, and never more.
 
-If the legacy file names a bot login (`identities.<id>.login`), conversion refuses until `FACTORY_APP_SLUG` is set in the environment, and as a repository variable:
+If the legacy file declares a bot login (`identities.<id>.login`), conversion compares that login with `FACTORY_APP_SLUG`. It refuses on any mismatch and quotes the login the file declares. Version 1 takes the login from `FACTORY_APP_SLUG` only, so set it in the environment and as a repository variable, then run the plan again:
 
-```text
-identities.<id>.login is <login>; version 1 takes the login from FACTORY_APP_SLUG. Run again with FACTORY_APP_SLUG=<slug> (and set the repository variable: gh variable set FACTORY_APP_SLUG --body <slug>)
+```sh
+FACTORY_APP_SLUG=<slug> mordecai sync --migrate --sha <commit> --runtime PATH
+gh variable set FACTORY_APP_SLUG --body <slug>
 ```
 
-The conversion then checks that the converted file behaves the same as the legacy one. It compares which roles are enabled, each role's bot login, the model chain, `promoteIssues`, and the other legacy settings: roles, autonomy, limits, experts, workspace, operations, owner, required checks and runtime. A difference that comes only from a key the legacy file omits (for example, no model chain, so the release chain applies) needs `--accept-defaults`, passed to `sync --migrate`. Any other difference blocks the plan. `--apply` refuses to write, and the plan exits 2.
+The conversion then checks that the converted file behaves the same as the legacy one. It compares which roles are enabled, each role's bot login, the model chain, `promoteIssues`, and the other legacy settings: roles, autonomy, limits, experts, workspace, operations, owner, required checks and runtime.
+
+Runtime settings the legacy file omits take the release defaults. These are `runtime.opencode`, `runtime.browser`, `runtime.compaction` and `runtime.modelChain`. Each one that is omitted needs `--accept-defaults`, passed to `sync --migrate`. A legacy value that differs from version 1 is always a difference. No flag accepts it. A plan with any difference is blocked. It prints a line such as:
+
+```text
+blocked   factory.yaml (legacy → version 1; differs: <keys>)
+```
+
+`--apply` refuses to write, and the plan exits 2.
+
+The plan also prints conversion notes. There is one note for each kept latent grant, and one for each legacy value that differs from a release default, such as `dailyReview.publish: issue` for a legacy file with `experts.lenses`. Each note is a decision you can change in `factory.yaml`.
 
 Some legacy settings cannot be converted at all. The plan refuses them with these reasons, and `--accept-defaults` does not change that:
 

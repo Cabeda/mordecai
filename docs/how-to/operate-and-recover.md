@@ -48,7 +48,7 @@ mordecai explain
 mordecai sync --check
 ```
 
-`explain` shows what runs, when, with which identity, and who merges. `sync --check` exits 1 when `.github/workflows/mordecai.yml` was edited by hand or no longer matches `factory.yaml`. It exits 2 when the drift removes a module and you did not pass `--yes`.
+`explain` shows what runs, when, with which identity, and who merges. `sync --check` exits 1 when `.github/workflows/mordecai.yml` was edited by hand or no longer matches `factory.yaml`. It also exits 1 while copies of an enabled module's workflow exist, even when `mordecai.yml` is current. It exits 2 when the drift removes a module and you did not pass `--yes`.
 
 ## When work is blocked
 

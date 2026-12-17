@@ -54,9 +54,11 @@ The App must never hold `administration` or `workflows`. `init` and `doctor` rej
 
 The generated `mordecai.yml` sets each job's `permissions` for the `GITHUB_TOKEN`. This is separate from the App token. The values come from `MODULE_WORKFLOWS` in [`scripts/factory/sync/generate.mjs`](../../scripts/factory/sync/generate.mjs). See [Call the reusable workflows](../how-to/call-the-reusable-workflows.md#the-workflows) for the table.
 
-## Lowering a permission
+## Overriding a permission
 
-Add `overrides.roles.<role>.permissions` to `factory.yaml`. A permission override can only lower a scope. To grant a scope that no release profile carries, such as `discussions: write`, write it explicitly. See [`factory.yaml`](factory-yaml.md#overrides).
+Add `overrides.roles.<role>.permissions` to `factory.yaml`. You can lower any scope. You can also add a scope from `contents`, `pull_requests`, `issues`, `checks`, `actions`, `discussions` or `statuses` that the release profile lacks, such as `discussions: write`. Other scopes are rejected. A role whose module is off can be granted up to its release profile. See [`factory.yaml`](factory-yaml.md#overrides) for the full rules.
+
+The `dailyReview` row above describes what `publish: preview` derives. An explicit override grant is your decision. `mordecai explain` shows it as `enabled by overrides (<scopes>)`.
 
 ## Legacy installs
 

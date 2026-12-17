@@ -73,7 +73,7 @@ A legacy `factory.yaml` converts to version 1 in the same plan. Run `mordecai sy
 
 See [Migrate from copied workflows](docs/how-to/migrate-from-copied-workflows.md#convert-factoryyaml-to-version-1).
 
-`mordecai init` never overwrites an existing `factory.yaml`. If the file does not enable the requested module, `init` exits 2 and prints the YAML to add under `modules`. Add it, then run `init` again. The legacy install path, `scripts/bootstrap.sh`, still works. New installs should use `mordecai init`.
+`mordecai init` never overwrites an existing `factory.yaml`. If `factory.yaml` exists and does not enable the requested module, `init` exits 2 and prints `factory.yaml exists and does not enable <m>. Add this under modules, then run mordecai sync again:` (or `mordecai init again:` when mordecai.yml does not exist yet). Add the YAML it prints under `modules`, then run the command it names. The legacy install path, `scripts/bootstrap.sh`, still works. New installs should use `mordecai init`.
 
 ## GitLab status
 
@@ -106,11 +106,12 @@ The [evals design](docs/factory/design/evals.md) lists exactly what each journey
 
 - **Configuration precedence**, highest first: `FACTORY_*` environment variables (repository variables that workflows bind in), then `factory.yaml`, then the release defaults. A legacy install falls back to `factory.json` when it has no YAML. `FACTORY_PAUSED` is read only from the environment. Check the seam without credentials: `FACTORY_CONFIG=./factory.yaml node scripts/smoke-config.mjs`. Full table: [factory.yaml reference](docs/reference/factory-yaml.md).
 - **Versions** are semver tags on `main`. Pushing `vX.Y.Z` makes the release workflow float `vX`. The generated workflow pins a full commit SHA with the tag as a comment, so an upgrade is a one-line diff (`mordecai sync --upgrade vX.Y.Z`). The generated caller calls Mordecai's workflows with `workflow_call`, so the pin must be a release or commit whose workflows accept that trigger. No tag up to v1.22.0 does.
-  - `init` and `sync` pick the newest `vX.Y.Z` release whose workflows accept `workflow_call`, and print `pinning vX.Y.Z (newest release)` when they pick a tag. If none qualifies, they stop with `No Mordecai release accepts workflow_call yet (newest: vX.Y.Z). Pin a commit instead: mordecai sync --sha <sha> --runtime PATH`.
+  - `init` and `sync` pick the newest `vX.Y.Z` release whose workflows accept `workflow_call`, and print `pinning vX.Y.Z (newest release)` when they pick a tag. If none qualifies, they stop with `Pin a commit: mordecai <init|sync> --sha <commit> --runtime PATH (<reason>)`, naming the command you ran.
   - `--runtime PATH` is a local clone of `Cabeda/mordecai` at the pinned commit. With it, `init` and `sync` check the pin locally and refuse one that predates callable workflows. Uppercase SHAs are accepted. A pin that is not in that checkout fails with `commit <sha> is not in --runtime PATH; fetch it there or pass a commit it has`, and the command never uses the network.
   - Without `--runtime`, `init` and `sync` fetch the workflow files from `raw.githubusercontent.com` to check the pin. On success they print `verified <label> accepts workflow_call (raw.githubusercontent.com)`. If that fails they exit 2: `could not verify ...; pass --runtime PATH, or --no-verify-pin to skip`. Only `--no-verify-pin` skips the check.
   - `mordecai explain` prints `Pinned: <sha> (<tag>|untagged)` from `mordecai.yml`. Its header's `CLI` line shows the checkout the command runs from.
 - **Gate 1 stays consumer-owned.** `scripts/factory/gate.sh` runs your validation commands. Delivery needs Gate 1, or `modules.delivery.checks.required`, before it starts.
+- **Unknown commands.** `mordecai <x>` with an unknown command prints `Unknown command '<x>'. Did you mean '<closest>'? Run mordecai --help.` and exits 2.
 - **Status**: Convocados consumes Mordecai live with the legacy shape. [`examples/v1/convocados.factory.yaml`](examples/v1/convocados.factory.yaml) expresses the same policy in the module shape.
 
 ## Mordecai as a consumer

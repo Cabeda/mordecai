@@ -21,8 +21,8 @@ modules:
   dailyReview: {}
 
 experts:
-  architecture:
-    instructions: .github/mordecai/architecture.md
+  api-review:
+    instructions: .github/mordecai/api-review.md
     tools: [serviceCatalog]
 
 tools:
