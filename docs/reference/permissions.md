@@ -56,7 +56,11 @@ The generated `mordecai.yml` sets each job's `permissions` for the `GITHUB_TOKEN
 
 ## Overriding a permission
 
-Add `overrides.roles.<role>.permissions` to `factory.yaml`. You can lower any scope. You can also add a scope from `contents`, `pull_requests`, `issues`, `checks`, `actions`, `discussions` or `statuses` that the release profile lacks, such as `discussions: write`. Other scopes are rejected. A role whose module is off can be granted up to its release profile. See [`factory.yaml`](factory-yaml.md#overrides) for the full rules.
+Add `overrides.roles.<role>.permissions` to `factory.yaml`. You can lower any scope. You can also add a scope that the release profile lacks, such as `discussions: write`, if it is on this allowlist: `contents`, `pull_requests`, `issues`, `checks`, `actions`, `discussions` or `statuses`.
+
+Version 1 files and conversion refuse any other scope. A legacy file is read as written. For a legacy file with another scope, `mordecai explain` and `doctor` warn `roles.<r>.permissions.<scope>: version 1 and conversion refuse this scope; Mordecai will still request it for this legacy file`.
+
+GitHub only issues permissions the App holds. A role whose module is off can be granted up to its release profile. See [`factory.yaml`](factory-yaml.md#overrides) for the full rules.
 
 The `dailyReview` row above describes what `publish: preview` derives. An explicit override grant is your decision. `mordecai explain` shows it as `enabled by overrides (<scopes>)`.
 

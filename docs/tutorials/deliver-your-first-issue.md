@@ -27,7 +27,7 @@ modules:
       required: ["CI"]   # must match a check your CI reports; added to the built-in checks
 ```
 
-We recommend `version: 1` as the first line of `factory.yaml`. The loader accepts it anywhere. An empty `version:` or `version: "0"` is read as the legacy shape.
+We recommend `version: 1` as the first line of `factory.yaml`. The loader accepts it anywhere. If `factory.yaml` has `modules:` and no `version: 1` line, `sync` refuses with `modules: requires a version: 1 line`. Add the line, then run the command again. An empty `version:` or `version: "0"` is read as the legacy shape.
 
 Leave `merge: manual`. Mordecai then merges nothing. Set `merge: twoWayDoors` only after you have read [One-way paths](../reference/one-way-paths.md) and agree with that list. Changing a merge setting is an owner decision. `doctor`'s setup check does not block either setting; see [factory.yaml](../reference/factory-yaml.md#legacy-shape).
 

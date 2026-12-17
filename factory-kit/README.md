@@ -32,9 +32,11 @@ not described here.
 - `modules.dailyReview.schedule` is a five-field cron (quote it) and `timezone`
   an IANA name. `experts` entries must be built in or defined under `experts`.
 - `overrides` is advanced. A permission override can only lower what the enabled
-  modules grant, or add a scope no release profile carries (for example
-  `discussions: write`). `administration`, `workflows` and `secrets` can never
-  be granted from this file.
+  modules grant, or add a scope from the allowlist that no release profile
+  carries: `contents`, `pull_requests`, `issues`, `checks`, `actions`,
+  `discussions` or `statuses` (for example `discussions: write`). Version 1
+  files refuse any other scope. `administration`, `workflows` and `secrets` can
+  never be granted from this file.
 
 The role permissions, App permissions, and the source of each value (release
 default, file, or `FACTORY_*` variable) are computed by

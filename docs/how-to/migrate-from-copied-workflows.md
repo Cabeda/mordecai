@@ -67,6 +67,8 @@ Each copy gets one of these outcomes. The reason text in brackets is printed exa
 - **Identical, owning module disabled: keep.** The copy keeps running on its own triggers, and the plan notes that.
 - **Identical, no module replaces it: keep.** This covers `factory-setup.yml`, which `mordecai setup` dispatches, and `factory-fix.yml`, which no module owns. The reason is `no module replaces this workflow`.
 - **Modified: keep.** Only you know whether the change should survive. The generated caller runs the upstream workflow, so a kept copy and the caller can both run. Either move your change into configuration, or keep the copy and disable its module. The reason is `locally modified (+N -M lines against the --from ref)`.
+
+  `--migrate` never removes a modified copy. Plain `mordecai sync` says `<file> is a modified copy of the <module> workflow; move your change into factory.yaml, then delete the copy (git rm <file>), or disable the module`. To finish the move by hand: put your change in `factory.yaml`, run `git rm <file>`, and commit the result. Or disable the module instead.
 - **Not present at the ref: keep.** The file does not exist at `--from`, so the plan cannot compare it. The reason is `not present in Mordecai at the --from ref`.
 
 Kept copies are listed under `Kept, needs your decision:`. Deleted copies are listed as `delete`. If there are no copies, the plan says `No copied factory-*.yml workflows found.`
@@ -79,7 +81,7 @@ A re-run after `--apply` prints `Nothing to migrate.` when no copies remain. Whe
 mordecai sync --migrate --from v1.5.0 --sha <commit> --runtime PATH --apply
 ```
 
-`--apply` writes `.github/workflows/mordecai.yml` and deletes the identical copies in your working tree. It does not touch kept copies. After `--apply` on a converted file, the plan prints `Set the repository variable so the bot login stays <login>: gh variable set FACTORY_APP_SLUG --body <slug>`. Run that command. Review `git status`, then commit both in one pull request.
+`--apply` writes `.github/workflows/mordecai.yml` and deletes the identical copies in your working tree. It does not touch kept copies. Its output is only the action lines, the notes and a `git status` hint. If you convert `factory.yaml`, also run `gh variable set FACTORY_APP_SLUG --body <slug>` (see [Convert factory.yaml](#convert-factoryyaml-to-version-1)). Review `git status`, then commit both in one pull request.
 
 ## 3. Check
 
@@ -116,12 +118,18 @@ The plan prints `convert   factory.yaml (legacy → version 1)` and then the con
 
 Latent grants are role permissions that no enabled module needs. For example, `merger` may hold a write permission for manual merges while no delivery module is enabled. The conversion keeps each one as an explicit `overrides.roles.<role>.permissions` entry, so behaviour does not change. An override can grant a role up to its release profile even when its module is off, and never more.
 
-If the legacy file declares a bot login (`identities.<id>.login`), conversion compares that login with `FACTORY_APP_SLUG`. It refuses on any mismatch and quotes the login the file declares. Version 1 takes the login from `FACTORY_APP_SLUG` only, so set it in the environment and as a repository variable, then run the plan again:
+If the legacy file declares a bot login (`identities.<id>.login`), conversion compares that login with `FACTORY_APP_SLUG`. Version 1 takes the login from `FACTORY_APP_SLUG` only, so set it in the environment and as a repository variable, then run the plan again:
 
 ```sh
 FACTORY_APP_SLUG=<slug> mordecai sync --migrate --sha <commit> --runtime PATH
 gh variable set FACTORY_APP_SLUG --body <slug>
 ```
+
+The plan refuses the conversion in these cases:
+
+- The legacy file declares no login: `identities.master.login is not declared; ...`
+- The login is the example placeholder: `identities.master.login is the example placeholder your-app[bot]; replace it with your App's login first`
+- `FACTORY_APP_SLUG` differs from the declared login: `FACTORY_APP_SLUG=<value> does not match identities.<id>.login <login>.`
 
 The conversion then checks that the converted file behaves the same as the legacy one. It compares which roles are enabled, each role's bot login, the model chain, `promoteIssues`, and the other legacy settings: roles, autonomy, limits, experts, workspace, operations, owner, required checks and runtime.
 
