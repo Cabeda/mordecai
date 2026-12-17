@@ -2,8 +2,8 @@
  * Which Mordecai release a command pins or reports. The answer never comes
  * from package.json: that version is not kept in step with the release tags.
  *
- *   newestRelease    the newest vX.Y.Z tag, from a `--runtime` checkout's tags
- *                    when it has one, else from the public remote
+ *   listReleases     the vX.Y.Z tags, newest first, from a `--runtime` checkout's tags
+ *                    when it has any, else from the public remote
  *   describeRelease  the release a checkout of Mordecai is (for `explain`)
  */
 import { spawnSync } from "node:child_process";
@@ -33,13 +33,6 @@ const numbers = (tag) => RELEASE_TAG.exec(tag)?.slice(1).map(Number);
 
 const compare = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
-/** The highest vX.Y.Z of `tags`; other names are not releases. */
-export function semverMax(tags) {
-  return tags
-    .filter((tag) => RELEASE_TAG.test(tag))
-    .reduce((best, tag) => (best === undefined || compare(numbers(tag), numbers(best)) > 0 ? tag : best), undefined);
-}
-
 /** `git ls-remote --tags` output as { tag, sha }: the peeled commit (`^{}`) of an annotated tag wins over the tag object. */
 export function parseRemoteTags(output) {
   const direct = new Map();
@@ -56,18 +49,20 @@ export function parseRemoteTags(output) {
 }
 
 /**
- * The newest release as { tag, sha, source }. `runtime` (a checkout) answers
- * first so a user who has the tags needs no network; a checkout with no
- * vX.Y.Z tag falls through to the remote.
+ * Every vX.Y.Z release as [{ tag, sha, source }], newest first. `runtime` (a checkout) answers
+ * first so a user who has the tags needs no network; a checkout with no vX.Y.Z tag
+ * falls through to the remote.
  */
-export function newestRelease({ git = defaultGit, repository = DEFAULT_REPOSITORY, runtime, hint = "pass --upgrade TAG or --sha SHA" } = {}) {
+export function listReleases({ git = defaultGit, repository = DEFAULT_REPOSITORY, runtime, hint = "pass --upgrade TAG or --sha SHA" } = {}) {
   if (runtime) {
     const listed = git(["-C", runtime, "tag", "--list", "v*"]);
-    const tag = listed.status === 0 ? semverMax(listed.stdout.split("\n").map((line) => line.trim())) : undefined;
-    if (tag) {
+    const tags = listed.status === 0 ? listed.stdout.split("\n").map((line) => line.trim()).filter((tag) => RELEASE_TAG.test(tag)) : [];
+    const found = [];
+    for (const tag of tags) {
       const resolved = git(["-C", runtime, "rev-parse", "--verify", `refs/tags/${tag}^{commit}`]);
-      if (resolved.status === 0 && COMMIT.test(resolved.stdout.trim())) return { tag, sha: resolved.stdout.trim(), source: "runtime" };
+      if (resolved.status === 0 && COMMIT.test(resolved.stdout.trim())) found.push({ tag, sha: resolved.stdout.trim(), source: "runtime" });
     }
+    if (found.length) return found.sort((a, b) => compare(numbers(b.tag), numbers(a.tag)));
   }
   const url = `https://github.com/${repository}`;
   const result = git(["ls-remote", "--tags", url]);
@@ -75,9 +70,8 @@ export function newestRelease({ git = defaultGit, repository = DEFAULT_REPOSITOR
     throw new Error(`could not look up the newest Mordecai release: git ls-remote ${url} failed: ${result.stderr.trim() || `exit ${result.status}`}; ${hint}`);
   }
   const releases = parseRemoteTags(result.stdout).filter((entry) => RELEASE_TAG.test(entry.tag));
-  const tag = semverMax(releases.map((entry) => entry.tag));
-  if (!tag) throw new Error(`no vX.Y.Z release tag was found in ${repository}; ${hint}`);
-  return { tag, sha: releases.find((entry) => entry.tag === tag).sha, source: "remote" };
+  if (releases.length === 0) throw new Error(`no vX.Y.Z release tag was found in ${repository}; ${hint}`);
+  return releases.map((entry) => ({ ...entry, source: "remote" })).sort((a, b) => compare(numbers(b.tag), numbers(a.tag)));
 }
 
 /**

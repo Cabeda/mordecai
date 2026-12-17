@@ -72,7 +72,8 @@ export function createGitSource({ runtime, repository, sha, run = defaultRun }) 
  * @param {object} input.modules the Modules object
  * @param {(file: string) => Promise<string | null>} input.readUpstream the file at the compared ref
  * @param {string} [input.compared] how the plan names that ref: "the --from ref", or "the compared ref" when --from was not given
- * @param {{ notes: string[], file?: string }} [input.conversion] changes the migration makes to factory.yaml itself
+ * @param {{ notes: string[], file?: string, blocked?: boolean }} [input.conversion] changes the migration makes to the configuration file itself;
+ *   `blocked`: the file mixes legacy keys with modules:, so --apply must not touch it
  */
 export async function planMigration({ cwd, generated, modules, readUpstream, compared = "the compared ref", conversion }) {
   const owners = fileOwners();
@@ -115,11 +116,13 @@ export async function planMigration({ cwd, generated, modules, readUpstream, com
   }
   const target = join(cwd, generated.path);
   const current = existsSync(target) ? readFileSync(target, "utf8") : null;
-  // factory.yaml has modules: but no version: 1. Only a file this plan can edit by adding a line is edited.
-  const versionless = conversion?.notes?.length > 0 && conversion.file && /\.ya?ml$/.test(conversion.file);
+  // The file has modules: but no version: 1. It is converted by adding the key, unless it also has legacy keys:
+  // then adding version: 1 would turn them into errors, and only its owner knows which side to keep.
+  const versionless = conversion?.notes?.length > 0 && conversion.file && conversion.blocked !== true;
   return {
     compared,
     notes: conversion?.notes ?? [],
+    blocked: conversion?.blocked === true ? conversion.notes[0] : null,
     configuration: versionless ? { path: relative(cwd, conversion.file) || conversion.file, action: "add-version" } : null,
     workflow: {
       path: generated.path,
@@ -151,7 +154,9 @@ export function applyPlan(plan, { cwd }) {
   const done = [];
   if (plan.configuration) {
     const target = join(cwd, plan.configuration.path);
-    writeFileSync(target, `version: 1\n${readFileSync(target, "utf8")}`);
+    const text = readFileSync(target, "utf8");
+    // JSON: version first, two-space indent, trailing newline. YAML: one line on top keeps the author's comments and layout.
+    writeFileSync(target, target.endsWith(".json") ? `${JSON.stringify({ version: 1, ...JSON.parse(text) }, null, 2)}\n` : `version: 1\n${text}`);
     done.push(`updated ${plan.configuration.path} (added version: 1)`);
   }
   if (plan.workflow.action !== "unchanged") {

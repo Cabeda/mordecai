@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { main, parseArgs } from "../scripts/factory/sync/cli.mjs";
 import { githubWorkflow } from "../scripts/factory/sync/generate.mjs";
-import { uncheckedNote as unchecked, writeCallableWorkflows } from "./fixtures/callable.ts";
+import { callableFetch, writeCallableWorkflows } from "./fixtures/callable.ts";
 import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
 
 // The default loader reads the process environment; a shell's FACTORY_* must not steer it.
@@ -48,6 +48,8 @@ function harness(cwd: string, enabled: string[], extra: Record<string, unknown> 
     cwd, stdout: (text: string) => out.push(text), stderr: (text: string) => err.push(text),
     loadConfig: () => ({ modules: modules(enabled), ...config }),
     git: () => ({ status: 1, stdout: "", stderr: "no network in tests" }),
+    // Every pin accepts workflow_call, with no network; a test about the check passes its own.
+    fetch: callableFetch().fetch,
     ...extra,
   };
   return { io, out: () => out.join(""), err: () => err.join("") };
@@ -90,7 +92,7 @@ test("--sha without --runtime pins the commit, names no tag, and says it was not
   assert.equal(await main(["--forge", "github", "--sha", SHA], run.io), 0);
   assert.equal(written(dir), githubWorkflow(modules(["pullRequestReview"]), { sha: SHA }));
   assert.ok(pinLine(written(dir)).endsWith(`@${SHA}`), pinLine(written(dir)));
-  assert.equal(run.err(), `note: --sha ${SHA} was not verified locally; pass --runtime PATH to check it\n${unchecked(SHA)}`);
+  assert.equal(run.err(), `note: --sha ${SHA} was not verified locally; pass --runtime PATH to check it\n`);
 });
 
 test("--sha with --runtime names the highest semver tag at that commit and refuses a commit the checkout lacks", async (context) => {
@@ -152,7 +154,7 @@ test("a module the file enables but factory.yaml no longer does is warned about,
   assert.equal(await main(["--forge", "github", "--sha", SHA], both.io), 0);
   const before = written(dir);
   const warning = `warning: dailyReview is enabled in ${WORKFLOW} but not in factory.yaml; this sync removes it\n`;
-  const note = unchecked(SHA);
+  const note = "";
 
   const refused = harness(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github"], refused.io), 2);
@@ -161,13 +163,20 @@ test("a module the file enables but factory.yaml no longer does is warned about,
   assert.doesNotMatch(refused.err(), /Usage:/);
   assert.equal(written(dir), before, "nothing was written");
 
-  const dry = harness(dir, ["pullRequestReview"]);
-  assert.equal(await main(["--forge", "github", "--dry-run"], dry.io), 0);
-  assert.equal(dry.err(), note + warning);
-  const check = harness(dir, ["pullRequestReview"]);
-  assert.equal(await main(["--forge", "github", "--check"], check.io), 1);
-  assert.equal(check.err().split("\n").slice(0, 2).join("\n") + "\n", note + warning);
-  assert.equal(written(dir), before);
+  // K10: a preview and a check say the same, and refuse the same way, as the write they stand for.
+  const refusal = "mordecai sync: nothing was written. Pass --yes to remove dailyReview, or enable it in factory.yaml.\n";
+  for (const flag of ["--dry-run", "--check"]) {
+    const preview = harness(dir, ["pullRequestReview"]);
+    assert.equal(await main(["--forge", "github", flag], preview.io), 2, flag);
+    assert.equal(preview.err(), note + warning + refusal, flag);
+    assert.equal(preview.out(), "", `${flag} prints no diff before the refusal`);
+    assert.equal(written(dir), before);
+    // With --yes they run as before.
+    const allowedPreview = harness(dir, ["pullRequestReview"]);
+    assert.equal(await main(["--forge", "github", flag, "--yes"], allowedPreview.io), flag === "--check" ? 1 : 0, flag);
+    assert.equal(allowedPreview.err().startsWith(note + warning), true, allowedPreview.err());
+    assert.equal(written(dir), before, `${flag} --yes still writes nothing`);
+  }
 
   const allowed = harness(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github", "--yes"], allowed.io), 0);
@@ -236,11 +245,11 @@ test("--migrate --from TAG without the tag anywhere names --runtime in the error
   const dir = scratch(context);
   const run = harness(dir, ["pullRequestReview"], { git: () => ({ status: 0, stdout: "", stderr: "" }) });
   assert.equal(await main(["--migrate", "--forge", "github", "--sha", SHA, "--from", "v9.9.9"], run.io), 2);
-  assert.match(run.err(), /tag v9\.9\.9 was not found in Cabeda\/mordecai; pass --runtime PATH .*--from SHA/);
+  assert.match(run.err(), /tag v9\.9\.9 was not found on github\.com \(git ls-remote https:\/\/github\.com\/Cabeda\/mordecai\); pass --runtime PATH .*--from SHA/);
 
   const help = harness(dir, ["pullRequestReview"]);
   assert.equal(await main(["--help"], help.io), 0);
-  assert.match(help.out(), /^ {2}--sha SHA {17}pin this commit \(no tag lookup; with --migrate also pass --runtime to stay offline\)$/m);
+  assert.match(help.out(), /^ {2}--sha SHA {17}pin this commit \(no tag lookup; with --migrate also pass --runtime to stay offline\)\.$/m);
 });
 
 // ---- G13, G16: the real loader, in the directory sync was given ----
@@ -252,7 +261,7 @@ test("with the real loader, sync reads the factory.yaml in io.cwd and nowhere el
   const err: string[] = [];
   const code = await main(["--forge", "github", "--sha", SHA], {
     cwd: dir, stdout: (text: string) => out.push(text), stderr: (text: string) => err.push(text),
-    git: () => ({ status: 1, stdout: "", stderr: "" }),
+    git: () => ({ status: 1, stdout: "", stderr: "" }), fetch: callableFetch().fetch,
   });
   assert.equal(code, 0, err.join(""));
   const text = written(dir);
@@ -265,7 +274,7 @@ test("a configuration sync cannot read is reported with the file it tried", asyn
   const dir = scratch(context);
   writeFileSync(join(dir, "factory.yaml"), "version: 7\n");
   const err: string[] = [];
-  const code = await main(["--forge", "github", "--sha", SHA], { cwd: dir, stdout: () => {}, stderr: (text: string) => err.push(text), git: () => ({ status: 1, stdout: "", stderr: "" }) });
+  const code = await main(["--forge", "github", "--sha", SHA], { cwd: dir, stdout: () => {}, stderr: (text: string) => err.push(text), git: () => ({ status: 1, stdout: "", stderr: "" }), fetch: callableFetch().fetch });
   assert.equal(code, 2);
   assert.equal(err.join(""), `mordecai sync: Cannot read ${join(dir, "factory.yaml")}: Unsupported factory config version: 7 (this release reads version: 1, or no version for the legacy shape)\n`);
   assert.equal(existsSync(join(dir, WORKFLOW)), false);
@@ -376,24 +385,28 @@ test("--upgrade to a release older than the current pin is refused without --all
   // The same release, and a newer one, are not downgrades.
   const same = harness(dir, ["pullRequestReview"], { git });
   assert.equal(await main(["--forge", "github", "--upgrade", "v1.6.0", "--runtime", runtime.dir], same.io), 0, same.err());
+  assert.equal(spawnSync("git", ["-C", runtime.dir, "tag", "v1.11.0", runtime.c3], { env: cleanEnv() }).status, 0);
   const forward = harness(dir, ["pullRequestReview"], { git });
-  assert.equal(await main(["--forge", "github", "--upgrade", "v1.10.0", "--sha", runtime.c3, "--runtime", runtime.dir], forward.io), 0, forward.err());
-  assert.ok(pinLine(written(dir)).endsWith(`@${runtime.c3} # v1.10.0`), pinLine(written(dir)));
+  assert.equal(await main(["--forge", "github", "--upgrade", "v1.11.0", "--runtime", runtime.dir], forward.io), 0, forward.err());
+  assert.ok(pinLine(written(dir)).endsWith(`@${runtime.c3} # v1.11.0`), pinLine(written(dir)));
 
   // Going back on purpose.
   const allowed = harness(dir, ["pullRequestReview"], { git });
   assert.equal(await main(["--forge", "github", "--upgrade", "v1.5.0", "--allow-downgrade", "--runtime", runtime.dir], allowed.io), 0, allowed.err());
   assert.ok(pinLine(written(dir)).endsWith(`@${runtime.c1} # v1.5.0`), pinLine(written(dir)));
-  assert.throws(() => parseArgs(["--allow-downgrade"]), /--allow-downgrade only applies with --upgrade/);
+  assert.throws(() => parseArgs(["--allow-downgrade"]), { message: "--allow-downgrade only applies with --upgrade or --sha" });
 });
 
 test("without --runtime the downgrade check is skipped, with a note saying so", async (context) => {
   const dir = scratch(context);
   const first = harness(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github", "--sha", SHA], first.io), 0);
-  const run = harness(dir, ["pullRequestReview"]);
-  assert.equal(await main(["--forge", "github", "--upgrade", "v1.5.0", "--sha", "f".repeat(40)], run.io), 0, run.err());
-  assert.match(run.err(), /^note: could not check whether v1\.5\.0 is older than the current pin \(no --runtime checkout\); pass --runtime PATH to check it$/m);
+  const older = "f".repeat(40);
+  const run = harness(dir, ["pullRequestReview"], {
+    git: (args: string[]) => (args[0] === "ls-remote" && args[2] === "refs/tags/v1.5.0^{}" ? { status: 0, stdout: `${older}\trefs/tags/v1.5.0^{}\n`, stderr: "" } : { status: 1, stdout: "", stderr: "" }),
+  });
+  assert.equal(await main(["--forge", "github", "--upgrade", "v1.5.0"], run.io), 0, run.err());
+  assert.equal(run.err(), `note: could not check whether v1.5.0 (${older}) is older than the current pin (no --runtime checkout); pass --runtime PATH to check it\n`);
 });
 
 // ---- H13: --from absent means no provenance claim; reasons name the ref that was compared ----
@@ -429,7 +442,7 @@ test("--migrate reads a legacy-shaped factory.yaml that has modules: and plans a
     const out: string[] = [];
     const err: string[] = [];
     return { out: () => out.join(""), err: () => err.join(""), io: { cwd: dir, stdout: (t: string) => out.push(t), stderr: (t: string) => err.push(t),
-      git: () => ({ status: 1, stdout: "", stderr: "" }), migrateSource: { read: async () => null }, ...extra } };
+      git: () => ({ status: 1, stdout: "", stderr: "" }), fetch: callableFetch().fetch, migrateSource: { read: async () => null }, ...extra } };
   };
 
   const plain = io();
@@ -450,6 +463,88 @@ test("--migrate reads a legacy-shaped factory.yaml that has modules: and plans a
   // The converted file is an ordinary v1 file now.
   const check = io();
   assert.equal(await main(["--check", "--forge", "github"], check.io), 0, check.err() + check.out());
+});
+
+// ---- K12: the conversion names the file it edits, and edits JSON as JSON ----
+
+/** `sync` with the real configuration loader in `dir`, the pin given, and nothing fetched. */
+function realLoader(dir: string, argv: string[]) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = main(["--forge", "github", "--sha", SHA, ...argv], {
+    cwd: dir, stdout: (text: string) => out.push(text), stderr: (text: string) => err.push(text),
+    git: () => ({ status: 1, stdout: "", stderr: "" }), fetch: callableFetch().fetch, migrateSource: { read: async () => null },
+  });
+  return code.then((status) => ({ status, out: out.join(""), err: err.join("") }));
+}
+
+test("--migrate on a factory.json that has modules: names factory.json and --apply writes version: 1 into the JSON", async (context) => {
+  const dir = scratch(context);
+  const file = join(dir, "factory.json");
+  writeFileSync(file, '{"owner":"acme","modules":{"pullRequestReview":{}}}');
+
+  const plain = await realLoader(dir, []);
+  assert.equal(plain.status, 2);
+  assert.match(plain.err, /modules: requires version: 1 at the top of factory\.json\. To convert this file, run `mordecai sync --migrate`\./);
+  assert.doesNotMatch(plain.err, /factory\.yaml/);
+
+  const plan = await realLoader(dir, ["--migrate"]);
+  assert.equal(plan.status, 0, plan.err);
+  assert.match(plan.out, /^factory\.json has modules: without version: 1; the conversion adds version: 1$/m);
+  assert.match(plan.out, /^ {2}update {4}factory\.json {2}\(adds version: 1\)$/m);
+  assert.doesNotMatch(plan.out, /factory\.yaml/);
+  assert.equal(readFileSync(file, "utf8"), '{"owner":"acme","modules":{"pullRequestReview":{}}}', "a plan writes nothing");
+
+  const apply = await realLoader(dir, ["--migrate", "--apply"]);
+  assert.equal(apply.status, 0, apply.err);
+  assert.match(apply.out, /^updated factory\.json \(added version: 1\)$/m);
+  // Parsed, version set first, two-space indent, trailing newline.
+  assert.equal(readFileSync(file, "utf8"), '{\n  "version": 1,\n  "owner": "acme",\n  "modules": {\n    "pullRequestReview": {}\n  }\n}\n');
+  const check = await realLoader(dir, ["--check"]);
+  assert.equal(check.status, 0, check.err + check.out);
+});
+
+// ---- K13: a legacy file with a stray modules: key is not converted ----
+
+// The Convocados file is a complete legacy file; the stray modules: block is added at the end.
+const LEGACY = readFileSync(join(import.meta.dirname, "../examples/convocados.factory.yaml"), "utf8");
+const MIXED = `${LEGACY}modules:\n  pullRequestReview: {}\n`;
+const MIXED_LINE = "factory.yaml mixes legacy keys (identity, identities, roles, autonomy, limits, runtime, workspace, operations) with modules:. Remove the modules: block (legacy files work with mordecai.yml) or convert the file to version: 1 by hand (docs/reference/factory-yaml.md).";
+
+test("--migrate on a legacy file with a stray modules: key plans no version line, and --apply refuses until it is fixed", async (context) => {
+  const dir = scratch(context);
+  const file = join(dir, "factory.yaml");
+  writeFileSync(file, MIXED);
+
+  const plan = await realLoader(dir, ["--migrate"]);
+  assert.equal(plan.status, 0, plan.err);
+  assert.ok(plan.out.split("\n").includes(MIXED_LINE), plan.out);
+  assert.doesNotMatch(plan.out, /adds version: 1\)/, "no update line");
+  assert.doesNotMatch(plan.out, /has modules: without version/);
+  // The file was planned as the legacy file it is: the stray modules: block enables nothing.
+  assert.match(plan.out, /^ {2}add {7}\.github\/workflows\/mordecai\.yml$/m);
+  assert.equal(readFileSync(file, "utf8"), MIXED);
+
+  const apply = await realLoader(dir, ["--migrate", "--apply"]);
+  assert.equal(apply.status, 2);
+  assert.ok(apply.err.includes(`mordecai sync: nothing was changed. ${MIXED_LINE}\n`), apply.err);
+  assert.equal(readFileSync(file, "utf8"), MIXED, "version: 1 was not prepended");
+  assert.equal(existsSync(join(dir, WORKFLOW)), false, "nothing else was written either");
+
+  // Without the stray block, the legacy file is a plain legacy file.
+  writeFileSync(file, LEGACY);
+  const fixed = await realLoader(dir, ["--migrate", "--apply"]);
+  assert.equal(fixed.status, 0, fixed.err);
+  assert.equal(existsSync(join(dir, WORKFLOW)), true);
+});
+
+test("a file with only v1 keys next to modules: is still converted by adding version: 1", async (context) => {
+  const dir = scratch(context);
+  writeFileSync(join(dir, "factory.yaml"), "owner: acme\nexperts: {}\nmodules:\n  pullRequestReview: {}\n");
+  const plan = await realLoader(dir, ["--migrate"]);
+  assert.equal(plan.status, 0, plan.err);
+  assert.match(plan.out, /^ {2}update {4}factory\.yaml {2}\(adds version: 1\)$/m);
+  assert.doesNotMatch(plan.out, /mixes legacy keys/);
 });
 
 // ---- H7: a custom expert named like a built-in ----
@@ -531,8 +626,53 @@ test("sync prints one line when it writes, and the full diff only under --dry-ru
   assert.equal(await main(["--forge", "github", "--dry-run", "--yes"], shrunk.io), 0);
   assert.match(shrunk.out(), /^--- a\/\.github\/workflows\/mordecai\.yml$/m);
   const check = harness(dir, ["pullRequestReview"]);
-  assert.equal(await main(["--forge", "github", "--check"], check.io), 1);
+  assert.equal(await main(["--forge", "github", "--check", "--yes"], check.io), 1);
   assert.match(check.out(), /^\+\+\+ b\/\.github\/workflows\/mordecai\.yml$/m);
+});
+
+// ---- K16: the summary counts are exact ----
+
+test("the write summary counts the added and the removed lines exactly", async (context) => {
+  const dir = scratch(context);
+  const first = harness(dir, ["pullRequestReview"]);
+  assert.equal(await main(["--forge", "github", "--sha", SHA], first.io), 0);
+  const generated = written(dir);
+  const lines = generated.split("\n").slice(0, -1);
+
+  // The file on disk lacks its last three lines: writing it back adds three and removes none.
+  writeFileSync(join(dir, WORKFLOW), `${lines.slice(0, -3).join("\n")}\n`);
+  const added = harness(dir, ["pullRequestReview"]);
+  assert.equal(await main(["--forge", "github"], added.io), 0, added.err());
+  assert.equal(added.out(), `updated ${WORKFLOW} (+3 -0 lines)\n`);
+  assert.equal(written(dir), generated);
+
+  // The file on disk has two lines too many: writing it back removes two and adds none.
+  writeFileSync(join(dir, WORKFLOW), `${lines.join("\n")}\n# stray one\n# stray two\n`);
+  const removed = harness(dir, ["pullRequestReview"]);
+  assert.equal(await main(["--forge", "github"], removed.io), 0, removed.err());
+  assert.equal(removed.out(), `updated ${WORKFLOW} (+0 -2 lines)\n`);
+  assert.equal(written(dir), generated);
+});
+
+test("--check with --migrate is a parser error that never looks anything up", async (context) => {
+  const message = "--check cannot be combined with --migrate";
+  assert.throws(() => parseArgs(["--check", "--migrate"]), { message });
+  assert.throws(() => parseArgs(["--migrate", "--check"]), { message });
+  // Through main: exit 2, the message and the usage block, and no config load, git call or fetch.
+  const calls: string[] = [];
+  const dir = scratch(context);
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await main(["--check", "--migrate"], {
+    cwd: dir, stdout: (text: string) => out.push(text), stderr: (text: string) => err.push(text),
+    loadConfig: () => { calls.push("loadConfig"); return { modules: modules(["pullRequestReview"]) }; },
+    git: () => { calls.push("git"); return { status: 1, stdout: "", stderr: "" }; },
+    fetch: async () => { calls.push("fetch"); throw new Error("no network"); },
+  });
+  assert.equal(code, 2);
+  assert.equal(err.join("").split("\n")[0], `mordecai sync: ${message}`);
+  assert.match(err.join(""), /Usage: mordecai sync/);
+  assert.deepEqual(calls, [], "nothing was looked up");
 });
 
 // ---- a git hook runs with GIT_DIR set; sync's own git calls must name their repository themselves ----

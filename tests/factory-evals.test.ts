@@ -333,12 +333,13 @@ describe("the runner", () => {
 
 describe("the recording gh stub is as strict as gh for `pr view`", () => {
   const STUB = join(ROOT, "scripts/evals/stubs/gh.mjs");
-  const view = (...args: string[]) => {
+  const view = (...args: string[]) => stub("view", ...args);
+  const stub = (action: string, ...args: string[]) => {
     const dir = mkdtempSync(join(tmpdir(), "mordecai-stub-"));
     try {
-      writeFileSync(join(dir, "state.json"), JSON.stringify({ repo: "eval/repo", pr: { headRefOid: "abc", state: "OPEN", comments: [{ body: "hi" }] } }));
+      writeFileSync(join(dir, "state.json"), JSON.stringify({ repo: "eval/repo", commentAuthor: "bot", pr: { number: 7, headRefOid: "abc", state: "OPEN", comments: [{ body: "hi" }] } }));
       writeFileSync(join(dir, "calls.log"), "");
-      return spawnSync(process.execPath, [STUB, "pr", "view", ...args], {
+      return spawnSync(process.execPath, [STUB, "pr", action, ...args], {
         encoding: "utf8", env: cleanEnv({ FAKE_GH_STATE: join(dir, "state.json"), FAKE_GH_LOG: join(dir, "calls.log") }),
       });
     } finally {
@@ -357,6 +358,18 @@ describe("the recording gh stub is as strict as gh for `pr view`", () => {
     assert.equal(view("7", "--repo", "eval/repo").status, 1);
     assert.equal(view("7", "--repo", "other/repo", "--json", "headRefOid").status, 1);
     assert.equal(view("--repo", "eval/repo", "--json", "headRefOid").status, 1);
+  });
+  it("view and comment fail for a pull request number the state does not hold", () => {
+    for (const number of ["8", "70"]) {
+      const viewed = view(number, "--repo", "eval/repo", "--json", "headRefOid");
+      assert.equal(viewed.status, 1, `view #${number}`);
+      assert.match(viewed.stderr, new RegExp(`pull request #${number} not found \\(the state has #7\\)`));
+      assert.equal(viewed.stdout, "");
+      const commented = stub("comment", number, "--repo", "eval/repo", "--body", "x");
+      assert.equal(commented.status, 1, `comment #${number}`);
+      assert.match(commented.stderr, /not found/);
+    }
+    assert.equal(stub("comment", "7", "--repo", "eval/repo", "--body", "x").status, 0, "the held number still works");
   });
 });
 

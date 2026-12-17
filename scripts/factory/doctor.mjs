@@ -152,7 +152,8 @@ export function moduleProblems(config, snapshot) {
 /**
  * Checks the generated workflow in `dir` against its factory.yaml by running
  * `mordecai sync --check` in-process. Never touches the network: a pin that
- * cannot be read from the file is reported instead of resolved.
+ * cannot be read from the file is reported instead of resolved, and the pin is
+ * not fetched to see whether it accepts workflow_call (`--no-verify-pin`): this is a drift check.
  * @returns {Promise<string[]>}
  */
 export async function workflowProblems(dir, { env = {} } = {}) {
@@ -161,7 +162,7 @@ export async function workflowProblems(dir, { env = {} } = {}) {
   }
   const { main: sync } = await import("./sync/cli.mjs");
   let stderr = "";
-  const code = await sync(["--check", "--forge", "github"], {
+  const code = await sync(["--check", "--forge", "github", "--no-verify-pin"], {
     cwd: dir, stdout: () => {}, stderr: (text) => { stderr += text; },
     loadConfig: (cwd) => loadConfig(cwd, env),
     git: () => ({ status: 1, stdout: "", stderr: "offline" }),

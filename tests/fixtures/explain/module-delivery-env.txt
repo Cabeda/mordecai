@@ -42,7 +42,7 @@ Resolved values for delivery
   modules.delivery.intake                    advise                factory.yaml
   modules.delivery.merge                     manual                factory.yaml
   modules.delivery.conflicts                 manual                factory.yaml
-  modules.delivery.requiredChecks            ["CI / test"]         factory.yaml
+  modules.delivery.requiredChecks            ["CI"]                factory.yaml
   modules.delivery.limits.concurrentChanges  1                     factory.yaml
   modules.delivery.limits.attemptsPerTask    3                     factory.yaml
   modules.delivery.limits.issuesPerDay       5                     env FACTORY_ISSUES_PER_DAY

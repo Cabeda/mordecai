@@ -74,7 +74,7 @@ function commitsBehind(base: string, head: string): number {
 /**
  * The delivery module's configured required checks, read once per run. A
  * configuration that cannot be read must not crash the run with a stack trace:
- * it holds every bump, with the reason printed.
+ * it holds every bump, with the reason printed, and the run exits 1.
  */
 function configuredRequiredChecks(): { checks: string[] } | { unreadable: string } {
   try {
@@ -174,6 +174,8 @@ async function main(): Promise<number> {
   if ("unreadable" in configured) {
     for (const raw of prs) console.log(`#${raw.number} (${raw.headRefName}) — not eligible: ${configured.unreadable} (held)`);
     console.error(configured.unreadable);
+    // Exit 1 on purpose: a red run is the signal that no bump is being armed because the owner's
+    // configuration is broken. A green run that quietly held everything would hide it.
     return 1;
   }
 

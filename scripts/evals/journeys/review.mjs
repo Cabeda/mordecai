@@ -31,7 +31,7 @@ async function ledger() {
 }
 
 function prState({ comments = [], isCrossRepository = false, isDraft = false, head = HEAD } = {}) {
-  return { headRefOid: head, state: "OPEN", isDraft, isCrossRepository, comments, reviews: [] };
+  return { number: PR, headRefOid: head, state: "OPEN", isDraft, isCrossRepository, comments, reviews: [] };
 }
 
 /** One publication run in a fresh sandbox (or the same one, with `reuse`). */

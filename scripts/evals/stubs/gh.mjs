@@ -12,6 +12,7 @@
  *   gh pr view N --repo R --json F,...        those fields of the `pr` object of the state (R must be state.repo)
  *   gh pr diff N --repo R                     state.diff
  *   gh pr comment N --repo R --body TEXT      appends a comment by state.commentAuthor
+ *                                             (view and comment fail for any N other than state.pr.number: the stub holds one pull request)
  *   gh api --method POST repos/R/check-runs -f k=v ...   records a check run
  *   gh api [--paginate [--slurp]] repos/R/issues?...   issues of the state (state filter, default open; paging, at most 100 per page). Like gh:
  *                                             without --paginate one page (page/per_page, default 30); with it
@@ -58,6 +59,11 @@ const author = process.env.FAKE_GH_AUTHOR ?? "someone";
 const now = () => new Date(Date.UTC(2026, 11, 17, 10, 0, state.tick = (state.tick ?? 0) + 1)).toISOString();
 
 const [group, action] = positional;
+// The state holds one pull request. Asking after another is a mistake in the entrypoint, not an empty answer.
+if (group === "pr" && (action === "view" || action === "comment") && Number(positional[2]) !== state.pr?.number) {
+  console.error(`stub gh: pull request #${positional[2]} not found (the state has #${state.pr?.number})`);
+  process.exit(1);
+}
 if (group === "pr" && action === "view") {
   // Like gh: --repo must name the repository the state describes, and --json
   // projects the pull request onto the fields asked for (an unknown field is an error).

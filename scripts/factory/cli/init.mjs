@@ -20,7 +20,7 @@
  *
  * `io` replaces every side effect that is not a `gh`/`git` call (those are
  * stubbed through PATH in tests): output, prompts, App verification and
- * registration, tag resolution, and the explain module.
+ * registration, the pin lookups (`git`, `fetch`), and the explain module.
  */
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -38,7 +38,8 @@ import * as enrollment from "../onboarding/enrollment.mjs";
 import { registerApp } from "../onboarding/github-app.mjs";
 import { DEFAULT_REPOSITORY, GITHUB_WORKFLOW_PATH } from "../sync/generate.mjs";
 import { main as sync } from "../sync/cli.mjs";
-import { newestRelease } from "../sync/release.mjs";
+import { callableFiles, choosePin, defaultFetch } from "../sync/pin.mjs";
+import { COMMIT, defaultGit } from "../sync/release.mjs";
 
 export const INIT_MODULES = ["pullRequestReview", "dailyReview", "delivery"];
 export const ADOPTION_BRANCH = "mordecai/adopt";
@@ -60,7 +61,10 @@ const USAGE = `Usage: mordecai init [options]
     --organization ORG     register it under an organization
   --model PROVIDER/MODEL   default: ${RELEASE_DEFAULTS.runtime.modelChain[0]}
   --model-key-file PATH    the model provider key; read from a file, never from a flag
-  --runtime-ref TAG        Mordecai release to pin (default: the newest vX.Y.Z release)
+  --runtime-ref TAG        Mordecai release to pin (default: the newest vX.Y.Z release that accepts workflow_call)
+  --sha SHA                pin this commit instead (with --runtime-ref TAG, --runtime checks that TAG is this commit)
+  --runtime PATH           a Mordecai checkout: tags resolve there, and the pin is checked for workflow_call there
+  --no-verify-pin          do not check that the pinned commit accepts workflow_call (a note is printed instead)
   --rulesets               delivery only: also create the delivery rulesets
   --yes                    do not ask for confirmation
   --dry-run                print the plan and the pull request body; change nothing
@@ -81,6 +85,7 @@ export function parseInitArgs(argv) {
         "app-id": { type: "string" }, "key-file": { type: "string" }, "create-app": { type: "boolean" },
         name: { type: "string" }, organization: { type: "string" },
         model: { type: "string" }, "model-key-file": { type: "string" }, "runtime-ref": { type: "string" },
+        sha: { type: "string" }, runtime: { type: "string" }, "no-verify-pin": { type: "boolean" },
         rulesets: { type: "boolean" }, yes: { type: "boolean" }, "dry-run": { type: "boolean" }, help: { type: "boolean" },
       },
     });
@@ -91,7 +96,8 @@ export function parseInitArgs(argv) {
   const options = {
     modules: [...new Set(v.module ?? [])], repo: v.repo, appId: v["app-id"], keyFile: v["key-file"],
     createApp: v["create-app"] === true, name: v.name, organization: v.organization, model: v.model,
-    modelKeyFile: v["model-key-file"], runtimeRef: v["runtime-ref"], rulesets: v.rulesets === true,
+    modelKeyFile: v["model-key-file"], runtimeRef: v["runtime-ref"], sha: v.sha, runtime: v.runtime,
+    noVerifyPin: v["no-verify-pin"] === true, rulesets: v.rulesets === true,
     yes: v.yes === true, dryRun: v["dry-run"] === true, help: v.help === true,
   };
   for (const name of options.modules) {
@@ -102,6 +108,7 @@ export function parseInitArgs(argv) {
   if (options.appId && options.createApp) throw new UsageError("Use either --app-id or --create-app, not both");
   if ((options.name || options.organization) && !options.createApp) throw new UsageError("--name and --organization only apply with --create-app");
   if (options.runtimeRef !== undefined && !/^[A-Za-z0-9._-]+$/.test(options.runtimeRef)) throw new UsageError("--runtime-ref is not a valid tag");
+  if (options.sha !== undefined && !COMMIT.test(options.sha)) throw new UsageError("--sha must be a full 40-character commit SHA");
   if (options.rulesets && options.modules.length && !options.modules.includes("delivery")) {
     throw new UsageError("--rulesets only applies to the delivery module");
   }
@@ -117,8 +124,9 @@ export function modulesYaml(names) {
 /**
  * Everything `init` would do, without doing it. Throws on an unusable module or model.
  * `keepsFactoryYaml`: the repository already has one, which init keeps and does not add.
+ * `pin`: the commit (and release tag, if it has one) the caller will pin; `runtimeRef` is how it is named.
  */
-export function buildPlan({ repo, modules, model = RELEASE_DEFAULTS.runtime.modelChain[0], runtimeRef, rulesets = false, keepsFactoryYaml = false }) {
+export function buildPlan({ repo, modules, model = RELEASE_DEFAULTS.runtime.modelChain[0], runtimeRef, pin = undefined, rulesets = false, keepsFactoryYaml = false }) {
   if (!modules.length) throw new UsageError("Choose at least one module");
   if (!runtimeRef) throw new UsageError("buildPlan needs the Mordecai release to pin (runtimeRef)");
   modules = INIT_MODULES.filter((name) => modules.includes(name));
@@ -126,7 +134,7 @@ export function buildPlan({ repo, modules, model = RELEASE_DEFAULTS.runtime.mode
   const config = normalizeConfig(parseSimpleYaml(yaml));
   const delivery = modules.includes("delivery");
   return {
-    repo, modules: [...modules], model, runtimeRef, factoryYaml: yaml,
+    repo, modules: [...modules], model, runtimeRef, pin, factoryYaml: yaml,
     permissions: appPermissions(config.modules),
     environments: [...FACTORY_ENVIRONMENTS],
     secrets: { "factory-publish": ["FACTORY_APP_KEY", "FACTORY_REVIEW_KEY"], "factory-model": [enrollment.providerSecret(model)] },
@@ -139,24 +147,32 @@ export function buildPlan({ repo, modules, model = RELEASE_DEFAULTS.runtime.mode
   };
 }
 
-const KEPT = "factory.yaml exists; init keeps it and does not add it";
-const LEGACY = "factory.yaml is the legacy shape; convert it with `mordecai sync --migrate` first";
+const KEPT = "factory.yaml exists; init keeps it unchanged.";
 
 /**
  * What an existing factory.yaml means for this plan: `legacy` (stop), `missing`
- * (it does not enable a chosen module; stop) or `keep`. Throws when it cannot be parsed.
+ * (it does not enable a chosen module; stop) or `keep`. The message names each chosen
+ * module. Throws when it cannot be parsed.
  */
 export function judgeExistingConfig(text, plan) {
   const existing = parseSimpleYaml(text);
-  if (existing?.version !== 1) return { kind: "legacy", message: LEGACY };
-  const missing = plan.modules.filter((name) => !existing.modules || !Object.hasOwn(existing.modules, name) || existing.modules[name] === null);
-  if (missing.length) {
-    return { kind: "missing", message: `${plan.repo} already has a factory.yaml that does not enable ${list(missing)}. Add it under modules, then run \`mordecai sync\`.` };
+  if (existing?.version !== 1) {
+    return { kind: "legacy", message: `${KEPT} It is the legacy shape: convert it with \`mordecai sync --migrate\` first.` };
   }
-  return { kind: "keep", message: KEPT };
+  const enabled = (name) => existing.modules && Object.hasOwn(existing.modules, name) && existing.modules[name] !== null;
+  const message = `${KEPT} ${plan.modules.map((name) => (enabled(name)
+    ? `${name} is already enabled`
+    : `${name} is not in it: add \`${name}: {}\` under modules yourself`)).join("; ")}`;
+  return { kind: plan.modules.every(enabled) ? "keep" : "missing", message };
 }
 
 const list = (values) => values.join(", ");
+
+/** The exact pin: the release and its commit, or the commit and that it has no release tag. */
+const pinText = (plan) => {
+  if (!plan.pin) return plan.runtimeRef;
+  return plan.pin.tag ? `${plan.pin.tag} (commit ${plan.pin.sha})` : `commit ${plan.pin.sha} (untagged commit)`;
+};
 const permissionList = (permissions) => Object.entries(permissions).map(([scope, level]) => `${scope}:${level}`);
 
 function fallbackSummary(plan) {
@@ -193,7 +209,7 @@ export function adoptionBody(plan, explainText, checks) {
     plan.keepsFactoryYaml
       ? "- `factory.yaml` is already in the repository; this pull request does not touch it."
       : "- `factory.yaml`: the modules above and nothing else; every other value comes from the pinned release.",
-    `- \`${GITHUB_WORKFLOW_PATH}\`: generated by \`mordecai sync\` and pinned to Mordecai ${plan.runtimeRef}. Do not edit it; \`mordecai sync --check\` reports drift.`, "",
+    `- \`${GITHUB_WORKFLOW_PATH}\`: generated by \`mordecai sync\` and pinned to Mordecai ${pinText(plan)}. Do not edit it; \`mordecai sync --check\` reports drift.`, "",
     "### Already configured in the repository settings (not in this diff)", "",
     `- Environments: ${list(plan.environments)} (default branch only)`,
     `- Secrets, by name: ${Object.entries(plan.secrets).map(([env, names]) => `${env}: ${list(names)}`).join("; ")}`,
@@ -302,21 +318,6 @@ function defaultRepository() {
   return detectRepository();
 }
 
-/** The commit a release tag points at; a read-only `git ls-remote`. */
-export function resolveRuntimeSha(ref, repository = DEFAULT_REPOSITORY) {
-  for (const name of [`refs/tags/${ref}^{}`, `refs/tags/${ref}`]) {
-    let output;
-    try {
-      output = execFileSync("git", ["ls-remote", `https://github.com/${repository}`, name], { encoding: "utf8", timeout: 30_000 });
-    } catch (error) {
-      throw new Error(`Could not resolve ${ref}: ${error.stderr?.toString("utf8").trim() || error.message}`);
-    }
-    const hit = output.split("\n").map((line) => line.split("\t")).find(([sha, found]) => /^[a-f0-9]{40}$/.test(sha ?? "") && found === name);
-    if (hit) return hit[0];
-  }
-  throw new Error(`Mordecai release ${ref} was not found in ${repository}`);
-}
-
 function readSecretFile(path, what) {
   if (!existsSync(path)) throw new UsageError(`${what} file not found: ${path}`);
   const value = readFileSync(path, "utf8");
@@ -354,7 +355,7 @@ function openAdoptionPullRequest(repo) {
   return open[0]?.url ?? null;
 }
 
-async function createAdoptionPullRequest({ repo, branch, plan, writeConfig, sha, shaIsRef, app, io, checks }) {
+async function createAdoptionPullRequest({ repo, branch, plan, writeConfig, app, io, checks }) {
   const directory = mkdtempSync(join(tmpdir(), "mordecai-init-"));
   const cwd = join(directory, "consumer");
   try {
@@ -362,10 +363,10 @@ async function createAdoptionPullRequest({ repo, branch, plan, writeConfig, sha,
     enrollment.git(cwd, ["switch", "--create", ADOPTION_BRANCH]);
     if (writeConfig) writeFileSync(join(cwd, "factory.yaml"), plan.factoryYaml, { flag: "wx" });
     let diagnostics = "";
-    // The tag comment is only honest when the commit was resolved from that tag.
-    const code = await sync(["--forge", "github", "--sha", sha, ...(shaIsRef ? ["--upgrade", plan.runtimeRef] : [])], {
+    // The pin was chosen and checked before anything was written; sync writes exactly that one.
+    const code = await sync(["--forge", "github"], {
       cwd, stdout: () => {}, stderr: (text) => { diagnostics += text; },
-      git: () => ({ status: 1, stdout: "", stderr: "offline" }),
+      git: () => ({ status: 1, stdout: "", stderr: "offline" }), verifiedPin: plan.pin,
     });
     if (code !== 0) throw new Error(`mordecai sync failed: ${diagnostics.trim().split("\n")[0]}`);
     enrollment.git(cwd, ["add", "--", "factory.yaml", GITHUB_WORKFLOW_PATH]);
@@ -443,17 +444,25 @@ function reportStep(out, label, done) {
   out(`  ${done ? "+" : "="} ${label}${done ? "" : " (already present)"}\n`);
 }
 
-/** The release `init` pins when --runtime-ref is not given: the newest vX.Y.Z. */
-function newestReleaseTag(io, err) {
-  let release;
+/**
+ * The commit init pins, after the same callable check sync makes: the newest release that accepts
+ * workflow_call unless --runtime-ref or --sha says otherwise. `existing`: a pin recorded in the repository.
+ * A failure is exit 2 with the message and no usage block.
+ */
+async function initPin({ options, existing = {}, moduleConfig, io, err }) {
   try {
-    release = (io.newestRelease ?? newestRelease)({ hint: "pass --runtime-ref TAG" });
+    const { sha, tag } = await choosePin({
+      options: { sha: options.sha, upgrade: options.runtimeRef, runtime: options.runtime, noVerifyPin: options.noVerifyPin },
+      existing, files: callableFiles(moduleConfig), git: io.git ?? defaultGit, fetch: io.fetch ?? defaultFetch, err,
+      command: "init", upgradeFlag: "--runtime-ref", hint: "pass --runtime-ref TAG",
+    });
+    return { sha, tag };
   } catch (error) {
     throw new DetectionError(error instanceof Error ? error.message : String(error));
   }
-  err(`pinning ${release.tag} (newest release)\n`);
-  return release.tag;
 }
+
+const runtimeRefOf = ({ sha, tag }) => tag ?? `unreleased (${sha.slice(0, 7)})`;
 
 /**
  * For a dry run: does the repository already have a factory.yaml, in the working
@@ -495,23 +504,27 @@ export async function main(argv, io = {}) {
     if (options.help) { out(USAGE); return 0; }
     const modules = await chooseModules(options, prompter);
     const repo = options.repo ?? (io.defaultRepo ?? defaultRepository)();
-    const runtimeRef = options.runtimeRef ?? newestReleaseTag(io, err);
-    let plan = buildPlan({ repo, modules, model: options.model, runtimeRef, rulesets: options.rulesets });
+    const moduleConfig = normalizeConfig(parseSimpleYaml(modulesYaml(INIT_MODULES.filter((name) => modules.includes(name))))).modules;
+    const planFor = (pin, extra = {}) =>
+      buildPlan({ repo, modules, model: options.model, runtimeRef: runtimeRefOf(pin), pin, rulesets: options.rulesets, ...extra });
 
     if (options.dryRun) {
+      // The pin is checked before anything else: an uncallable pin is a real blocker, not a preview detail.
+      const pin = await initPin({ options, moduleConfig, io, err });
+      let plan = planFor(pin);
       // A dry run changes nothing, but the real run needs a signed-in gh; say so now.
       const status = (io.ghStatus ?? ghStatus)();
       const notes = status.ready ? [] : [`gh: not signed in. A real run needs \`gh auth login\` as an administrator of ${repo}.`,
         ...(status.said ? [`gh said: ${status.said}`] : [])];
       const existing = existingForPreview({ repo, plan, io, ready: status.ready, notes });
-      if (existing?.kind === "keep") plan = buildPlan({ repo, modules, model: options.model, runtimeRef, rulesets: options.rulesets, keepsFactoryYaml: true });
+      if (existing?.kind === "keep") plan = planFor(pin, { keepsFactoryYaml: true });
       if (existing) notes.push(existing.kind === "legacy" || existing.kind === "missing" ? `note: ${existing.message}` : existing.message);
       const explainText = await explainPlan(plan, io);
       out(renderPlan(plan, adoptionBody(plan, explainText), { notes }));
       return 0;
     }
 
-    // Reads first: nothing is changed until the repository, App and inputs check out.
+    // Reads first: nothing is changed until the repository, App, pin and inputs check out.
     const info = enrollment.api(`repos/${repo}`);
     if (!info.permissions?.admin || info.archived) {
       throw new Error(`${repo} requires an owner-authenticated gh session with admin access and an active repository`);
@@ -520,19 +533,26 @@ export async function main(argv, io = {}) {
     const existingYaml = enrollment.fileContent(repo, "factory.yaml", branch);
     let writeConfig = true;
     if (existingYaml !== null) {
-      const existing = judgeExistingConfig(existingYaml, plan);
+      const existing = judgeExistingConfig(existingYaml, { repo, modules: INIT_MODULES.filter((name) => modules.includes(name)) });
       if (existing.kind !== "keep") {
         err(`${existing.message}\n`);
         return 1;
       }
       out(`${existing.message}\n`);
       writeConfig = false;
-      plan = buildPlan({ repo, modules, model: options.model, runtimeRef, rulesets: options.rulesets, keepsFactoryYaml: true });
     }
+    const current = enrollment.variables(repo);
+    // A repository that already records its pin keeps it, unless this run names another one on purpose.
+    const recorded = current.FACTORY_RUNTIME_SHA;
+    const explicit = options.sha !== undefined || options.runtimeRef !== undefined;
+    const pin = await initPin({ options, existing: recorded && !explicit ? { sha: recorded } : {}, moduleConfig, io, err });
+    if (recorded && recorded !== pin.sha) {
+      throw new Error(`${repo} already has FACTORY_RUNTIME_SHA=${recorded}, not ${pin.sha}; pin that commit with --sha ${recorded}, or update the variable first`);
+    }
+    const plan = planFor(pin, { keepsFactoryYaml: !writeConfig });
     const adoptionUrl = openAdoptionPullRequest(repo);
     const bootstrap = enrollment.bootstrapFindings(repo);
     if (bootstrap) warn(`\n${bootstrapMigrationSteps(bootstrap, repo).join("\n")}\n`);
-    const current = enrollment.variables(repo);
     if (current.FACTORY_PAUSED === "false") throw new Error(`Pause ${repo} (FACTORY_PAUSED=true) before changing its setup`);
     const publishSecrets = environmentSecrets(repo, "factory-publish");
     const modelSecrets = environmentSecrets(repo, "factory-model");
@@ -549,8 +569,6 @@ export async function main(argv, io = {}) {
       modelKey = readSecretFile(path, "Model key").trim();
     }
     const owner = enrollment.api("user").login;
-    const shaIsRef = !current.FACTORY_RUNTIME_SHA;
-    const sha = current.FACTORY_RUNTIME_SHA || await (io.resolveRuntimeSha ?? resolveRuntimeSha)(plan.runtimeRef);
 
     const connected = await resolveApp({ options, prompter, plan, repo, out, warn, io, current, publishSecrets });
     if (!connected) return 0;
@@ -575,7 +593,7 @@ export async function main(argv, io = {}) {
     if (modelKey !== undefined) reportStep(out, `secret ${modelSecret}`, enrollment.putSecret(repo, modelSecret, "factory-model", modelKey));
     const wanted = {
       FACTORY_APP_ID: String(app.id), FACTORY_APP_SLUG: app.slug, FACTORY_MODEL: plan.model,
-      FACTORY_RUNTIME_SHA: sha, FACTORY_OWNER: owner, FACTORY_PAUSED: "true",
+      FACTORY_RUNTIME_SHA: pin.sha, FACTORY_OWNER: owner, FACTORY_PAUSED: "true",
     };
     for (const [name, value] of Object.entries(wanted)) {
       if (current[name] === undefined) {
@@ -601,7 +619,7 @@ export async function main(argv, io = {}) {
       out(`The adoption pull request is already open: ${url}\n`);
     } else {
       const checks = plan.modules.includes("delivery") ? ciChecks(repo, branch) : undefined;
-      url = await createAdoptionPullRequest({ repo, branch, plan, writeConfig, sha, shaIsRef, app, io, checks });
+      url = await createAdoptionPullRequest({ repo, branch, plan, writeConfig, app, io, checks });
       out(url ? `Opened the adoption pull request: ${url}\n` : "factory.yaml and the generated workflow already match the default branch; nothing to adopt.\n");
     }
     out(`The repository is paused. Review and merge the adoption pull request, then run \`mordecai try --repo ${repo}\`.\n`);

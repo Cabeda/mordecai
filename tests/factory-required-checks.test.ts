@@ -99,14 +99,18 @@ function world(context: { after: (fn: () => void) => void }, yaml: string, state
   chmodSync(join(bin, "gh"), 0o755);
   writeFileSync(join(dir, "factory.yaml"), yaml);
   writeFileSync(join(dir, "state.json"), JSON.stringify(state));
-  return (script: string) => spawnSync(process.execPath, [join(ROOT, script)], {
+  const log = join(dir, "calls.log");
+  writeFileSync(log, "");
+  const run = (script: string, env: Record<string, string | undefined> = {}) => spawnSync(process.execPath, [join(ROOT, script)], {
     cwd: dir, encoding: "utf8",
     env: cleanEnv({
-      PATH: `${bin}${delimiter}${process.env.PATH}`, FAKE_MERGE_GH: join(dir, "state.json"),
+      PATH: `${bin}${delimiter}${process.env.PATH}`, FAKE_MERGE_GH: join(dir, "state.json"), FAKE_MERGE_GH_LOG: log,
       GITHUB_REPOSITORY: "o/r", DRY_RUN: "true", FACTORY_APP_SLUG: "acme-bot", FACTORY_APP_KEY: KEY,
-      FACTORY_CONFIG: join(dir, "factory.yaml"),
+      FACTORY_CONFIG: join(dir, "factory.yaml"), ...env,
     }),
   });
+  /** Every gh call the run made, as argv. */
+  return Object.assign(run, { calls: (): string[][] => readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) });
 }
 
 const yamlWith = (required: string[]) =>
@@ -232,6 +236,17 @@ test("automerge-run holds every bump, prints why and exits non-zero when factory
   assert.match(fine.stdout, /#5 \(dependabot\/npm\/x5\) — eligible/);
 });
 
+test("automerge-run with an unreadable configuration and a real (not dry) run: one open PR is held, exit 1, nothing merged or commented", (context) => {
+  const prs = [{ number: 5, author: { login: "app/dependabot", is_bot: true }, baseRefName: "main", headRefName: "dependabot/npm/x5", isDraft: false, mergeable: "MERGEABLE", labels: [] }];
+  const run = world(context, "owner: acme\nmodules:\n  delivery: {}\n", { prs, checkRuns: green(REQUIRED_CHECKS) });
+  // DRY_RUN is unset: a run that wrongly went on would arm the merge and comment.
+  const result = run("scripts/factory/automerge-run.ts", { DRY_RUN: undefined });
+  assert.equal(result.status, 1, "a red run is the signal that the configuration is broken");
+  assert.match(result.stdout, /^#5 \(dependabot\/npm\/x5\) — not eligible: factory\.yaml could not be read: .* \(held\)$/m);
+  assert.deepEqual(run.calls().filter((call) => call[0] === "pr" && (call[1] === "merge" || call[1] === "comment")), []);
+  assert.deepEqual(run.calls().map((call) => call.slice(0, 2).join(" ")), ["pr list"], "it listed the pull requests and asked for nothing else");
+});
+
 // ---- the fake gh is as strict as gh about `pr list` ----
 
 test("the fake gh projects pr list onto --json, filters by --state and rejects unknown fields", (context) => {
@@ -251,6 +266,29 @@ test("the fake gh projects pr list onto --json, filters by --state and rejects u
   assert.deepEqual(JSON.parse(list("--state", "closed", "--json", "number").stdout), [{ number: 2 }]);
   assert.deepEqual(JSON.parse(list("--state", "all", "--json", "number,state").stdout), [{ number: 1, state: "OPEN" }, { number: 2, state: "CLOSED" }, { number: 3, state: "MERGED" }]);
   for (const args of [["--json", "number,bogus"], ["--state", "open"], ["--state", "nope", "--json", "number"], ["--json", "number,author"]]) {
+    const refused = list(...args);
+    assert.equal(refused.status, 1, args.join(" "));
+    assert.equal(refused.stdout, "", args.join(" "));
+  }
+});
+
+test("the fake gh honours pr list --limit, --head and --base, and refuses a flag it does not model", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "mordecai-fake-gh-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pr = (number: number, headRefName: string, baseRefName = "main") => ({ number, headRefName, baseRefName, headRefOid: HEAD, labels: [], mergeable: "MERGEABLE" });
+  writeFileSync(join(dir, "state.json"), JSON.stringify({ prs: [pr(1, "a"), pr(2, "b"), pr(3, "a", "develop"), pr(4, "c")] }));
+  const list = (...args: string[]) => spawnSync(process.execPath, [STUB, "pr", "list", "--json", "number", ...args], { encoding: "utf8", env: cleanEnv({ FAKE_MERGE_GH: join(dir, "state.json") }) });
+  const numbers = (...args: string[]) => {
+    const result = list(...args);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).map((row: { number: number }) => row.number);
+  };
+  assert.deepEqual(numbers("--limit", "2"), [1, 2], "the limit cuts the list");
+  assert.deepEqual(numbers("--head", "a"), [1, 3]);
+  assert.deepEqual(numbers("--base", "develop"), [3]);
+  assert.deepEqual(numbers("--head", "a", "--limit", "1"), [1], "filters first, then the limit");
+  assert.deepEqual(numbers("--repo", "o/r"), [1, 2, 3, 4]);
+  for (const args of [["--author", "x"], ["--label", "y"], ["--search", "z"], ["--limit", "0"], ["--limit", "many"], ["--head"]]) {
     const refused = list(...args);
     assert.equal(refused.status, 1, args.join(" "));
     assert.equal(refused.stdout, "", args.join(" "));

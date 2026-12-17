@@ -251,6 +251,20 @@ describe("mordecai explain CLI", () => {
   it("exits 64 for an unknown flag", () => {
     assert.equal(run(["--bogus"]).status, 64);
   });
+  it("--help has the layout of init, sync and try: a Usage line, then one line per option with its description", () => {
+    const help = run(["--help"]);
+    assert.equal(help.status, 0, help.stderr);
+    const lines = help.stdout.trimEnd().split("\n");
+    assert.equal(lines[0], "Usage: mordecai explain [options]");
+    assert.equal(lines[1], "");
+    const options = lines.slice(2);
+    assert.deepEqual(options.map((line) => /^ {2}(--[a-z-]+)(?: [A-Za-z|]+)? {2,}\S/.exec(line)?.[1]), ["--module", "--json", "--forge", "--app-id", "--app-slug", "--help"],
+      `every option has a description on its own line:\n${help.stdout}`);
+    assert.match(options[0], /pullRequestReview, dailyReview, delivery, operations/);
+    // A wrong flag prints the same block after the error.
+    const wrong = run(["--bogus"]);
+    assert.equal(wrong.stderr, `Unknown argument: --bogus\n${help.stdout}`);
+  });
   it("exits 1 and names the file it could not read, as the user wrote it", (context) => {
     const dir = mkdtempSync(join(tmpdir(), "explain-bad-"));
     context.after(() => rmSync(dir, { recursive: true, force: true }));

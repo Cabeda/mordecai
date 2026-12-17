@@ -448,7 +448,15 @@ export function explain(config, options = {}) {
 // ---- CLI ----
 
 function usage() {
-  return `usage: mordecai explain [--module ${MODULE_NAMES.join("|")}] [--json] [--forge github|gitlab] [--app-id ID] [--app-slug SLUG]\n`;
+  return `Usage: mordecai explain [options]
+
+  --module NAME      ${MODULE_NAMES.join(", ")}: also show every resolved value of that module and where it came from
+  --json             print the report as JSON instead of text
+  --forge NAME       github or gitlab: say "pull requests" or "merge requests" and leave out what GitLab cannot do (default: github)
+  --app-id ID        the GitHub App id, shown with the identity
+  --app-slug SLUG    the GitHub App slug, shown as the bot login (SLUG[bot])
+  --help             print this text
+`;
 }
 
 function parseArgs(argv) {

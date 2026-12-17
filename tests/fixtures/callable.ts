@@ -1,11 +1,39 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { MODULE_WORKFLOWS } from "../../scripts/factory/sync/generate.mjs";
+import { acceptsWorkflowCall } from "../../scripts/factory/sync/callable.mjs";
 
 /** Every workflow file a generated caller can call, from the generator's own table. */
 export const CALLED_FILES: string[] = [...new Set(
   Object.values(MODULE_WORKFLOWS as Record<string, { file: string }[]>).flatMap((definitions) => definitions.map((definition) => definition.file)),
 )];
+
+/**
+ * `text` with `workflow_call` added to its `on:` block. Handles the block map (`on:\n  push:`), the block list
+ * (`on:\n  - push`), `on: [a, b]` and `on: push`; any other shape throws, so a fixture never claims to be callable
+ * while the trigger is missing.
+ */
+export function addWorkflowCall(text: string): string {
+  if (acceptsWorkflowCall(text)) return text;
+  const lines = text.split("\n");
+  const at = lines.findIndex((line) => /^on\s*:/.test(line));
+  if (at < 0) throw new Error("callable fixture: the workflow has no top-level `on:` to add workflow_call to");
+  const rest = lines[at].slice(lines[at].indexOf(":") + 1).trim();
+  if (rest === "") {
+    const next = lines.slice(at + 1).find((line) => line.trim() !== "" && !line.trim().startsWith("#"));
+    if (next !== undefined && /^\s+-\s/.test(next)) lines.splice(at + 1, 0, `${/^\s+/.exec(next)![0]}- workflow_call`);
+    else lines.splice(at + 1, 0, "  workflow_call:");
+  } else if (/^\[.*\]$/.test(rest)) {
+    lines[at] = `on: [workflow_call${rest === "[]" ? "" : `, ${rest.slice(1)}`}`;
+  } else if (/^[\w-]+$/.test(rest)) {
+    lines[at] = `on: [workflow_call, ${rest}]`;
+  } else {
+    throw new Error(`callable fixture: cannot add workflow_call to \`on: ${rest}\``);
+  }
+  const result = lines.join("\n");
+  if (!acceptsWorkflowCall(result)) throw new Error("callable fixture: workflow_call was not inserted");
+  return result;
+}
 
 /**
  * Makes a synthetic runtime checkout look like a release that accepts `workflow_call`:
@@ -21,11 +49,37 @@ export function writeCallableWorkflows(dir: string, { except = [], only }: { exc
       writeFileSync(path, "on:\n  workflow_call:\n");
       continue;
     }
-    const text = readFileSync(path, "utf8");
-    if (!/^\s{2}workflow_call:/m.test(text)) writeFileSync(path, text.replace(/^on:\n/m, "on:\n  workflow_call:\n"));
+    writeFileSync(path, addWorkflowCall(readFileSync(path, "utf8")));
   }
 }
 
-/** What sync says when it was given no `--runtime` to check a pin against. */
-export const uncheckedNote = (label: string): string =>
-  `note: could not check that ${label} accepts workflow_call; pass --runtime PATH to check it\n`;
+type Reply = { ok: boolean; status: number; text: () => Promise<string> };
+
+/**
+ * A stand-in for `fetch` that answers the raw.githubusercontent.com lookups sync makes, with no network.
+ * By default every called file accepts workflow_call. `uncallable`: files whose text has no such trigger;
+ * `absent`: files that answer 404; `status`: a status for every file (a server error, say); `fail`: the
+ * message of a network error for every file. `urls` records what was asked.
+ */
+export function callableFetch({ uncallable = [], absent = [], status, fail }: { uncallable?: string[]; absent?: string[]; status?: number; fail?: string } = {}) {
+  const urls: string[] = [];
+  const fetch = async (url: string): Promise<Reply> => {
+    urls.push(url);
+    if (fail !== undefined) throw new Error(fail);
+    const file = url.slice(url.lastIndexOf("/") + 1);
+    const reply = (code: number, body: string): Reply => ({ ok: code >= 200 && code < 300, status: code, text: async () => body });
+    if (status !== undefined) return reply(status, "");
+    if (absent.includes(file)) return reply(404, "404: Not Found");
+    return reply(200, uncallable.includes(file) ? "on:\n  workflow_dispatch:\n" : "on:\n  workflow_call:\n");
+  };
+  return { fetch, urls };
+}
+
+/** `fetch` for a test that must never reach the network: any call fails the test loudly. */
+export const noFetch = async (url: string): Promise<never> => {
+  throw new Error(`unexpected fetch of ${url}`);
+};
+
+/** The raw URL sync fetches for a workflow file of a commit. */
+export const rawUrl = (sha: string, file: string, repository = "Cabeda/mordecai"): string =>
+  `https://raw.githubusercontent.com/${repository}/${sha}/.github/workflows/${file}`;

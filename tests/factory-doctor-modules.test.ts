@@ -12,6 +12,7 @@ import { appPermissions, normalizeConfig } from "../scripts/factory/modules.mjs"
 import { doctor, ensureLabels, paged } from "../scripts/factory/onboarding/enrollment.mjs";
 import { main as sync } from "../scripts/factory/sync/cli.mjs";
 import { scrubProcessEnv } from "./fixtures/clean-env.ts";
+import { callableFetch } from "./fixtures/callable.ts";
 import { REPO, SHA, createWorld } from "./fixtures/factory-init-world.ts";
 
 // These tests run the loader and sync in-process; a shell's FACTORY_*/GITHUB_* must not steer them.
@@ -26,7 +27,7 @@ async function adoptedDirectory(context: { after: (fn: () => void) => void }, ya
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "factory.yaml"), yaml);
   const code = await sync(["--forge", "github", "--sha", SHA], {
-    cwd: dir, stdout: () => {}, stderr: () => {}, git: () => ({ status: 1, stdout: "", stderr: "" }),
+    cwd: dir, stdout: () => {}, stderr: () => {}, git: () => ({ status: 1, stdout: "", stderr: "" }), fetch: callableFetch().fetch,
   });
   assert.equal(code, 0);
   return dir;
@@ -148,9 +149,15 @@ test("delivery adds labels, Gate 1 and the branch rules to what a review install
 
 // ---- generated workflow ----
 
-test("workflowProblems runs sync --check in-process against the repository files", async (context) => {
+test("workflowProblems runs sync --check in-process against the repository files, and never fetches the pin", async (context) => {
   const dir = await adoptedDirectory(context, yamlFor("pullRequestReview"));
+  // Doctor reports drift; it does not go to raw.githubusercontent.com to see whether the pin accepts workflow_call.
+  const real = globalThis.fetch;
+  const fetched: string[] = [];
+  globalThis.fetch = (async (url: string) => { fetched.push(String(url)); throw new Error("the network is closed in tests"); }) as typeof fetch;
+  context.after(() => { globalThis.fetch = real; });
   assert.deepEqual(await workflowProblems(dir), []);
+  assert.deepEqual(fetched, []);
 
   writeFileSync(join(dir, "factory.yaml"), yamlFor("pullRequestReview", "dailyReview"));
   const stale = await workflowProblems(dir);

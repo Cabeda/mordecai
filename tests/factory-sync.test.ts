@@ -16,7 +16,7 @@ import {
   gitlabSchedules,
 } from "../scripts/factory/sync/generate.mjs";
 import { planMigration } from "../scripts/factory/sync/migrate.mjs";
-import { uncheckedNote as unchecked, writeCallableWorkflows } from "./fixtures/callable.ts";
+import { callableFetch, writeCallableWorkflows } from "./fixtures/callable.ts";
 import { cleanEnv } from "./fixtures/clean-env.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -348,6 +348,8 @@ function harness(cwd: string, enabled: string[], extra: Record<string, unknown> 
       gitCalls.push(args);
       return { status: 1, stdout: "", stderr: "no network in tests" };
     },
+    // Every pin accepts workflow_call, with no network; a test about the check passes its own.
+    fetch: callableFetch().fetch,
     ...extra,
   };
   return { io, out: () => out.join(""), err: () => err.join(""), gitCalls };
@@ -542,10 +544,11 @@ test("tags resolve in the --runtime checkout before the network", async () => {
     }
     assert.deepEqual(network, [], "no ls-remote when the checkout has the tag");
 
-    // A tag the checkout lacks falls through to the remote.
+    // A tag the checkout lacks is an error that says where to look; the remote is not asked.
     const absent = harness(dir, ["pullRequestReview"], { git: real });
     assert.equal(await main(["--forge", "github", "--upgrade", "v9.9.9", "--runtime", runtime], absent.io), 2);
-    assert.equal(network.length, 1);
+    assert.equal(absent.err(), `mordecai sync: tag v9.9.9 not found in --runtime ${runtime}; fetch tags there or pass --sha\n`);
+    assert.deepEqual(network, []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(runtime, { recursive: true, force: true });
@@ -613,7 +616,7 @@ test("without a file, --sha or --upgrade the pin is the newest vX.Y.Z tag on the
     assert.equal(await main(["--forge", "github"], run.io), 0);
     // v1.22.0 beats v1.9.0 numerically (not by name), prereleases and non-release tags are ignored, and the peeled commit is used.
     assert.match(readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"), new RegExp(`@${SHA} # v1\\.22\\.0`));
-    assert.equal(run.err(), `pinning v1.22.0 (newest release)\n${unchecked(`v1.22.0 (${SHA})`)}`);
+    assert.equal(run.err(), "pinning v1.22.0 (newest release)\n");
     assert.deepEqual(calls.filter((args) => args[0] === "ls-remote"), [["ls-remote", "--tags", "https://github.com/Cabeda/mordecai"]]);
     // The package version is not consulted: the repository's own package.json says 1.6.0.
     assert.doesNotMatch(readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"), /v1\.6\.0/);
@@ -621,7 +624,7 @@ test("without a file, --sha or --upgrade the pin is the newest vX.Y.Z tag on the
     // A pin in the file is kept without a lookup or a message.
     const again = harness(dir, ["pullRequestReview"]);
     assert.equal(await main(["--forge", "github"], again.io), 0);
-    assert.equal(again.err(), unchecked(`v1.22.0 (${SHA})`), "only the unchecked-pin note, no release message");
+    assert.equal(again.err(), "", "a recorded pin is read from the file: no release message");
     assert.equal(again.gitCalls.length, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });

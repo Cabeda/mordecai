@@ -23,7 +23,7 @@ modules:
     merge: manual           # manual | twoWayDoors
     conflicts: manual       # manual | resolve
     checks:
-      required: ["CI / test"]
+      required: ["CI"]      # must match a check your CI reports
     limits:
       concurrentChanges: 1
       attemptsPerTask: 3

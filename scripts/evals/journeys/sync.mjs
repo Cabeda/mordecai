@@ -1,7 +1,8 @@
 /**
  * E2 sync journeys, both forges: `mordecai sync` driven in-process
- * (scripts/factory/sync/cli.mjs `main` with injected I/O), offline. The pin
- * is always given by `--sha`, so nothing resolves a tag over the network.
+ * (scripts/factory/sync/cli.mjs `main` with injected I/O), offline. Tags resolve
+ * through a stand-in `git ls-remote`, and the callable check reads workflow files
+ * from a stand-in `fetch`: nothing touches the network.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,6 +15,19 @@ const OLD_TAG = "v1.0.0";
 const NEW_TAG = "v1.1.0";
 const NEW_SHA = "fedcba9876543210fedcba9876543210fedcba98";
 
+const TAGS = { [OLD_TAG]: EVAL_SHA, [NEW_TAG]: NEW_SHA };
+
+/** `git ls-remote <url> refs/tags/TAG^{}` for the two release tags; every other git call fails as it would offline. */
+function git(args) {
+  const [command, , ref] = args;
+  const tag = command === "ls-remote" ? /^refs\/tags\/(.+)\^\{\}$/.exec(ref ?? "")?.[1] : undefined;
+  if (tag && TAGS[tag]) return { status: 0, stdout: `${TAGS[tag]}\t${ref}\n`, stderr: "" };
+  return { status: 1, stdout: "", stderr: "offline" };
+}
+
+/** Every workflow file a pin could name accepts workflow_call. */
+const fetch = async () => ({ ok: true, status: 200, text: async () => "on:\n  workflow_call:\n" });
+
 async function run(dir, forge, argv) {
   let out = "";
   let err = "";
@@ -21,7 +35,7 @@ async function run(dir, forge, argv) {
     cwd: dir,
     stdout: (text) => { out += text; },
     stderr: (text) => { err += text; },
-    git: () => ({ status: 1, stdout: "", stderr: "offline" }),
+    git, fetch,
     loadConfig: () => loadConfig(join(dir, "factory.json"), {}),
   });
   return { code, out, err };
@@ -64,12 +78,12 @@ export async function syncDrift({ forge, dir }) {
 
 export async function upgrade({ forge, dir }) {
   const checks = [];
-  const first = await run(dir, forge, ["--upgrade", OLD_TAG, "--sha", EVAL_SHA]);
+  const first = await run(dir, forge, ["--upgrade", OLD_TAG]);
   const before = read(dir, forge);
   if (first.code !== 0 || before === null) return [fail("generate", describe(first))];
   if (!before.includes(`# ${OLD_TAG}`)) return [fail("generate", `the pin comment does not name ${OLD_TAG}`)];
 
-  const upgraded = await run(dir, forge, ["--upgrade", NEW_TAG, "--sha", NEW_SHA]);
+  const upgraded = await run(dir, forge, ["--upgrade", NEW_TAG]);
   const after = read(dir, forge);
   if (upgraded.code !== 0 || after === null) return [...checks, fail("upgrade", describe(upgraded))];
 

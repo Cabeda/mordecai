@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { applyFactoryEnvOverrides, loadConfig, resolveRole, triageMode } from "../scripts/factory/config.mjs";
+import { applyFactoryEnvOverrides, customExpertWarnings, loadConfig, resolveRole, triageMode } from "../scripts/factory/config.mjs";
 import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import {
   appPermissions, ConfigV1Error, cronProblem, isV1, legacyModules, modulePermissions, MODULE_NAMES, normalizeConfig,
@@ -89,7 +89,7 @@ test("the full example resolves every module, expert, tool and override", () => 
   });
   assert.deepEqual(config.experts, { orchestratorPrompt: ".opencode/prompts/daily-orchestrator.md", lenses: ["architecture", "security", "qa"] });
   assert.deepEqual(config.autonomy, { triageMode: "advise", promoteIssues: false, mergeTwoWayDoors: false, resolveConflicts: false });
-  assert.deepEqual(config.delivery, { requiredChecks: ["CI / test"] });
+  assert.deepEqual(config.delivery, { requiredChecks: ["CI"] });
   assert.deepEqual(config.limits, { concurrentChanges: 1, attemptsPerTask: 3, issuesPerDay: 2, riskLabels: ["database"] });
   assert.deepEqual(config.workspace, { generatedPaths: ["dist/schema.d.ts"] });
   assert.deepEqual(config.operations, { url: "https://app.example.com/api/health", apps: ["web"], recovery: "report" });
@@ -698,4 +698,42 @@ test("top-level unknown keys are reported in the same pass as module and section
   assert.throws(() => load(join(dir, "factory.yaml")), (error: Error) =>
     error.message.split("\n").length === 3 && /^bogus: unknown key/.test(error.message) &&
     /modules\.pullRequestReview\.skils: unknown key .*did you mean "skills"/.test(error.message) && /modules\.delivery\.intake: expected one of/.test(error.message));
+});
+
+test("every checks.required in examples/v1 names a job this repository's own ci.yml reports", () => {
+  // A required check that no workflow reports can never pass: delivery would wait on it forever.
+  const ci = readFileSync(at(".github/workflows/ci.yml"), "utf8");
+  const jobs = ci.slice(ci.indexOf("\njobs:"));
+  const reported = new Set<string>();
+  for (const match of jobs.matchAll(/^ {2}([\w-]+):\s*$/gm)) reported.add(match[1]);
+  for (const match of jobs.matchAll(/^ {4}name:\s*(.+?)\s*$/gm)) reported.add(match[1].replace(/^(["'])(.*)\1$/, "$2"));
+
+  let seen = 0;
+  for (const file of V1_EXAMPLES) {
+    const required = parseSimpleYaml(readFileSync(file, "utf8")).modules?.delivery?.checks?.required ?? [];
+    for (const name of required) {
+      seen += 1;
+      assert.ok(reported.has(name), `${file}: required check ${JSON.stringify(name)} is not a job of ci.yml (${[...reported].join(", ")})`);
+    }
+  }
+  assert.ok(seen > 0, "at least one example names a required check");
+  assert.match(readFileSync(FULL, "utf8"), /required: \["CI"\] +# must match a check your CI reports/);
+});
+
+test("customExpertWarnings says nothing when the daily review is disabled, however the experts are named", () => {
+  const custom = { architecture: { instructions: ".github/mordecai/architecture.md", tools: [] }, billing: { instructions: ".github/mordecai/billing.md", tools: [] } };
+  const config = (enabled: boolean) => ({
+    customExperts: custom,
+    modules: { dailyReview: { enabled, experts: ["architecture", "billing"] } },
+    sources: { "modules.dailyReview.experts": "file" },
+  });
+  // Enabled, the same configuration warns about the override and about the custom expert; disabled, about neither.
+  assert.deepEqual(customExpertWarnings(config(true)), [
+    "experts.architecture overrides the built-in architecture expert; in this release the built-in still runs and .github/mordecai/architecture.md is not read",
+    "dailyReview.experts: billing is a custom expert; custom experts are validated but not run in this release",
+  ]);
+  assert.deepEqual(customExpertWarnings(config(false)), []);
+  assert.deepEqual(customExpertWarnings({ customExperts: custom, modules: {} }), []);
+  assert.deepEqual(customExpertWarnings({ customExperts: custom }), []);
+  assert.deepEqual(customExpertWarnings(undefined), []);
 });

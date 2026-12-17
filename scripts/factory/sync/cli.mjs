@@ -1,7 +1,7 @@
 /**
  * `mordecai sync [--check] [--dry-run] [--upgrade TAG] [--forge github|gitlab]
- *                [--sha SHA] [--ci-workflow NAME] [--release-workflow NAME] [--yes]
- *                [--migrate [--apply] [--runtime PATH] [--from TAG|SHA]]`
+ *                [--sha SHA] [--runtime PATH] [--no-verify-pin] [--ci-workflow NAME] [--release-workflow NAME] [--yes]
+ *                [--migrate [--apply] [--from TAG|SHA]]`
  *
  * Regenerates the forge caller from factory.yaml, prints the diff, and writes
  * the file unless --check or --dry-run. Exit codes: 0 ok, 1 drift under
@@ -30,8 +30,8 @@ import {
 } from "./generate.mjs";
 import { customExpertWarnings, findConfig, loadConfig, missingInstructionFiles } from "../config.mjs";
 import { applyPlan, createGitSource, planMigration, renderPlan } from "./migrate.mjs";
-import { COMMIT as SHA, defaultGit, newestRelease } from "./release.mjs";
-
+import { TAG, callableFiles, choosePin, defaultFetch, resolveTag, tagPointingAt } from "./pin.mjs";
+import { COMMIT as SHA, defaultGit } from "./release.mjs";
 
 const USAGE = `Usage: mordecai sync [options]
 
@@ -39,22 +39,26 @@ const USAGE = `Usage: mordecai sync [options]
   --dry-run                 print the diff, write nothing
   --forge github|gitlab     default: detected from \`git remote get-url origin\`
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA); refuses an older release than the current pin
-  --allow-downgrade         with --upgrade: allow a release older than the current pin
-  --sha SHA                 pin this commit (no tag lookup; with --migrate also pass --runtime to stay offline)
+  --allow-downgrade         with --upgrade or --sha: allow a commit older than the current pin
+  --sha SHA                 pin this commit (no tag lookup; with --migrate also pass --runtime to stay offline).
+                            With --upgrade TAG, --runtime checks that TAG is this commit; without it the file names no tag
   --ci-workflow NAME        name of your CI workflow, for the delivery heartbeat (repeatable)
   --release-workflow NAME   name of your release workflow, for operations (repeatable)
-  --runtime PATH            a Mordecai checkout: tags (--upgrade, --from, the newest release) resolve there before the network
+  --runtime PATH            a Mordecai checkout: --upgrade and --from tags resolve there (never on the network), and the pin is
+                            checked for workflow_call there; the newest release comes from its tags when it has any
+  --no-verify-pin           do not check that the pinned commit accepts workflow_call (a note is printed instead)
   --force                   write mordecai.yml even though copied factory-*.yml workflows exist
   --yes                     write even though modules enabled in the current mordecai.yml are no longer enabled in factory.yaml
   --migrate                 plan the move from copied factory-*.yml workflows
     --apply                 with --migrate: write the caller and delete identical copies
     --from TAG|SHA          with --migrate: the Mordecai ref the copies were taken from (default: compare against the pin)
 
-Without a pin in the file, --sha or --upgrade, sync pins the newest vX.Y.Z release.
+Without a pin in the file, --sha or --upgrade, sync pins the newest vX.Y.Z release that accepts workflow_call
+(it looks through the newest five; none qualifies yet: pin a commit with --sha).
+Every pin is checked for workflow_call: with --runtime in that checkout, otherwise on raw.githubusercontent.com.
 `;
 
-const TAG = /^[A-Za-z0-9._-]+$/;
-const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--force", "--yes", "--allow-downgrade", "--help"]);
+const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--force", "--yes", "--allow-downgrade", "--no-verify-pin", "--help"]);
 const VALUE_FLAGS = new Set(["--forge", "--upgrade", "--sha", "--runtime", "--from", "--ci-workflow", "--release-workflow"]);
 
 class UsageError extends Error {}
@@ -83,51 +87,10 @@ export function parseArgs(argv) {
     throw new UsageError("--apply only exists with --migrate. GitLab pipeline schedules are not created by sync; run the printed glab commands yourself.");
   }
   if (options.from && !options.migrate) throw new UsageError("--from only applies with --migrate");
-  if (options.allowDowngrade && options.upgrade === undefined) throw new UsageError("--allow-downgrade only applies with --upgrade");
+  if (options.allowDowngrade && options.upgrade === undefined && options.sha === undefined) throw new UsageError("--allow-downgrade only applies with --upgrade or --sha");
   if (options.check && options.migrate) throw new UsageError("--check cannot be combined with --migrate");
   if (options.upgrade !== undefined && options.migrate) throw new UsageError("--upgrade cannot be combined with --migrate");
   return options;
-}
-
-/**
- * Commit that `tag` points at. A `--runtime` checkout answers first, so a tag
- * the user already has never needs the network; then the peeled tag object on
- * the remote, then the ref itself.
- */
-function resolveTag(git, repository, tag, runtime, hint = "pass --sha to pin a commit without network access") {
-  if (runtime) {
-    const local = git(["-C", runtime, "rev-parse", "--verify", `refs/tags/${tag}^{commit}`]);
-    const sha = local.stdout.trim();
-    if (local.status === 0 && SHA.test(sha)) return sha;
-  }
-  const url = `https://github.com/${repository}`;
-  for (const ref of [`refs/tags/${tag}^{}`, `refs/tags/${tag}`]) {
-    const result = git(["ls-remote", url, ref]);
-    if (result.status !== 0) throw new Error(`git ls-remote ${url} failed: ${result.stderr.trim() || `exit ${result.status}`}`);
-    const hit = result.stdout.split("\n").map((line) => line.split("\t")).find(([sha, name]) => SHA.test(sha ?? "") && name === ref);
-    if (hit) return hit[0];
-  }
-  throw new Error(`tag ${tag} was not found in ${repository}; ${hint}`);
-}
-
-/** Highest vX.Y.Z first; other tags after, in name order. */
-function bySemverDescending(tags) {
-  const semver = (tag) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag)?.slice(1).map(Number);
-  return [...tags].sort((a, b) => {
-    const [x, y] = [semver(a), semver(b)];
-    if (x && y) return y[0] - x[0] || y[1] - x[1] || y[2] - x[2];
-    if (x || y) return x ? -1 : 1;
-    return a < b ? -1 : a > b ? 1 : 0;
-  });
-}
-
-/** A tag in the `--runtime` checkout that points at `sha`; the highest semver wins. */
-function tagPointingAt(git, runtime, sha, preferred) {
-  const result = git(["-C", runtime, "tag", "--points-at", sha]);
-  if (result.status !== 0) return undefined;
-  const tags = result.stdout.split("\n").map((line) => line.trim()).filter((tag) => TAG.test(tag));
-  if (preferred && tags.includes(preferred)) return preferred;
-  return bySemverDescending(tags)[0];
 }
 
 /** Pin and generation options recorded in the file sync wrote last time. */
@@ -157,89 +120,6 @@ export function readExisting(text, forge) {
   return found;
 }
 
-/**
- * The commit to pin and the tag the `# <tag>` comment names. A comment must
- * name a tag that points at the pinned commit: a tag is kept only when its
- * commit is known (resolved from it, or unchanged in the existing file), and
- * with `--runtime` it is always looked up there. Otherwise there is no comment.
- */
-function resolvePin(options, existing, git, io, err) {
-  const repository = existing.repository ?? DEFAULT_REPOSITORY;
-  const verified = (sha) => {
-    if (options.runtime) {
-      if (git(["-C", options.runtime, "cat-file", "-e", `${sha}^{commit}`]).status !== 0) {
-        throw new Error(`--sha ${sha} is not a commit in --runtime ${options.runtime}`);
-      }
-    } else {
-      err(`note: --sha ${sha} was not verified locally; pass --runtime PATH to check it\n`);
-    }
-  };
-  if (options.upgrade) {
-    // The caller says which commit the tag is; with a checkout we can check it.
-    if (options.sha && options.runtime) verified(options.sha);
-    const sha = options.sha ?? resolveTag(git, repository, options.upgrade, options.runtime);
-    if (!options.allowDowngrade) refuseDowngrade({ git, options, existing, sha, err });
-    return { ...existing, tag: options.upgrade, sha };
-  }
-  let sha;
-  let tag;
-  if (options.sha) {
-    verified(options.sha);
-    sha = options.sha;
-    tag = sha === existing.sha ? existing.tag : undefined;
-  } else if (existing.sha) {
-    ({ sha, tag } = existing);
-  } else {
-    // Never package.json: its version is not kept in step with the release tags.
-    const release = (io.newestRelease ?? newestRelease)({ git, repository, runtime: options.runtime });
-    err(`pinning ${release.tag} (newest release)\n`);
-    ({ tag, sha } = release);
-  }
-  if (options.runtime && (options.sha || existing.sha)) tag = tagPointingAt(git, options.runtime, sha, tag);
-  return { ...existing, sha, tag };
-}
-
-/**
- * The generated caller only works against a release whose workflows accept
- * `workflow_call`; older releases (everything before modular adoption) don't.
- * With a checkout, refuse such a pin. Without one, say it was not checked.
- */
-function assertCallable({ git, runtime, pin, modules, err }) {
-  const files = [...new Set(Object.entries(MODULE_WORKFLOWS)
-    .filter(([name]) => modules[name]?.enabled === true || (name === "pullRequestReview" && modules.delivery?.enabled === true))
-    .flatMap(([, definitions]) => definitions.map((definition) => definition.file)))];
-  const label = pin.tag ? `${pin.tag} (${pin.sha})` : pin.sha;
-  if (!runtime) {
-    err(`note: could not check that ${label} accepts workflow_call; pass --runtime PATH to check it\n`);
-    return;
-  }
-  const missing = files.filter((file) => {
-    const shown = git(["-C", runtime, "show", `${pin.sha}:.github/workflows/${file}`]);
-    return shown.status !== 0 || !/^\s{2}workflow_call:/m.test(String(shown.stdout ?? ""));
-  });
-  if (missing.length) {
-    throw new Error(`${label} predates callable workflows (${missing.join(", ")} lack workflow_call); pin a release that includes them with --upgrade TAG or --sha SHA`);
-  }
-}
-
-/**
- * `--upgrade TAG` must not move the pin back by accident. The commit is older
- * when it is an ancestor of the commit pinned today; that needs a checkout that has both.
- */
-function refuseDowngrade({ git, options, existing, sha, err }) {
-  if (!existing.sha || existing.sha === sha) return;
-  const skip = (why) => err(`note: could not check whether ${options.upgrade} is older than the current pin (${why}); pass --runtime PATH to check it\n`);
-  if (!options.runtime) return skip("no --runtime checkout");
-  const has = (commit) => git(["-C", options.runtime, "cat-file", "-e", `${commit}^{commit}`]).status === 0;
-  if (!has(existing.sha) || !has(sha)) return skip(`--runtime ${options.runtime} lacks one of the commits`);
-  // Exit 0: the new commit is an ancestor of the pinned one. Exit 1: it is not. Anything else: git could not tell.
-  const ancestry = git(["-C", options.runtime, "merge-base", "--is-ancestor", sha, existing.sha]);
-  if (ancestry.status === 0) {
-    throw new Error(`${options.upgrade} (${sha}) is older than the current pin ${existing.sha}; pass --allow-downgrade to move back`);
-  }
-  if (ancestry.status !== 1) skip(`git merge-base failed: ${ancestry.stderr.trim() || `exit ${ancestry.status}`}`);
-}
-
 function detectForge(git, cwd) {
   const remote = git(["remote", "get-url", "origin"], { cwd });
   return remote.status === 0 && /gitlab/i.test(remote.stdout) ? "gitlab" : "github";
@@ -263,7 +143,7 @@ async function loadModules(io, cwd, err, { migrate = false } = {}) {
   const missing = missingInstructionFiles(config, cwd);
   if (missing.length > 0) throw new Error(missing.join("\n"));
   for (const message of customExpertWarnings(config)) err(`warning: ${message}\n`);
-  return { modules: config.modules, conversion: config.conversion ?? [], configFile: config.configFile };
+  return { modules: config.modules, conversion: config.conversion ?? [], configFile: config.configFile, blocked: config.conversionBlocked === true };
 }
 
 /** Copied `factory-*.yml` workflows (any a module's caller would replace) in the repository. */
@@ -290,7 +170,7 @@ export async function main(argv, io = {}) {
     }
     const forge = options.forge ?? detectForge(git, cwd);
     if (options.migrate && forge !== "github") throw new UsageError("--migrate only applies to GitHub workflows");
-    const { modules, conversion, configFile } = await loadModules(io, cwd, err, { migrate: options.migrate === true });
+    const { modules, conversion, configFile, blocked } = await loadModules(io, cwd, err, { migrate: options.migrate === true });
     if (forge === "github" && !options.migrate) {
       const copies = copiedWorkflows(cwd);
       if (copies.length > 0) {
@@ -305,8 +185,13 @@ export async function main(argv, io = {}) {
     const file = join(cwd, path);
     const current = readIfExists(file);
     const existing = readExisting(current, forge);
-    const pin = resolvePin(options, existing, git, io, err);
-    if (forge === "github") assertCallable({ git, runtime: options.runtime, pin, modules, err });
+    const repository = existing.repository ?? DEFAULT_REPOSITORY;
+    const chosen = io.verifiedPin ?? await choosePin({
+      options, existing, git, err, repository,
+      fetch: io.fetch ?? defaultFetch,
+      files: forge === "github" ? callableFiles(modules) : null,
+    });
+    const pin = { ...existing, ...chosen };
     if (forge === "github" && modules.delivery?.enabled === true && options.ci.length === 0 && existing.ci === undefined) {
       err(`warning: assuming your CI workflow is named ${DEFAULT_CI_WORKFLOWS.map((name) => `"${name}"`).join(", ")}; pass --ci-workflow NAME if it differs (delivery's heartbeat listens for it)\n`);
     }
@@ -338,12 +223,13 @@ export async function main(argv, io = {}) {
     for (const name of removed) {
       err(`warning: ${name} is enabled in ${path} but not in factory.yaml; this sync removes it\n`);
     }
-    const writes = !options.check && !options.dryRun && (!options.migrate || options.apply === true);
-    if (removed.length > 0 && writes && !options.yes) {
+    // Preview and check runs say the same thing a write would: the removal is refused until --yes.
+    const refuses = options.check || options.dryRun || !options.migrate || options.apply === true;
+    if (removed.length > 0 && refuses && !options.yes) {
       throw new Error(`nothing was written. Pass --yes to remove ${removed.join(", ")}, or enable ${removed.length === 1 ? "it" : "them"} in factory.yaml.`);
     }
 
-    if (options.migrate) return await migrate({ options, io, cwd, out, git, modules, pin, conversion: { notes: conversion, file: configFile }, generated: { path, text } });
+    if (options.migrate) return await migrate({ options, io, cwd, out, git, modules, pin, conversion: { notes: conversion, file: configFile, blocked }, generated: { path, text } });
 
     const diff = unifiedDiff(current ?? "", text, { oldLabel: current === null ? "/dev/null" : `a/${path}`, newLabel: `b/${path}` });
     let code = 0;
@@ -399,8 +285,10 @@ async function migrate({ options, io, cwd, out, git, modules, pin, conversion, g
   const repository = pin.repository ?? DEFAULT_REPOSITORY;
   const sha = SHA.test(from)
     ? from
-    : resolveTag(git, repository, from, options.runtime,
-      "pass --runtime PATH (a Mordecai checkout that has the tag) or give the commit as --from SHA");
+    : resolveTag(git, repository, from, options.runtime, {
+      hint: "pass --runtime PATH (a Mordecai checkout that has the tag) or give the commit as --from SHA",
+      alternative: "--from SHA",
+    });
   const fromTag = SHA.test(from)
     ? (options.runtime ? tagPointingAt(git, options.runtime, sha) : undefined) ?? (sha === pin.sha ? pin.tag : undefined)
     : from;
@@ -420,6 +308,7 @@ async function migrate({ options, io, cwd, out, git, modules, pin, conversion, g
       compared: options.from ? "the --from ref" : "the compared ref", conversion,
     });
     out(renderPlan(plan, { notes }));
+    if (options.apply && plan.blocked) throw new Error(`nothing was changed. ${plan.blocked}`);
     if (options.apply) {
       for (const line of applyPlan(plan, { cwd })) out(`${line}\n`);
       out("Review `git status`, then commit. Nothing was committed.\n");

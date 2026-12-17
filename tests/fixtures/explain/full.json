@@ -123,7 +123,7 @@
       "merge": "manual",
       "merges": "never. Merges stay with maintainers.",
       "requiredChecks": [
-        "CI / test"
+        "CI"
       ],
       "conflicts": "manual",
       "limits": {
