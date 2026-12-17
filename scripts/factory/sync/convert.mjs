@@ -63,6 +63,7 @@ export class ConversionRefused extends Error {
   }
 }
 
+const ONE_IDENTITY = "version 1 has one GitHub App identity (master); convert by hand or keep the legacy file";
 const STRAY_MODULES_HINT = "remove the modules: block you added, or make it match the legacy keys";
 
 // ---- the YAML subset factory-yaml.mjs parses ----
@@ -145,7 +146,6 @@ function plan(legacy) {
 
   // Roles: what each holds, and what that enables.
   const rolesSection = section("roles", ROLE_NAMES);
-  const topIdentity = legacy.identity ?? "master";
   const held = {};
   for (const role of ROLE_NAMES) {
     const entry = rolesSection[role];
@@ -157,9 +157,6 @@ function plan(legacy) {
     }
     for (const key of Object.keys(entry)) {
       if (!["permissions", "identity", "model"].includes(key)) refuse(`roles.${role}.${key}`, "not a key version 1 can express (known: permissions, identity, model)");
-    }
-    if (entry.identity !== undefined && entry.identity !== topIdentity) {
-      refuse(`roles.${role}.identity`, `version 1 has one bot login for every role (FACTORY_APP_SLUG); ${role} uses the identity ${JSON.stringify(entry.identity)}`);
     }
     if (entry.permissions === undefined || entry.permissions === null) continue;
     if (!isMap(entry.permissions)) {
@@ -175,6 +172,13 @@ function plan(legacy) {
     }
   }
   const nonEmpty = (role) => Object.keys(held[role]).length > 0;
+
+  // Identities: version 1 has one GitHub App identity, `master`. Every other name the file mentions (the default,
+  // a role's own, or one it merely declares next to master) is something version 1 cannot say.
+  const named = [legacy.identity, ...ROLE_NAMES.map((role) => (isMap(rolesSection[role]) ? rolesSection[role].identity : undefined)), ...(isMap(legacy.identities) ? Object.keys(legacy.identities) : [])];
+  for (const name of new Set(named.filter((value) => value !== undefined && value !== null && value !== "master"))) {
+    refuse(`identity ${scalarText(name)}`, ONE_IDENTITY);
+  }
 
   // Modules: what the legacy file switches on.
   const lensesRaw = isMap(legacy.experts) ? legacy.experts.lenses : undefined;
@@ -433,20 +437,29 @@ export function convertLegacy(rawLegacy) {
 // ---- the equivalence gate ----
 
 const same = (a, b) => json(a ?? null) === json(b ?? null);
-const loginOf = (config, role) => {
+const resolved = (config, role) => {
   try {
-    return resolveRole(config, role).login;
+    return resolveRole(config, role);
   } catch {
     return undefined;
   }
 };
+const loginOf = (config, role) => resolved(config, role)?.login;
 
-/** The login a role holds in the file as written (its identity, else the file's default), before FACTORY_APP_SLUG; undefined when it has none. */
+/**
+ * The login a role holds in the file as written (its identity, else the file's default `raw.identity ?? "master"`),
+ * before FACTORY_APP_SLUG; undefined when it has none. With no role, the file's default identity.
+ */
 function declaredLogin(raw, role) {
-  const entry = isMap(raw.roles) ? raw.roles[role] : undefined;
+  const entry = role !== undefined && isMap(raw.roles) ? raw.roles[role] : undefined;
   const identity = (isMap(entry) ? entry.identity : undefined) ?? raw.identity ?? "master";
   const login = isMap(raw.identities) && isMap(raw.identities[identity]) ? raw.identities[identity].login : undefined;
   return typeof login === "string" ? { identity, login } : undefined;
+}
+
+/** The login the file's default identity declares (`identities[raw.identity ?? "master"].login`), or undefined. */
+export function declaredDefaultLogin(raw) {
+  return isMap(raw) ? declaredLogin(raw, undefined)?.login : undefined;
 }
 
 /**
@@ -455,16 +468,20 @@ function declaredLogin(raw, role) {
  * FACTORY_APP_SLUG, so a slug that does not spell the file's own login makes the converted file act as another bot
  * (the legacy file loaded under that same slug would be changed the same way, which hides it: that is why the
  * declared login is read from the file, never from the loaded config).
- * Only roles the file defines are compared; one that differs is enough to refuse.
+ * Only roles the file defines are compared (a file with no roles: its default identity); one that differs is enough to refuse.
  * @param {any} raw the parsed legacy file (never a config the environment was applied to)
  * @param {any} converted `applyFactoryEnvOverrides(normalizeConfig(...), env)`
  * @returns {string | null} the refusal text, ready to print
  */
 export function loginRefusal(raw, converted) {
   const roles = isMap(raw.roles) ? Object.keys(raw.roles).filter((role) => ROLE_NAMES.includes(role)) : [];
-  for (const role of roles) {
+  // A file that defines no role still declares who it is: its default identity's login is compared with the one login version 1 has.
+  const compared = roles.length > 0
+    ? roles.map((role) => [role, loginOf(converted, role)])
+    : [[undefined, converted?.identities?.[converted?.identity]?.login]];
+  for (const [role, login] of compared) {
     const declared = declaredLogin(raw, role);
-    if (declared === undefined || declared.login === loginOf(converted, role)) continue;
+    if (declared === undefined || declared.login === login) continue;
     const slug = declared.login.replace(/\[bot\]$/, "");
     return `identities.${declared.identity}.login is ${declared.login}; version 1 takes the login from FACTORY_APP_SLUG. ` +
       `Run again with FACTORY_APP_SLUG=${slug} (and set the repository variable: gh variable set FACTORY_APP_SLUG --body ${slug})`;
@@ -494,8 +511,11 @@ export function equivalenceReport(legacy, converted) {
     compare(`roles.${role}.permissions`, sorted(legacy.roles?.[role]?.permissions ?? {}), sorted(converted.roles[role].permissions));
     compare(`roles.${role}.enabled`, roleEnabled(legacy, role), roleEnabled(converted, role));
     compare(`roles.${role}.model`, legacy.roles?.[role]?.model, converted.roles[role].model);
-    const [was, now] = [loginOf(legacy, role), loginOf(converted, role)];
-    if (was !== undefined) compare(`roles.${role}.login`, was, now);
+    const [was, now] = [resolved(legacy, role), resolved(converted, role)];
+    if (was !== undefined) {
+      compare(`roles.${role}.identity`, was.identity, now?.identity);
+      compare(`roles.${role}.login`, was.login, now?.login);
+    }
   }
 
   for (const name of MODULE_NAMES) compare(`modules.${name}.enabled`, legacy.modules?.[name]?.enabled === true, converted.modules[name].enabled === true);
@@ -513,6 +533,11 @@ export function equivalenceReport(legacy, converted) {
   }
 
   compare("experts.lenses", legacy.experts?.lenses ?? [], converted.experts.lenses);
+  // Version 1 always runs the release's orchestrator prompt: a legacy file that names none (with lenses to run) gets it as a default; one that names another differs.
+  if ((legacy.experts?.lenses ?? []).length > 0) {
+    const prompt = legacy.experts?.orchestratorPrompt;
+    compare("experts.orchestratorPrompt", prompt, converted.experts.orchestratorPrompt, prompt === undefined ? defaults : differences);
+  }
   compare("workspace.generatedPaths", legacy.workspace?.generatedPaths ?? [], converted.workspace.generatedPaths);
   compare("operations", isMap(legacy.operations)
     ? { url: legacy.operations.url, apps: legacy.operations.apps ?? [], recovery: legacy.operations.recovery ?? RELEASE_DEFAULTS.modules.operations.recovery }

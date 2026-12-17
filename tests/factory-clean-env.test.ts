@@ -53,3 +53,18 @@ test("scrubProcessEnv removes GIT_* from this process and puts it back", (contex
   restore();
   assert.equal(process.env.GIT_DIR, GIT.GIT_DIR);
 });
+
+test("cleanEnv drops NODE_OPTIONS (an outer preload must not load into a test's child), and keeps one a test passes explicitly", (context) => {
+  withEnv(context, { NODE_OPTIONS: "--require /nonexistent/outer-preload.cjs" });
+  assert.equal(cleanEnv().NODE_OPTIONS, undefined);
+  assert.equal(cleanEnv({ NODE_OPTIONS: "--require /probe.cjs" }).NODE_OPTIONS, "--require /probe.cjs", "exactly what the test passed, never the inherited value appended");
+  // A child started with cleanEnv does not load the outer preload; one started with the inherited environment would fail to.
+  const script = "console.log('child ran')";
+  const clean = spawnSync(process.execPath, ["-e", script], { env: cleanEnv(), encoding: "utf8" });
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.notEqual(spawnSync(process.execPath, ["-e", script], { encoding: "utf8" }).status, 0, "the inherited NODE_OPTIONS is what cleanEnv protects against");
+  const restore = scrubProcessEnv();
+  assert.equal(process.env.NODE_OPTIONS, undefined);
+  restore();
+  assert.equal(process.env.NODE_OPTIONS, "--require /nonexistent/outer-preload.cjs");
+});

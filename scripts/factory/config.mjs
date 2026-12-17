@@ -347,6 +347,9 @@ export function missingInstructionFiles(config, root) {
   return messages;
 }
 
+/** Why a daily review whose list names only custom experts does nothing: they are validated, not executed. */
+export const NOTHING_TO_RUN = "no built-in expert is listed, so the daily review has nothing to run";
+
 /**
  * Warnings for custom experts. Custom experts are validated but not run in
  * this release. A custom expert named like a built-in overrides it by design;
@@ -368,6 +371,10 @@ export function customExpertWarnings(config) {
     } else if (listed) {
       messages.push(`dailyReview.experts: ${name} is a custom expert; custom experts are validated but not run in this release`);
     }
+  }
+  // Custom experts are not executed: with no built-in left in the list, the daily review would run nothing.
+  if (!selected.some((name) => BUILTIN_EXPERTS.includes(name))) {
+    messages.push(`dailyReview.experts: ${NOTHING_TO_RUN}`);
   }
   return messages;
 }

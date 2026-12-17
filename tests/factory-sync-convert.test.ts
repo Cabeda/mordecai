@@ -269,7 +269,7 @@ test("a file whose roles cannot be expressed is refused with the key path of eac
   // One bot login: a role on another identity has no version 1 spelling.
   const split = legacyDocument();
   split.roles.reviewer.identity = "reviewer";
-  assert.deepEqual(refusalPaths(split), ["roles.reviewer.identity"]);
+  assert.deepEqual(refusalPaths(split), ["identity reviewer"]);
   // Several at once, in one report.
   const several = legacyDocument({}, { reviewer: { contents: "write" }, merger: { administration: "write" } });
   assert.deepEqual(refusalPaths(several).sort(), ["roles.merger.permissions.administration", "roles.reviewer.permissions.contents"]);
@@ -759,8 +759,13 @@ test("the login gate reads the login the file declares, for the roles it defines
   assert.equal(loginRefusal(raw, convertedFrom(yaml, {})), message, "no slug: the release's own login is not the file's");
   // A file that declares no login says nothing to compare.
   assert.equal(loginRefusal({ identity: "master", roles: { reviewer: { permissions: REVIEWER } } }, convertedFrom(yaml, slugEnv("other-bot"))), null);
-  // A login declared for a role the file does not define is not this file's business.
-  assert.equal(loginRefusal({ identities: { master: { login: "acme-bot[bot]" } }, roles: {} }, convertedFrom(yaml, slugEnv("other-bot"))), null);
+  // A file with no roles still declares its default identity's login (identities[raw.identity ?? "master"]): that is compared.
+  for (const noRoles of [{ identities: { master: { login: "acme-bot[bot]" } }, roles: {} }, { identities: { master: { login: "acme-bot[bot]" } } }, { identity: "master", identities: { master: { login: "acme-bot[bot]" } }, roles: { notARole: {} } }]) {
+    assert.equal(loginRefusal(noRoles, convertedFrom(yaml, slugEnv("other-bot"))), message, JSON.stringify(noRoles));
+    assert.equal(loginRefusal(noRoles, convertedFrom(yaml, slugEnv("acme-bot"))), null);
+    assert.equal(loginRefusal(noRoles, convertedFrom(yaml, {})), message, "no slug: the release's own login is not the file's");
+  }
+  assert.equal(loginRefusal({ roles: {} }, convertedFrom(yaml, slugEnv("other-bot"))), null, "no declared login, nothing to compare");
 
   const dir = scratch(context);
   writeFileSync(join(dir, "factory.json"), JSON.stringify(raw));
@@ -871,4 +876,154 @@ test("a blocked conversion lists only the keys that differ, and offers --accept-
   assert.equal(plan.status, 2, plan.out);
   assert.match(plan.out, /^ {2}blocked {3}factory\.json \(legacy → version 1; differs: autonomy\.promoteIssues, limits\.attemptsPerTask\)$/m, "a real difference: no accept hint");
   assert.doesNotMatch(plan.out, /^ {2}blocked {3}factory\.json[^\n]*--accept-defaults/m);
+});
+
+// ---- version 1 has one identity: master ----
+
+const ONE_IDENTITY = "version 1 has one GitHub App identity (master); convert by hand or keep the legacy file";
+
+test("a legacy file with any identity but master is refused, naming it; master converts", () => {
+  const withIdentity = (patch: (raw: any) => void) => {
+    const raw: any = legacyDocument();
+    patch(raw);
+    return raw;
+  };
+  const refusal = (raw: any) => {
+    try {
+      convertLegacy(raw);
+    } catch (error) {
+      assert.ok(error instanceof ConversionRefused, String(error));
+      return error.message;
+    }
+    return null;
+  };
+  // The default identity is another name.
+  assert.equal(refusal(withIdentity((raw) => { raw.identity = "other"; raw.identities = { other: raw.identities.master }; })), `identity other: ${ONE_IDENTITY}`);
+  // A role sets its own.
+  assert.equal(refusal(withIdentity((raw) => { raw.identities.second = { login: "second-bot[bot]" }; raw.roles.reviewer.identity = "second"; })), `identity second: ${ONE_IDENTITY}`);
+  // More than one entry under identities, though nothing uses the second.
+  assert.equal(refusal(withIdentity((raw) => { raw.identities.spare = { login: "spare-bot[bot]" }; })), `identity spare: ${ONE_IDENTITY}`);
+  // Every name is reported once, in one refusal.
+  assert.equal(
+    refusal(withIdentity((raw) => { raw.identity = "other"; raw.identities.other = { login: "o[bot]" }; raw.roles.reviewer.identity = "second"; raw.roles.merger.identity = "second"; })),
+    `identity other: ${ONE_IDENTITY}\nidentity second: ${ONE_IDENTITY}`,
+  );
+  // master, named or not, converts.
+  assert.equal(refusal(legacyDocument()), null);
+  assert.equal(refusal(withIdentity((raw) => { delete raw.identity; })), null);
+  assert.equal(refusal(withIdentity((raw) => { raw.roles.reviewer.identity = "master"; })), null, "a role that names master has the one identity version 1 has");
+});
+
+test("the CLI refuses identity: other with the one-identity message and writes nothing; the same file on master converts", async (context) => {
+  const dir = scratch(context);
+  const other: any = legacyDocument();
+  other.identity = "other";
+  other.identities = { other: other.identities.master };
+  writeFileSync(join(dir, "factory.json"), JSON.stringify(other));
+  const refused = await run(dir, ["--migrate", "--accept-defaults", "--apply"]);
+  assert.equal(refused.status, 2, refused.out);
+  assert.ok(refused.out.includes(`              identity other: ${ONE_IDENTITY}\n`), refused.out);
+  assert.match(refused.out, /^ {2}blocked {3}factory\.json \(legacy → version 1; cannot be converted\)$/m);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "factory.json"), "utf8")), other, "nothing was changed");
+
+  writeFileSync(join(dir, "factory.json"), JSON.stringify(legacyDocument()));
+  const converted = await run(dir, ["--migrate", "--accept-defaults"]);
+  assert.equal(converted.status, 0, converted.out + converted.err);
+});
+
+test("the gate compares the identity each role resolves to, apart from its login", () => {
+  const raw = legacyDocument();
+  const legacy = loadFrom(raw);
+  const converted = convertedFrom(convertLegacy(raw).yaml);
+  assert.deepEqual(equivalenceDifferences(legacy, converted), []);
+  // Another identity that happens to carry the same login: only the identity differs.
+  const moved = structuredClone(converted);
+  moved.roles.sweeper.identity = "other";
+  moved.identities.other = { login: legacy.identities.master.login };
+  assert.deepEqual(equivalenceDifferences(legacy, moved), ['roles.sweeper.identity: legacy "master", converted "other"']);
+});
+
+test("the login a file declares falls back to the file's default identity, raw.identity, for a role that names none", () => {
+  // The converter refuses any identity but master, so this is the gate on its own: raw.identity is where the login is read.
+  const raw: any = { identity: "other", identities: { other: { login: "other-bot[bot]" }, master: { login: "master-bot[bot]" } }, roles: { reviewer: { permissions: REVIEWER } } };
+  const yaml = convertLegacy({ ...partialLegacy("acme-bot[bot]") }).yaml;
+  const refusal = loginRefusal(raw, convertedFrom(yaml, slugEnv("master-bot")));
+  assert.ok(refusal?.startsWith("identities.other.login is other-bot[bot];"), String(refusal));
+  assert.match(String(refusal), /FACTORY_APP_SLUG=other-bot \(/);
+  assert.equal(loginRefusal(raw, convertedFrom(yaml, slugEnv("other-bot"))), null);
+  // No identity key: master.
+  delete raw.identity;
+  assert.ok(loginRefusal(raw, convertedFrom(yaml, slugEnv("other-bot")))?.startsWith("identities.master.login is master-bot[bot];"));
+});
+
+// ---- a file with no roles: its declared login is still the login ----
+
+test("a legacy file that defines no role converts only under the slug of the login it declares", async (context) => {
+  const dir = scratch(context);
+  writeFileSync(join(dir, "factory.json"), JSON.stringify({ owner: "acme", identity: "master", identities: { master: { login: "acme-bot[bot]" } } }));
+  // The slug that spells the login passes the gate (a file with no role enables no module, which is its own refusal).
+  const matching = await run(dir, ["--migrate"], realMain, slugEnv("acme-bot"));
+  assert.doesNotMatch(matching.out, /FACTORY_APP_SLUG/, matching.out);
+  assert.match(matching.err, /no module is enabled/);
+  const message = "identities.master.login is acme-bot[bot]; version 1 takes the login from FACTORY_APP_SLUG. " +
+    "Run again with FACTORY_APP_SLUG=acme-bot (and set the repository variable: gh variable set FACTORY_APP_SLUG --body acme-bot)";
+  for (const env of [{}, slugEnv("other-bot")]) {
+    const refused = await run(dir, ["--migrate"], realMain, env);
+    assert.equal(refused.status, 2, refused.out);
+    assert.ok(refused.out.includes(`              ${message}\n`), refused.out);
+  }
+});
+
+// ---- an orchestrator prompt the legacy file omits is a release default ----
+
+test("a legacy file with lenses and no experts.orchestratorPrompt lists it under the defaults, and needs --accept-defaults", async (context) => {
+  const raw: any = legacyDocument();
+  delete raw.experts.orchestratorPrompt;
+  const legacy = loadFrom(raw);
+  const converted = convertedFrom(convertLegacy(raw).yaml);
+  const report = equivalenceReport(legacy, converted);
+  const line = 'experts.orchestratorPrompt: legacy none, converted ".opencode/prompts/daily-orchestrator.md"';
+  assert.deepEqual(report.defaults, [line]);
+  assert.deepEqual(report.differences, []);
+  // A file that names the release's own prompt, or has no lenses to run, has nothing to accept.
+  assert.deepEqual(equivalenceReport(loadFrom(legacyDocument()), convertedFrom(convertLegacy(legacyDocument()).yaml)).defaults, []);
+  const noLenses: any = legacyDocument();
+  delete noLenses.experts;
+  assert.deepEqual(equivalenceReport(loadFrom(noLenses), convertedFrom(convertLegacy(noLenses).yaml)).defaults, []);
+  // A prompt another file than the release's is a real difference when the gate is given one that was not refused.
+  const other = structuredClone(legacy);
+  other.experts.orchestratorPrompt = "custom.md";
+  assert.deepEqual(equivalenceReport(other, converted).differences, ['experts.orchestratorPrompt: legacy "custom.md", converted ".opencode/prompts/daily-orchestrator.md"']);
+
+  const dir = scratch(context);
+  writeFileSync(join(dir, "factory.json"), JSON.stringify(raw));
+  const blocked = await run(dir, ["--migrate"]);
+  assert.equal(blocked.status, 2, blocked.out);
+  assert.match(blocked.out, /^ {2}blocked {3}factory\.json \(legacy → version 1; differs: experts\.orchestratorPrompt; pass --accept-defaults\)$/m);
+  const accepted = await run(dir, ["--migrate", "--accept-defaults"]);
+  assert.equal(accepted.status, 0, accepted.out + accepted.err);
+  assert.ok(accepted.out.includes(`  - ${line}\n`), accepted.out);
+});
+
+// ---- --apply says how to keep the bot login ----
+
+test("--migrate --apply prints the FACTORY_APP_SLUG variable to set when the legacy login is not the release default; a plan and the default login print nothing", async (context) => {
+  const dir = scratch(context);
+  writeFileSync(join(dir, "factory.yaml"), read("examples/convocados.factory.yaml"));
+  const command = "Set the repository variable so the bot login stays convocados-master[bot]: gh variable set FACTORY_APP_SLUG --body convocados-master\n";
+  const plan = await run(dir, ["--migrate"]);
+  assert.doesNotMatch(plan.out, /Set the repository variable/, "a plan has not changed anything yet");
+  const apply = await run(dir, ["--migrate", "--apply"]);
+  assert.equal(apply.status, 0, apply.err);
+  assert.ok(apply.out.endsWith(`Review \`git status\`, then commit. Nothing was committed.\n${command}`), apply.out);
+
+  // The release's own login needs no variable.
+  const own = scratch(context);
+  const raw: any = legacyDocument();
+  raw.identities.master.login = "mordecai-factory[bot]";
+  writeFileSync(join(own, "factory.json"), JSON.stringify(raw));
+  const applied = await run(own, ["--migrate", "--apply", "--accept-defaults"]);
+  assert.equal(applied.status, 0, applied.out + applied.err);
+  assert.match(applied.out, /Nothing was committed\.\n$/);
+  assert.doesNotMatch(applied.out, /Set the repository variable/);
 });

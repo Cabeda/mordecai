@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, describe, it } from "node:test";
-import { loadConfig } from "../scripts/factory/config.mjs";
+import { customExpertWarnings, loadConfig } from "../scripts/factory/config.mjs";
+import { normalizeConfig } from "../scripts/factory/modules.mjs";
 import { JOB_PURPOSES, backgroundPasses, describeCron, explain, pinnedRelease, releaseLabel, schedulesOf } from "../scripts/factory/cli/explain.mjs";
 import { githubWorkflow, MODULE_WORKFLOWS } from "../scripts/factory/sync/generate.mjs";
 import { DIGEST_LABEL, EXPLORED_LABEL } from "../scripts/daily-review/labels.mjs";
@@ -193,6 +194,59 @@ describe("mordecai explain", () => {
   });
 });
 
+describe("mordecai explain custom experts", () => {
+  const config = (experts: string[]) => normalizeConfig({
+    version: 1,
+    modules: { dailyReview: { experts } },
+    experts: {
+      "api-compat": { instructions: "docs/experts/api.md", tools: ["catalog"] },
+      billing: { instructions: "docs/experts/billing.md", tools: ["ledger", "catalog"] },
+    },
+    tools: {
+      catalog: { type: "mcp", url: "https://catalog.internal.example/mcp", tokenFrom: "CATALOG_TOKEN" },
+      ledger: { type: "mcp", url: "https://ledger.internal.example/mcp", tokenFrom: "LEDGER_TOKEN" },
+    },
+  });
+  const flat = (text: string) => text.replace(/\s+/g, " ");
+
+  it("lists every declared custom expert and its tools, also when dailyReview.experts does not name it", () => {
+    const text = flat(explain(config(["security", "api-compat"]), { release: RELEASE }));
+    assert.ok(text.includes("api-compat: custom, instructions docs/experts/api.md; tools: catalog (validated, not executed yet)"), text);
+    // billing is declared but not in the list: listed, its tools too, marked as not in the list.
+    assert.ok(text.includes("billing: custom, instructions docs/experts/billing.md; tools: ledger, catalog; not in dailyReview.experts (validated, not executed yet)"), text);
+    assert.ok(text.includes("Tool catalog: mcp, host catalog.internal.example, token from secret CATALOG_TOKEN (validated, not executed yet)"), text);
+    assert.ok(text.includes("Tool ledger: mcp, host ledger.internal.example, token from secret LEDGER_TOKEN (validated, not executed yet)"), text);
+    assert.equal(text.match(/Tool catalog:/g)?.length, 1, "a tool two experts use is listed once");
+    // It does not run, and the list still says what does.
+    assert.match(explain(config(["security", "api-compat"]), { release: RELEASE }), /^ {2}Experts {6}security$/m);
+    const json = JSON.parse(explain(config(["security", "api-compat"]), { release: RELEASE, json: true })).modules.dailyReview;
+    assert.deepEqual(json.experts.map((expert: any) => [expert.name, expert.listed]), [["security", true], ["api-compat", true], ["billing", false]]);
+    assert.deepEqual(json.tools.map((tool: any) => tool.name), ["catalog", "ledger"]);
+  });
+
+  it("lists a custom expert even when the list names only built-in ones", () => {
+    const text = flat(explain(config(["security"]), { release: RELEASE }));
+    assert.ok(text.includes("api-compat: custom, instructions docs/experts/api.md; tools: catalog; not in dailyReview.experts (validated, not executed yet)"), text);
+    assert.ok(text.includes("Tool catalog:"), text);
+    assert.ok(text.includes("Custom experts and tools are validated but not run in this release."), text);
+  });
+
+  it("says the daily review has nothing to run when every listed expert is custom, in explain and in the warnings", () => {
+    const only = config(["api-compat", "billing"]);
+    const text = flat(explain(only, { release: RELEASE }));
+    assert.ok(text.includes("or on demand; no built-in expert is listed, so the daily review has nothing to run"), text);
+    assert.ok(JSON.parse(explain(only, { release: RELEASE, json: true })).modules.dailyReview.runsOn.endsWith("no built-in expert is listed, so the daily review has nothing to run"));
+    assert.ok(customExpertWarnings(only).includes("dailyReview.experts: no built-in expert is listed, so the daily review has nothing to run"));
+    // A built-in left in the list: neither says it. A custom expert named like a built-in keeps that built-in running.
+    for (const built of [config(["security", "api-compat"]), normalizeConfig({ version: 1, modules: { dailyReview: { experts: ["qa"] } }, experts: { qa: { instructions: "docs/experts/qa.md" } } })]) {
+      assert.doesNotMatch(explain(built, { release: RELEASE }), /nothing to run/);
+      assert.ok(!customExpertWarnings(built).some((message) => /nothing to run/.test(message)), customExpertWarnings(built).join("\n"));
+    }
+    // A disabled daily review has no warning.
+    assert.deepEqual(customExpertWarnings(normalizeConfig({ version: 1, modules: { pullRequestReview: {} }, experts: { "xx": { instructions: "docs/x.md" } } })), []);
+  });
+});
+
 describe("mordecai explain wording", () => {
   it("never names the variable when the identity is not set yet", () => {
     for (const text of [render(REVIEW_ONLY), explain(loadConfig(REVIEW_ONLY, {}), { release: RELEASE, json: true })]) {
@@ -267,13 +321,27 @@ describe("mordecai explain CLI", () => {
     // architecture is defined by the file with a built-in's name: an override, and the built-in still runs.
     assert.equal(again.stderr, "warning: experts.architecture overrides the built-in architecture expert; in this release the built-in still runs and .github/mordecai/architecture.md is not read\n");
   });
-  it("exits 64 and lists the modules for an unknown module", () => {
+  it("exits 2 and lists the modules for an unknown module", () => {
     const result = run(["--module", "nope"]);
-    assert.equal(result.status, 64);
+    assert.equal(result.status, 2);
     assert.match(result.stderr, /pullRequestReview, dailyReview, delivery, operations/);
   });
-  it("exits 64 for an unknown flag", () => {
-    assert.equal(run(["--bogus"]).status, 64);
+  it("exits 2 for every usage error: an unknown flag, forge or module, and a flag without its value", () => {
+    for (const args of [["--bogus"], ["--forge", "bitbucket"], ["--module", "nope"], ["--repo"], ["--module"], ["--forge", "--json"], ["--repo", "--json"]]) {
+      const result = run(args);
+      assert.equal(result.status, 2, `${args.join(" ")}: ${result.stderr}`);
+      assert.equal(result.stdout, "");
+    }
+    assert.match(run(["--repo"]).stderr, /^--repo needs a value\nUsage: mordecai explain/);
+  });
+  it("accepts --repo OWNER/REPO and ignores it: the output is the same, and it reads the current directory", () => {
+    const plain = run([]);
+    for (const args of [["--repo", "acme/widgets"], ["--repo=acme/widgets"]]) {
+      const named = run(args);
+      assert.equal(named.status, 0, named.stderr);
+      assert.equal(named.stdout, plain.stdout);
+      assert.equal(named.stderr, plain.stderr);
+    }
   });
   it("--help has the layout of init, sync and try: a Usage line, then one line per option with its description", () => {
     const help = run(["--help"]);
@@ -282,9 +350,10 @@ describe("mordecai explain CLI", () => {
     assert.equal(lines[0], "Usage: mordecai explain [options]");
     assert.equal(lines[1], "");
     const options = lines.slice(2);
-    assert.deepEqual(options.map((line) => /^ {2}(--[a-z-]+)(?: [A-Za-z|]+)? {2,}\S/.exec(line)?.[1]), ["--module", "--json", "--forge", "--app-id", "--app-slug", "--help"],
+    assert.deepEqual(options.map((line) => /^ {2}(--[a-z-]+)(?: [A-Za-z|/]+)? {2,}\S/.exec(line)?.[1]), ["--module", "--json", "--forge", "--app-id", "--app-slug", "--repo", "--help"],
       `every option has a description on its own line:\n${help.stdout}`);
     assert.match(options[0], /pullRequestReview, dailyReview, delivery, operations/);
+    assert.ok(options.some((line) => /^ {2}--repo OWNER\/REPO {2}accepted and ignored: explain reads factory\.yaml in the current directory$/.test(line)), help.stdout);
     // A wrong flag prints the same block after the error.
     const wrong = run(["--bogus"]);
     assert.equal(wrong.stderr, `Unknown argument: --bogus\n${help.stdout}`);

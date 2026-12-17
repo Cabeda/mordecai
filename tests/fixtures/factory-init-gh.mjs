@@ -7,8 +7,9 @@
 //
 // `pr list`, `run list` and `issue list` honour the flags the code under test passes (--state, --head, --label,
 // --workflow, --event, --limit, --json) and exit 1 for any other flag, the way a list that ignored a filter would
-// hide a bug: pull requests carry `headRefName` and `state`, runs carry `event` and `workflow`, issues carry `labels`
-// and `state`; `state.adoptionPr` is the open adoption pull request (branch mordecai/adopt) init opened.
+// hide a bug. Each has the field set gh documents for --json (an unknown field exits 1 `Unknown JSON field "x"`), --state
+// is checked per command (pr: open|closed|merged|all, issue: open|closed|all; run has none) and `state` prints
+// OPEN, CLOSED or MERGED; `state.adoptionPr` is the open adoption pull request (branch mordecai/adopt) init opened.
 //
 // Secrets carry the app that owns them (`actions`, the default, `dependabot` or `codespaces`): a state entry is a
 // name (an Actions secret) or { name, app }, and `secret list --app X` returns only X's. Every `updatedAt` is
@@ -68,16 +69,39 @@ function listFlags(allowed) {
 }
 
 /**
+ * The fields `--json` accepts, per list command, as `gh` documents them (a subset of the real list, the one this
+ * repository's code can ask for), and what each carries when the test's state does not say. Asking for any other field
+ * fails the way gh does, so a call for a field the fake does not model is a failing test, not an `undefined`.
+ */
+const JSON_FIELDS = {
+  pr: {
+    number: undefined, title: undefined, url: undefined, headRefName: undefined, baseRefName: "main",
+    isDraft: false, isCrossRepository: false, state: "OPEN",
+  },
+  run: {
+    databaseId: undefined, url: undefined, createdAt: undefined, displayTitle: undefined, event: undefined,
+    workflowName: undefined, status: "completed", conclusion: "success",
+  },
+  issue: { number: undefined, title: undefined, url: undefined, labels: [], state: "OPEN" },
+};
+/** `--state` values per command; `gh run list` has no --state (it filters on --status). */
+const STATES = { pr: ["open", "closed", "merged", "all"], issue: ["open", "closed", "all"] };
+
+/**
  * Print `items` as gh would: filtered by --state (default open; `all` keeps everything), by --label (every one given),
  * by the other filters named in `fields` (flag name without dashes -> the item's field), cut to --limit (default
  * `limit`, 30), and projected on --json's fields. Without --json gh prints a table, which no caller here reads.
+ * `state` is printed as OPEN, CLOSED or MERGED, as gh does.
  */
 function printList(items, given, fields, limit = 30) {
   if (!given["--json"]) fail("fake gh: this list needs --json");
+  const known = JSON_FIELDS[command];
+  const names = given["--json"][0].split(",");
+  for (const name of names) if (!Object.hasOwn(known, name)) fail(`Unknown JSON field "${name}"`);
   const wantedState = (given["--state"]?.[0] ?? "open").toLowerCase();
-  if (!["open", "closed", "merged", "all"].includes(wantedState)) fail(`fake gh: invalid --state ${JSON.stringify(wantedState)}`);
-  const listsState = command !== "run";
-  let kept = items.filter((item) => !listsState || wantedState === "all" || String(item.state ?? "open").toLowerCase() === wantedState);
+  if (STATES[command] && !STATES[command].includes(wantedState)) fail(`fake gh: invalid --state ${JSON.stringify(given["--state"]?.[0])} for \`gh ${command} list\` (want ${STATES[command].join("|")})`);
+  const stateOf = (item) => String(item.state ?? "open").toLowerCase();
+  let kept = items.filter((item) => !STATES[command] || wantedState === "all" || stateOf(item) === wantedState);
   for (const [name, field] of Object.entries(fields)) {
     const wanted = given[`--${name}`]?.[0];
     if (wanted !== undefined) kept = kept.filter((item) => item[field] === wanted);
@@ -85,8 +109,12 @@ function printList(items, given, fields, limit = 30) {
   for (const label of given["--label"] ?? []) kept = kept.filter((item) => (item.labels ?? []).some((entry) => (entry.name ?? entry) === label));
   const count = Number(given["--limit"]?.[0] ?? limit);
   if (!Number.isInteger(count) || count < 1) fail(`fake gh: invalid --limit ${JSON.stringify(given["--limit"]?.[0])}`);
-  const names = given["--json"][0].split(",");
-  print(kept.slice(0, count).map((item) => Object.fromEntries(names.filter((name) => Object.hasOwn(item, name)).map((name) => [name, item[name]]))));
+  const value = (item, name) => {
+    if (name === "state") return stateOf(item).toUpperCase();
+    if (name === "workflowName") return item.workflowName ?? item.workflow;
+    return Object.hasOwn(item, name) ? item[name] : known[name];
+  };
+  print(kept.slice(0, count).map((item) => Object.fromEntries(names.map((name) => [name, value(item, name)]).filter(([, found]) => found !== undefined))));
 }
 
 // state.signedOut: every call fails the way gh does with no account. `gh auth status` has its own wording.

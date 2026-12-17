@@ -129,7 +129,17 @@ test("init --help says what to do when no release qualifies; sync --help says wh
   assert.match(sync, /^ {2}--sha SHA {17}pin this commit \(no tag lookup\); the pin is checked in --runtime PATH, or on raw\.githubusercontent\.com without it$/m);
   // The help says what to do, never what the release list happens to be today.
   for (const text of [help("init"), sync]) assert.doesNotMatch(text, /none qualifies yet/);
-  assert.match(sync, /With --sha or --upgrade it regenerates with that pin, so a file that pins another commit is drift;\n\s+without --sha\/--upgrade, checks the file against factory\.yaml and its own pin; the pin's workflows are fetched from raw\.githubusercontent\.com unless you pass --runtime PATH or --no-verify-pin/);
+  // --check is three lines: what it exits with, what it compares against with a pin argument, and without one.
+  const lines = sync.split("\n");
+  const check = lines.findIndex((line) => line.startsWith("  --check "));
+  assert.deepEqual(lines.slice(check, check + 6), [
+    "  --check                   exit 1 and print the diff when the generated file is out of date",
+    "                            (exit 2, with the diff, when the file would also drop a module and --yes is absent)",
+    "  --check with --sha/--upgrade",
+    "                            compare against that pin, so a file that pins another commit is drift",
+    "  --check alone             compare against the file's own pin and factory.yaml; the pin's workflows are fetched from",
+    "                            raw.githubusercontent.com unless you pass --runtime PATH or --no-verify-pin",
+  ]);
   assert.match(sync, /^ {2}--runtime-ref TAG {9}the same as --upgrade TAG/m);
   const doctor = help("doctor");
   assert.match(doctor, /^Usage: mordecai doctor \[--repo OWNER\/REPO\]\n/);
@@ -168,4 +178,38 @@ test("an unknown command says so, names the closest one, exits 2, and never reac
     assert.equal(run(...args).status, 0, JSON.stringify(args));
     assert.equal(readFileSync(marker, "utf8"), args.join(" "), `${JSON.stringify(args)} reaches onboard.mjs`);
   }
+});
+
+// ---- the top-level help ----
+
+test("the top-level help tells init's reader what to pass until a release accepts workflow_call", () => {
+  for (const args of [["--help"], []]) {
+    const result = spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, encoding: "utf8", env: cleanEnv({ FACTORY_CONFIG: undefined }) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^ {2}init {5}connect a GitHub App, choose a module, open the adoption pull request \(pass --sha SHA --runtime PATH until a release accepts workflow_call\)$/m);
+  }
+});
+
+// ---- every usage error is exit 2, whichever command it is in ----
+
+test("a usage error exits 2 for every command: an unknown flag, a missing value, a missing or surplus argument", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "mordecai-usage-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf8", input: "", env: cleanEnv({ FACTORY_CONFIG: undefined, PATH: "/usr/bin:/bin" }) });
+  const cases: string[][] = [
+    ...["init", "try", "sync", "explain", "doctor", "setup", "activate", "enroll", "register-url", "register", "existing", "publish-bundle"].map((command) => [command, "--bogus"]),
+    ["doctor", "extra"], ["doctor", "--repo"], ["setup", "--repo"], ["enroll"], ["enroll", "--apply", "--dry-run", "--repo", "a/b"], ["activate", "--repo", "a/b"],
+    ["existing"], ["register", "--manifest"], ["register-url", "--key-file", "k.pem"], ["explain", "--module", "nope"], ["explain", "--repo"],
+    ["sync", "--forge", "bitbucket"], ["sync", "--apply"], ["init", "--module"], ["try", "--pr"],
+  ];
+  for (const args of cases) {
+    const result = run(...args);
+    assert.equal(result.status, 2, `${args.join(" ")}: exit ${result.status}\n${result.stderr}`);
+    assert.doesNotMatch(result.stderr, /\n\s+at |node:internal|ERR_PARSE_ARGS/, `${args.join(" ")}: no stack trace`);
+    assert.notEqual(result.stderr, "", `${args.join(" ")} says what is wrong`);
+  }
+  // An unknown flag names itself and prints the command's usage.
+  const unknown = run("doctor", "--bogus");
+  assert.match(unknown.stderr, /^Unknown option '--bogus'\n\nUsage: mordecai doctor \[--repo OWNER\/REPO\]\n/);
+  assert.equal(unknown.stdout, "");
 });

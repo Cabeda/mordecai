@@ -1174,7 +1174,7 @@ test("the fake gh filters `pr list` by --head and --state, `run list` by --workf
       { number: 3, title: "C", url: "u/3", headRefName: "feature/a", state: "merged" },
     ],
     issues: [
-      { number: 1, title: "x", labels: [{ name: "bug" }], state: "open" },
+      { number: 1, title: "x", url: "u/i1", labels: [{ name: "bug" }], state: "open" },
       { number: 2, title: "y", labels: [{ name: "bug" }, { name: "ready-for-agent" }], state: "open" },
       { number: 3, title: "z", labels: [{ name: "bug" }], state: "closed" },
     ],
@@ -1224,6 +1224,34 @@ test("the fake gh filters `pr list` by --head and --state, `run list` by --workf
     assert.equal(result.status, 1, `${args.join(" ")}: ${result.stdout}`);
     assert.match(result.stderr, /fake gh:/);
   }
+
+  // Each list has the --json fields gh documents for it, no more: a field of another list, or one gh renamed, exits 1.
+  const PR_FIELDS = "number,title,url,headRefName,baseRefName,isDraft,isCrossRepository,state";
+  const RUN_FIELDS = "databaseId,url,createdAt,displayTitle,event,workflowName,status,conclusion";
+  const ISSUE_FIELDS = "number,title,url,labels,state";
+  assert.deepEqual(Object.keys(gh(["pr", "list", "--json", PR_FIELDS]).json()[0]).sort(), PR_FIELDS.split(",").sort(), "every pull request field is modelled");
+  assert.deepEqual(Object.keys(gh(["run", "list", "--json", RUN_FIELDS]).json()[0]).sort(), RUN_FIELDS.split(",").sort(), "every run field is modelled");
+  assert.deepEqual(Object.keys(gh(["issue", "list", "--json", ISSUE_FIELDS]).json()[0]).sort(), ISSUE_FIELDS.split(",").sort(), "every issue field is modelled");
+  for (const [args, field] of [
+    [["pr", "list", "--json", "number,labels"], "labels"], [["pr", "list", "--json", "workflow"], "workflow"],
+    [["run", "list", "--json", "workflow"], "workflow"], [["run", "list", "--json", "headBranch"], "headBranch"], [["run", "list", "--json", "state"], "state"],
+    [["issue", "list", "--json", "number,headRefName"], "headRefName"], [["issue", "list", "--json", "isDraft"], "isDraft"],
+  ] as [string[], string][]) {
+    const result = gh(args);
+    assert.equal(result.status, 1, `${args.join(" ")}: ${result.stdout}`);
+    assert.equal(result.stderr, `Unknown JSON field "${field}"\n`);
+    assert.equal(result.stdout, "");
+  }
+  // --state is checked per command: merged is a pull request state only; a run list has none.
+  assert.equal(gh(["issue", "list", "--state", "merged", "--json", "number"]).status, 1);
+  assert.equal(gh(["pr", "list", "--state", "merged", "--json", "number"]).status, 0);
+  assert.equal(gh(["run", "list", "--state", "all", "--json", "databaseId"]).status, 1);
+  // `state` prints as gh does: OPEN, CLOSED, MERGED.
+  assert.deepEqual(gh(["pr", "list", "--state", "all", "--json", "number,state"]).json(), [
+    { number: 1, state: "OPEN" }, { number: 2, state: "CLOSED" }, { number: 3, state: "MERGED" }, { number: 9, state: "OPEN" }, // 9: the adoption pull request above
+  ]);
+  assert.deepEqual(gh(["issue", "list", "--state", "all", "--json", "number,state"]).json().map((issue: any) => issue.state), ["OPEN", "OPEN", "CLOSED"]);
+  assert.deepEqual(gh(["run", "list", "--workflow", "ci.yml", "--json", "databaseId,workflowName,status"]).json(), [{ databaseId: 3, workflowName: "ci.yml", status: "completed" }]);
 });
 
 test("try reports the run its dispatch started, and never another one: not a newer push run, not another job's dispatch", async (context) => {

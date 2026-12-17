@@ -730,6 +730,28 @@ net.Socket.prototype.connect = function (...args) { record("Socket.connect " + J
   return { preload, recorded: () => readFileSync(log, "utf8").split("\n").filter(Boolean) };
 }
 
+/**
+ * The environment of a child that runs under the probe: NODE_OPTIONS is exactly `--require <probe.preload>`, whatever the
+ * outer run was started with (an outer preload, a flag): an inherited value is overwritten, never appended to.
+ */
+function probeEnv(probe: { preload: string }, extra: Record<string, string | undefined> = {}) {
+  return cleanEnv({ ...extra, NODE_OPTIONS: `--require ${probe.preload}` });
+}
+
+test("a child under the network probe has exactly the probe as NODE_OPTIONS, not what the outer run was started with", (context) => {
+  const probe = networkProbe(context);
+  const outer = process.env.NODE_OPTIONS;
+  context.after(() => { if (outer === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = outer; });
+  process.env.NODE_OPTIONS = "--require /nonexistent/outer-preload.cjs";
+  const env = probeEnv(probe, { HTTPS_PROXY: "http://127.0.0.1:9" });
+  assert.equal(env.NODE_OPTIONS, `--require ${probe.preload}`);
+  const child = spawnSync(process.execPath, ["-e", "console.log(process.env.NODE_OPTIONS)"], { encoding: "utf8", env });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout, `--require ${probe.preload}\n`);
+  // Without the probe the outer value is not inherited either.
+  assert.equal(cleanEnv().NODE_OPTIONS, undefined);
+});
+
 test("the real CLI reports a pin it cannot fetch, naming the URL it asked for; with --runtime, --no-verify-pin or a recorded pin it asks the network nothing", (context) => {
   const dir = scratch(context);
   writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\n");
@@ -740,7 +762,7 @@ test("the real CLI reports a pin it cannot fetch, naming the URL it asked for; w
   writeFileSync(join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do case "$a" in ls-remote|fetch) echo "$*" >> "${log}"; echo "refused: no network in tests" >&2; exit 1;; esac; done\nexec "${real}" "$@"\n`, { mode: 0o755 });
   const probe = networkProbe(context);
   const gitAsked = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
-  const env = cleanEnv({ PATH: `${bin}:${process.env.PATH}`, HTTPS_PROXY: "http://127.0.0.1:9", NODE_USE_ENV_PROXY: "1", NODE_OPTIONS: `--require ${probe.preload}` });
+  const env = probeEnv(probe, { PATH: `${bin}:${process.env.PATH}`, HTTPS_PROXY: "http://127.0.0.1:9", NODE_USE_ENV_PROXY: "1" });
   const cli = join(import.meta.dirname, "../bin/mordecai.mjs");
   const run = (...argv: string[]) => spawnSync(process.execPath, [cli, "sync", "--forge", "github", ...argv], { cwd: dir, encoding: "utf8", env });
 
@@ -871,7 +893,7 @@ test("--check --sha X regenerates with X: a file that pins another commit is dri
   const plain = harness(dir, ["pullRequestReview"]);
   assert.equal(await realMain(["--forge", "github", "--check", "--no-verify-pin"], plain.io), 0, plain.err());
   assert.match(plain.out(), /is up to date/);
-  assert.match(readHelp(), /--check +exit 1 and print the diff[^]*With --sha or --upgrade it regenerates with that pin[^]*without --sha\/--upgrade, checks the file against factory\.yaml and its own pin; the pin's workflows are fetched from raw\.githubusercontent\.com unless you pass --runtime PATH or --no-verify-pin/);
+  assert.match(readHelp(), /^ {2}--check {19}exit 1 and print the diff when the generated file is out of date\n {28}\(exit 2, with the diff, when the file would also drop a module and --yes is absent\)\n {2}--check with --sha\/--upgrade\n {28}compare against that pin, so a file that pins another commit is drift\n {2}--check alone {13}compare against the file's own pin and factory\.yaml; the pin's workflows are fetched from\n {28}raw\.githubusercontent\.com unless you pass --runtime PATH or --no-verify-pin\n/m);
 });
 
 function readHelp(): string {

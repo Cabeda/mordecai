@@ -51,6 +51,7 @@
         {
           "name": "architecture",
           "source": "custom",
+          "listed": true,
           "instructions": ".github/mordecai/architecture.md",
           "tools": [
             {
@@ -65,12 +66,14 @@
         {
           "name": "security",
           "source": "builtin",
+          "listed": true,
           "instructions": null,
           "tools": []
         },
         {
           "name": "qa",
           "source": "builtin",
+          "listed": true,
           "instructions": null,
           "tools": []
         }

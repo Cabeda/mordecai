@@ -8,7 +8,7 @@ import { activate, doctor, enroll, enrollmentApp, enrollmentPlan, startSetupChec
 const usage = `Mordecai
 
 Start here:
-  init     connect a GitHub App, choose a module, open the adoption pull request
+  init     connect a GitHub App, choose a module, open the adoption pull request (pass --sha SHA --runtime PATH until a release accepts workflow_call)
   try      run the enabled module once on real work (a pull request, a daily preview, one issue)
   explain  what runs, when, with which identity and tools, what it publishes, who merges
   sync     regenerate .github/workflows/mordecai.yml from factory.yaml (--check, --upgrade, --migrate)
@@ -64,18 +64,35 @@ Run \`doctor\`, then dispatch the factory setup check on the default branch.`,
 Activate delivery for one pilot issue after a successful setup run (sets FACTORY_PAUSED=false).`,
 };
 
-const { values, positionals } = parseArgs({
-  allowPositionals: true,
-  options: {
-    help: { type: "boolean" }, repo: { type: "string", multiple: true },
-    name: { type: "string" }, organization: { type: "string" },
-    "app-slug": { type: "string" }, "app-id": { type: "string" },
-    "key-file": { type: "string" }, "model-key-file": { type: "string" },
-    model: { type: "string" }, "dry-run": { type: "boolean" }, "no-open": { type: "boolean" },
-    apply: { type: "boolean" }, "share-app-key": { type: "boolean" }, pilot: { type: "string" }, "setup-run": { type: "string" },
-    manifest: { type: "boolean" },
-  },
-});
+/** A mistake in the command line itself (unknown flag, missing value or argument, a bad combination): exit 2. */
+class UsageError extends Error {}
+
+/** `mordecai <command> --help`'s text for the command named first on the line (else the whole command list). */
+const usageFor = (args) => {
+  const command = args.find((arg) => !arg.startsWith("-"));
+  return Object.hasOwn(COMMAND_USAGE, command ?? "") ? COMMAND_USAGE[command] : usage;
+};
+
+function parseCommandLine(args) {
+  try {
+    return parseArgs({
+      args,
+      allowPositionals: true,
+      options: {
+        help: { type: "boolean" }, repo: { type: "string", multiple: true },
+        name: { type: "string" }, organization: { type: "string" },
+        "app-slug": { type: "string" }, "app-id": { type: "string" },
+        "key-file": { type: "string" }, "model-key-file": { type: "string" },
+        model: { type: "string" }, "dry-run": { type: "boolean" }, "no-open": { type: "boolean" },
+        apply: { type: "boolean" }, "share-app-key": { type: "boolean" }, pilot: { type: "string" }, "setup-run": { type: "string" },
+        manifest: { type: "boolean" },
+      },
+    });
+  } catch (error) {
+    if (error?.code?.startsWith("ERR_PARSE_ARGS_")) throw new UsageError(`${error.message.split(". To specify")[0]}\n\n${usageFor(args)}`);
+    throw error;
+  }
+}
 
 function openBrowser(url) {
   const [command, args] = process.platform === "darwin" ? ["open", [url]]
@@ -86,23 +103,27 @@ function openBrowser(url) {
   child.unref();
 }
 
+let values = {};
+let positionals = [];
+
 function requireValue(option) {
   const value = values[option];
-  if (!value?.trim()) throw new Error(`Provide --${option}`);
+  if (!value?.trim()) throw new UsageError(`Provide --${option}`);
   return value;
 }
 
 async function main() {
+  ({ values, positionals } = parseCommandLine(process.argv.slice(2)));
   const [command] = positionals;
   const print = (value) => console.log(JSON.stringify(value, null, 2));
   if (values.help || !command) {
     console.log(positionals.length === 1 && Object.hasOwn(COMMAND_USAGE, command) ? COMMAND_USAGE[command] : usage);
     return;
   }
-  if (positionals.length !== 1 || (values.apply && values["dry-run"])) throw new Error(usage);
+  if (positionals.length !== 1 || (values.apply && values["dry-run"])) throw new UsageError(usageFor(positionals));
   if (command === "register-url" || (command === "register" && !values.manifest)) {
     if (values["key-file"] || values.organization) {
-      throw new Error("register-url takes no --key-file/--organization (no PEM is captured); use register --manifest --name NAME --key-file PATH [--organization ORG]");
+      throw new UsageError("register-url takes no --key-file/--organization (no PEM is captured); use register --manifest --name NAME --key-file PATH [--organization ORG]");
     }
     const url = registrationUrl(values.name ?? "Mordecai Factory");
     console.log(url);
@@ -126,7 +147,7 @@ async function main() {
   const repos = [...new Set((values.repo ?? []).map((repo) => repo.toLowerCase()))];
   // doctor only reads, so it may name the repository itself, the way init and try do.
   if (!repos.length && command === "doctor") repos.push((await import("./cli/init.mjs")).detectRepository());
-  if (!repos.length) throw new Error("Provide at least one --repo OWNER/REPO");
+  if (!repos.length) throw new UsageError("Provide at least one --repo OWNER/REPO");
   if (command === "enroll") {
     const model = requireValue("model");
     if (!values.apply) { print(repos.map((repo) => enrollmentPlan(repo, model))); return; }
@@ -148,7 +169,7 @@ async function main() {
     for (const repo of repos) { doctor(repo); console.log(`${repo} enrollment verified`); }
     return;
   }
-  if (repos.length !== 1 || values["dry-run"]) throw new Error("Setup and activation require one explicit repository");
+  if (repos.length !== 1 || values["dry-run"]) throw new UsageError("Setup and activation require one explicit repository");
   const [repo] = repos;
   if (command === "setup") {
     doctor(repo);
@@ -156,8 +177,9 @@ async function main() {
   } else if (command === "activate") {
     print(activate(repo, requireValue("pilot"), requireValue("setup-run")));
   } else {
-    throw new Error(usage);
+    throw new UsageError(usage);
   }
 }
 
-main().catch((error) => { console.error(error.message); process.exitCode = 1; });
+// A usage error is exit 2, as for init, try, sync and explain; anything else (gh, the network, a refused enrollment) is 1.
+main().catch((error) => { console.error(error.message); process.exitCode = error instanceof UsageError ? 2 : 1; });

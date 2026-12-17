@@ -31,7 +31,8 @@ import {
 import { applyFactoryEnvOverrides, configFileWarnings, customExpertWarnings, findConfig, legacyConfigFrom, loadConfig, missingInstructionFiles } from "../config.mjs";
 import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { normalizeConfig } from "../modules.mjs";
-import { ConversionRefused, classify, convertLegacy, equivalenceReport, loginRefusal } from "./convert.mjs";
+import { RELEASE_DEFAULTS } from "../release-defaults.mjs";
+import { ConversionRefused, classify, convertLegacy, declaredDefaultLogin, equivalenceReport, loginRefusal } from "./convert.mjs";
 import { applyPlan, createGitSource, planMigration, renderPlan } from "./migrate.mjs";
 import { TAG, callableFiles, choosePin, defaultFetch, releaseTagOf, resolveTag } from "./pin.mjs";
 import { COMMIT as SHA, defaultGit } from "./release.mjs";
@@ -39,9 +40,11 @@ import { COMMIT as SHA, defaultGit } from "./release.mjs";
 const USAGE = `Usage: mordecai sync [options]
 
   --check                   exit 1 and print the diff when the generated file is out of date
-                            (exit 2, with the diff, when the file would also drop a module and --yes is absent).
-                            With --sha or --upgrade it regenerates with that pin, so a file that pins another commit is drift;
-                            without --sha/--upgrade, checks the file against factory.yaml and its own pin; the pin's workflows are fetched from raw.githubusercontent.com unless you pass --runtime PATH or --no-verify-pin
+                            (exit 2, with the diff, when the file would also drop a module and --yes is absent)
+  --check with --sha/--upgrade
+                            compare against that pin, so a file that pins another commit is drift
+  --check alone             compare against the file's own pin and factory.yaml; the pin's workflows are fetched from
+                            raw.githubusercontent.com unless you pass --runtime PATH or --no-verify-pin
   --dry-run                 print the diff, write nothing (same exit 2 and diff for a module that would be dropped)
   --forge github|gitlab     default: detected from \`git remote get-url origin\`
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA); refuses an older release than the current pin
@@ -180,6 +183,8 @@ function convertConfiguration({ file, text, raw, env, acceptDefaults }) {
     modules: config.modules,
     conversion: {
       file, notes: [], action: "convert", yaml: converted.yaml, warnings,
+      // The bot login the legacy file declares: version 1 takes it from FACTORY_APP_SLUG, which the repository must keep setting.
+      declaredLogin: declaredDefaultLogin(raw),
       // Defaults the release fills in for keys the legacy file omits are differences until --accept-defaults says otherwise.
       differences: acceptDefaults ? differences : [...differences, ...defaults],
       defaults, acceptedDefaults: acceptDefaults ? defaults : [],
@@ -437,6 +442,11 @@ async function migrate({ options, io, cwd, out, git, modules, pin, conversion, g
     if (options.apply) {
       for (const line of applyPlan(plan, { cwd })) out(`${line}\n`);
       out("Review `git status`, then commit. Nothing was committed.\n");
+      // The converted file has no identity: without the variable the bot would log in as the release default.
+      const login = conversion?.action === "convert" ? conversion.declaredLogin : undefined;
+      if (typeof login === "string" && login !== RELEASE_DEFAULTS.identities.master.login) {
+        out(`Set the repository variable so the bot login stays ${login}: gh variable set FACTORY_APP_SLUG --body ${login.replace(/\[bot\]$/, "")}\n`);
+      }
     } else {
       out("\nThis was a plan. Re-run with --apply to write and delete these files locally.\n");
     }

@@ -11,15 +11,15 @@
  * directory (and FACTORY_CONFIG unset) it fails rather than describing
  * Mordecai's own checkout.
  *
- * Exit codes: 0 ok, 2 no factory.yaml here or a custom expert's instructions
- * file is missing, 64 usage error (unknown module or flag), 1 unreadable or
- * invalid configuration.
+ * Exit codes: 0 ok, 2 usage error (unknown flag, module or forge, a flag without
+ * its value) or no factory.yaml here or a custom expert's instructions file is
+ * missing, 1 unreadable or invalid configuration.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { env } from "node:process";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { configFileWarnings, customExpertWarnings, findConfig, loadConfig, missingInstructionFiles, NoConfigError } from "../config.mjs";
+import { configFileWarnings, customExpertWarnings, findConfig, loadConfig, missingInstructionFiles, NOTHING_TO_RUN, NoConfigError } from "../config.mjs";
 import { MODULE_NAMES, rolesEnabledByOverrides } from "../modules.mjs";
 import { BUILTIN_EXPERTS } from "../release-defaults.mjs";
 import { GITHUB_WORKFLOW_PATH, MODULE_WORKFLOWS } from "../sync/generate.mjs";
@@ -28,7 +28,7 @@ import { describeRelease } from "../sync/release.mjs";
 import { REQUIRED_CHECKS } from "../automerge-eligibility.ts";
 import { DIGEST_LABEL, EXPLORED_LABEL } from "../../daily-review/labels.mjs";
 
-const EX_USAGE = 64;
+const EX_USAGE = 2;
 const EX_NO_CONFIG = 2;
 const READY_LABEL = "ready-for-agent";
 const NOT_RUN = "(validated, not executed yet)";
@@ -240,14 +240,25 @@ function expertsOf(config) {
     const entry = custom[name];
     return entry
       ? {
-          name, source: "custom", instructions: entry.instructions, tools: entry.tools.map(describeTool),
+          name, source: "custom", listed: true, instructions: entry.instructions, tools: entry.tools.map(describeTool),
           ...(BUILTIN_EXPERTS.includes(name) ? { overridesBuiltin: true } : {}),
         }
-      : { name, source: "builtin", instructions: null, tools: [] };
+      : { name, source: "builtin", listed: true, instructions: null, tools: [] };
   });
+  // A custom expert the file defines but dailyReview.experts does not name is still declared (and validated): say so.
+  for (const [name, entry] of Object.entries(custom)) {
+    if (names.includes(name)) continue;
+    experts.push({
+      name, source: "custom", listed: false, instructions: entry.instructions, tools: entry.tools.map(describeTool),
+      ...(BUILTIN_EXPERTS.includes(name) ? { overridesBuiltin: true } : {}),
+    });
+  }
   const used = new Set(experts.flatMap((expert) => expert.tools.map((tool) => tool.name)));
   return { experts, tools: [...used].map(describeTool) };
 }
+
+/** The listed experts that run: a built-in, or a custom one named like a built-in (the built-in still runs). */
+const runsOf = (experts) => experts.filter((expert) => expert.listed && (expert.source === "builtin" || expert.overridesBuiltin));
 
 function moduleData(name, config, ctx, legacy) {
   const view = config.modules[name];
@@ -283,7 +294,7 @@ function moduleData(name, config, ctx, legacy) {
     const { experts, tools } = expertsOf(config);
     return {
       ...common,
-      runsOn: `${scheduleText}, or on demand`,
+      runsOn: `${scheduleText}, or on demand${runsOf(experts).length === 0 ? `; ${NOTHING_TO_RUN}` : ""}`,
       schedules: schedules.map(({ cron, timezone }) => ({ cron, timezone })),
       schedule: view.schedule,
       timezone: view.timezone,
@@ -408,15 +419,17 @@ function renderModule(name, data) {
   if (data.skills?.length) lines.push(...row("Skills", list(data.skills)));
   if (data.experts) {
     // A custom expert is validated, not executed (config.experts.lenses leaves it out): it is listed below as such, never as running.
-    const runs = data.experts.filter((expert) => expert.source === "builtin" || expert.overridesBuiltin);
+    const runs = runsOf(data.experts);
     lines.push(...row("Experts", runs.length > 0 ? list(runs.map((expert) => expert.name)) : "none run yet (every listed expert is custom)"));
     for (const expert of data.experts.filter((entry) => entry.source === "custom")) {
-      if (expert.overridesBuiltin) {
-        lines.push(...row("", `${expert.name}: custom override of the built-in (not executed yet; the built-in runs)`));
-        continue;
-      }
       const tools = expert.tools.length ? `; tools: ${list(expert.tools.map((tool) => tool.name))}` : "";
-      lines.push(...row("", `${expert.name}: custom, instructions ${expert.instructions}${tools} ${NOT_RUN}`));
+      if (!expert.listed) {
+        lines.push(...row("", `${expert.name}: custom, instructions ${expert.instructions}${tools}; not in dailyReview.experts ${NOT_RUN}`));
+      } else if (expert.overridesBuiltin) {
+        lines.push(...row("", `${expert.name}: custom override of the built-in (not executed yet; the built-in runs)`));
+      } else {
+        lines.push(...row("", `${expert.name}: custom, instructions ${expert.instructions}${tools} ${NOT_RUN}`));
+      }
     }
     for (const tool of data.tools) {
       lines.push(...row("Tool", `${tool.name}: ${tool.type}, host ${tool.host ?? "unknown"}, token from secret ${tool.secret ?? "unknown"} ${NOT_RUN}`));
@@ -503,6 +516,7 @@ function usage() {
   --forge NAME       github or gitlab: say "pull requests" or "merge requests" and leave out what GitLab cannot do (default: github)
   --app-id ID        the GitHub App id, shown with the identity
   --app-slug SLUG    the GitHub App slug, shown as the bot login (SLUG[bot])
+  --repo OWNER/REPO  accepted and ignored: explain reads factory.yaml in the current directory
   --help             print this text
 `;
 }
@@ -515,15 +529,19 @@ function parseArgs(argv) {
     const value = () => {
       if (inline !== undefined) return inline;
       i += 1;
+      if (argv[i] === undefined || argv[i].startsWith("--")) missing = flag;
       return argv[i];
     };
+    let missing;
     if (flag === "--json") options.json = true;
     else if (flag === "--module") options.module = value();
     else if (flag === "--forge") options.forge = value();
     else if (flag === "--app-id") options.appId = value();
     else if (flag === "--app-slug") options.appSlug = value();
+    else if (flag === "--repo") value(); // accepted for the sake of `init`/`try` habits; explain describes the repository it runs in
     else if (flag === "--help" || flag === "-h") options.help = true;
     else return { error: `Unknown argument: ${arg}` };
+    if (missing !== undefined) return { error: `${missing} needs a value` };
   }
   return { options };
 }
