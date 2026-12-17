@@ -80,6 +80,18 @@ mordecai explain [--module pullRequestReview|dailyReview|delivery|operations] [-
 
 Exit codes: `0` success, `1` unreadable or invalid configuration, `64` usage error.
 
+`explain` and `sync` read `factory.yaml` from the current directory. Outside a repository with one, they stop with:
+
+```text
+No factory.yaml in <cwd>. Run `mordecai init --module pullRequestReview` to start, or set FACTORY_CONFIG.
+```
+
+What `explain` says about each module:
+
+- `pullRequestReview` also runs every 30 minutes on a schedule (`*/30 * * * *`). The schedule catches pull request events that GitHub did not deliver. The event triggers stay the primary path.
+- `dailyReview` with `publish: digest` files one issue per day labelled `factory:digest`.
+- A custom expert under `experts:` is marked `(validated, not executed yet)`. Its configuration is checked, but nothing runs it. See [Add an expert](../how-to/add-an-expert.md).
+
 ## `mordecai sync`
 
 Regenerate the forge caller from `factory.yaml`, print the diff, and write the file. On GitHub the file is `.github/workflows/mordecai.yml`. On GitLab it is `.gitlab/mordecai.yml`.
@@ -102,7 +114,13 @@ mordecai sync [options]
 
 `--forge` defaults to GitLab when the `origin` remote URL contains `gitlab`, and to GitHub otherwise.
 
+`--dry-run` prints the first line `mordecai sync (dry run): <path> would be created|updated|unchanged. Nothing was written.` and then the diff, if there is one. It writes nothing.
+
+Outside a repository with no `factory.yaml`, `sync` stops with the same message as `explain` (see above).
+
 Without a flag `sync` reads the existing pin from the generated file. With no file it resolves this package's release tag with `git ls-remote`. `--sha` replaces the lookup. `--ci-workflow` and `--release-workflow` are remembered in the file's `# options:` line.
+
+For `--migrate`, `--from` takes a tag or a full commit SHA. A SHA skips the tag lookup, but the commit is still fetched from GitHub unless `--runtime PATH` points at a local checkout. Use `--runtime` for offline use. `--sha` with `--migrate` sets the pin and the default `--from`. Plain `mordecai sync` refuses while copied `factory-*.yml` workflows exist. Its message starts `Found copied Mordecai workflows (` and names `--migrate`; `--force` overrides it. See [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md) for the plan's rules.
 
 On GitLab, `sync` supports `pullRequestReview` and `dailyReview`. It refuses `delivery` and `operations`. Pipeline schedules are not YAML, so it prints the `glab` commands that create them and never runs them. `--apply` exists only with `--migrate`. `--migrate` is GitHub only.
 

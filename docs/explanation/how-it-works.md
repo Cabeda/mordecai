@@ -39,7 +39,7 @@ There is no daemon and no database. Every role is an event or a cron, and the st
 | `factory:digest` | The daily review's digest issue. |
 | `needs-human` | A decision only you can make, such as a one-way door. |
 
-`FACTORY_PAUSED=true` stops every entry point. Nothing in Mordecai sets or clears it on its own.
+`FACTORY_PAUSED=true` stops every entry point. Mordecai changes it only in the commands listed in [Operate and recover](../how-to/operate-and-recover.md#pause-everything). You change it with `gh variable set`.
 
 ## The delivery loop
 

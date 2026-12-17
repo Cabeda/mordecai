@@ -17,7 +17,7 @@ Check any file offline with `FACTORY_CONFIG=path/to/factory.yaml mordecai explai
 - A key with no value (`pullRequestReview:` and nothing after it) is an error. The message tells you to write `{}`.
 - Unknown keys are errors in version 1. The message lists the allowed keys.
 - A legacy key at the top level of a version 1 file (`identity`, `identities`, `roles`, `autonomy`, `limits`, `runtime`, `workspace`, `operations`) is an error that names its version 1 replacement.
-- The parser is a dependency-free YAML subset. Lists of maps are not supported. Quote values that contain `*`, such as a cron expression.
+- The parser is a dependency-free YAML subset. Lists of maps are not supported. Mordecai's parser accepts an unquoted cron expression, but other YAML tools read a leading `*` as an alias. Quote cron values.
 - The validator reports every problem in one run. Each message starts with the key path, for example `modules.delivery.limits.attemptsPerTask: expected an integer >= 1`.
 
 ## Schema
@@ -167,7 +167,7 @@ A legacy install has no release-default layer and falls back to `factory.json` w
 | `FACTORY_ATTEMPTS_PER_TASK` | `modules.delivery.limits.attemptsPerTask` |
 | `FACTORY_ISSUES_PER_DAY` | `modules.delivery.limits.issuesPerDay` |
 | `FACTORY_RISK_LABELS` | `modules.delivery.limits.riskLabels` (comma-separated) |
-| `FACTORY_APP_SLUG` | The App identity. Version 1 has no identity key; this variable is the only source. |
+| `FACTORY_APP_SLUG` | The App identity. Version 1 has no identity key; this variable is the only source. Without it the login is `mordecai-factory[bot]`. Set by `mordecai init` and `enroll`. |
 | `FACTORY_OWNER` | `owner` |
 
 `FACTORY_PAUSED`, the admission settings (`FACTORY_MAX_IN_FLIGHT`, `FACTORY_ACTIVE_HOURS`) and the label overrides (`FACTORY_READY_LABEL`, `FACTORY_BLOCKED_LABEL`) are read from the environment only.
@@ -188,4 +188,4 @@ The legacy loader is lenient and complete: it needs every role and has no defaul
 | `autonomy.resolveConflicts` | `delivery.conflicts` |
 | `operations` map | `operations` |
 
-To move a legacy install to version 1, see [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md). [`examples/v1/convocados.factory.yaml`](../../examples/v1/convocados.factory.yaml) is the Convocados legacy file expressed in version 1.
+To move a legacy install to version 1, see [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md). [`examples/v1/convocados.factory.yaml`](../../examples/v1/convocados.factory.yaml) is the Convocados legacy file expressed in version 1. It has no identity key, so it equals the legacy policy only when `FACTORY_APP_SLUG=convocados-master` is set.

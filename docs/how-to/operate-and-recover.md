@@ -10,7 +10,18 @@ Day-to-day controls for an installed Mordecai. This page is a short list. The lo
 gh variable set FACTORY_PAUSED --body true --repo OWNER/REPO
 ```
 
-Mordecai itself never sets or clears it. Only `mordecai init` (sets `true`), `mordecai try` (sets `false` after you agree) and `mordecai try --module delivery` (activation) change it. Operations monitoring continues while paused, and a genuine outage still opens an incident.
+Only these commands and scripts write `FACTORY_PAUSED`:
+
+| Writer | Sets |
+|---|---|
+| `mordecai init` | `true`, when it sets up the repository |
+| `mordecai enroll --apply` | `true`, when the variable is unset |
+| `mordecai try` (`pullRequestReview` and `dailyReview`) | `false`, after you agree |
+| `mordecai activate`, and `mordecai try --module delivery` with `--setup-run` | `false`, for the pilot issue |
+| `scripts/bootstrap.sh` (legacy install) | `true` |
+| `scripts/factory/setup-wizard.sh` (legacy wizard) | `true` |
+
+No workflow sets it. Operations monitoring continues while paused, and a genuine outage still opens an incident.
 
 ## Resume
 

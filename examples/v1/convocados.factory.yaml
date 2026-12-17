@@ -2,6 +2,11 @@
 # It mirrors the running Convocados policy, not a template default: automatic
 # promotion, two-way-door merges and conflict resolution are deliberate,
 # owner-approved settings, and changing them is an owner decision.
+#
+# Identity: version 1 has no identity key. The bot login comes from the
+# FACTORY_APP_SLUG repository variable, which `mordecai init` and `enroll` set.
+# This file equals the legacy Convocados policy only when FACTORY_APP_SLUG is
+# convocados-master. Without it the login is mordecai-factory[bot].
 version: 1
 owner: Cabeda
 

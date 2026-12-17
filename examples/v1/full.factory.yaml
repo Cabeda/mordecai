@@ -10,7 +10,7 @@ modules:
     skills:
       - .agents/skills/api-compatibility
 
-  # Scan the codebase on a schedule. Quote the cron: `*` is text only when quoted.
+  # Scan the codebase on a schedule. Quote the cron: other YAML tools read a leading * as an alias.
   dailyReview:
     schedule: "0 8 * * 1-5"
     timezone: Europe/Lisbon

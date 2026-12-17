@@ -61,6 +61,8 @@ Merge the pull request.
 
 ## 4. Try it
 
+After the adoption pull request is merged, run:
+
 ```sh
 mordecai try --repo OWNER/REPO
 ```
@@ -78,6 +80,7 @@ If you have no open pull request, `try` still sets `FACTORY_PAUSED=false` and te
 ## What you have now
 
 - Every pull request opened, updated, reopened or marked ready from a branch in your repository gets a review.
+- The review also runs every 30 minutes on a schedule. It catches events that GitHub did not deliver.
 - Nothing is merged, labelled or pushed by Mordecai.
 - To stop everything, run `gh variable set FACTORY_PAUSED --body true`. See [Operate and recover](../how-to/operate-and-recover.md).
 

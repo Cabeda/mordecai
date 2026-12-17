@@ -24,7 +24,15 @@ experts:
   architecture:
     instructions: .github/mordecai/architecture.md
     tools: [serviceCatalog]      # optional; each name must be defined under `tools`
+
+tools:
+  serviceCatalog:
+    type: mcp
+    url: https://catalog.internal.example/mcp
+    tokenFrom: SERVICE_CATALOG_TOKEN
 ```
+
+The `tools:` block is required here because `architecture` names `serviceCatalog`. Without it the config fails validation. See [Add an MCP tool](add-an-mcp-tool.md).
 
 Rules the validator enforces:
 
@@ -49,4 +57,4 @@ These rules describe how custom experts will run. They are the design, in [modul
 mordecai explain --module dailyReview
 ```
 
-The output lists the custom expert as `custom, instructions .github/mordecai/architecture.md`, with its tools.
+The output lists the custom expert as `custom, instructions .github/mordecai/architecture.md`, marked `(validated, not executed yet)`, with its tools.

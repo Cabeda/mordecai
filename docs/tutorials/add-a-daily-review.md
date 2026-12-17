@@ -21,7 +21,7 @@ To choose your own schedule, time zone, experts or publishing mode:
 
 ```yaml
   dailyReview:
-    schedule: "0 8 * * 1-5"       # quote it: `*` is plain text only inside quotes
+    schedule: "0 8 * * 1-5"       # quote it: other YAML tools read a leading * as an alias
     timezone: Europe/Lisbon
     experts: [architecture, security]
     publish: preview              # preview | digest | issue
@@ -50,7 +50,7 @@ If the repository was installed with `mordecai init`, the App needs `issues: wri
 ## 4. Preview the first report
 
 ```sh
-mordecai try --module dailyReview
+mordecai try --repo OWNER/REPO --module dailyReview
 ```
 
 `try` dispatches the `daily-review` job in preview mode and prints the link. Preview writes the report to the run's job summary and to an artifact. It makes no GitHub writes.
