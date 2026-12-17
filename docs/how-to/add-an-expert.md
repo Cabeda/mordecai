@@ -1,6 +1,6 @@
 # Add an expert
 
-An expert is a reviewer with one focus, such as security or architecture. Mordecai ships eight built-in experts for the daily review: `ux`, `security`, `qa`, `tester`, `devops`, `architecture`, `sre` and `product`. A custom expert is your own Markdown instructions that replace or extend them.
+An expert is a reviewer with one focus, such as security or architecture. Mordecai ships eight built-in experts for the daily review: `ux`, `security`, `qa`, `tester`, `devops`, `architecture`, `sre` and `product`. A custom expert is your own Markdown instructions. It has its own name, and it can also use a built-in name (see [Overriding a built-in expert](#overriding-a-built-in-expert)).
 
 ## Status: accepted and validated; not yet executed
 
@@ -19,11 +19,11 @@ version: 1
 modules:
   pullRequestReview: {}
   dailyReview:
-    experts: [security, architecture]
+    experts: [security, api-review]
 
 experts:
-  architecture:
-    instructions: .github/mordecai/architecture.md
+  api-review:
+    instructions: .github/mordecai/api-review.md
     tools: [serviceCatalog]      # optional; each name must be defined under `tools`
 
 tools:
@@ -37,18 +37,33 @@ Keep `pullRequestReview: {}` under `modules`. An existing install has it, and dr
 
 `mordecai sync` refuses to drop a module that the generated workflow still runs unless you pass `--yes`. Without it, `sync` fails with `warning: <module> is enabled in .github/workflows/mordecai.yml but not in factory.yaml; this sync removes it`.
 
-The `tools:` block is required here because `architecture` names `serviceCatalog`. Without it the config fails validation. See [Add an MCP tool](add-an-mcp-tool.md).
+The `tools:` block is required here because `api-review` names `serviceCatalog`. Without it the config fails validation. See [Add an MCP tool](add-an-mcp-tool.md).
 
 Rules the validator enforces:
 
 - The name is lowercase letters and hyphens, at least two characters.
 - `instructions` is required. It is a repository-relative path that ends in `.md`, without `..`, a leading `/`, a drive letter, a backslash or control characters.
-- A missing instructions file is an error. `mordecai sync` and `mordecai explain` exit with code 2 and prints `experts.<name>.instructions: <path> does not exist; create it or correct the path`.
+- A missing instructions file is an error. `mordecai sync` and `mordecai explain` exit with code 2 and print `experts.<name>.instructions: <path> does not exist; create it or correct the path`.
 - `tools` lists names defined under the top-level `tools:` key. See [Add an MCP tool](add-an-mcp-tool.md).
 - Unknown keys are errors. Only `instructions` and `tools` are accepted.
 - An expert key written with no value is an error. Write the map.
 
 A custom name in `dailyReview.experts` is not an error. It prints this warning: `dailyReview.experts: <name> is a custom expert; custom experts are validated but not run in this release`.
+
+## Overriding a built-in expert
+
+A custom expert named like a built-in one, such as `architecture`, overrides it by design. In this release the override is not applied yet:
+
+- The built-in expert still runs.
+- The instructions file you named is not read.
+
+The config check prints this warning:
+
+```text
+experts.<name> overrides the built-in <name> expert; in this release the built-in still runs and <path> is not read
+```
+
+Do not rely on an override to change a review until a release removes this warning.
 
 ## Security rules for the design
 
@@ -65,4 +80,4 @@ These rules describe how custom experts will run. They are the design, in [modul
 mordecai explain --module dailyReview
 ```
 
-The output lists the custom expert as `custom, instructions .github/mordecai/architecture.md`, marked `(validated, not executed yet)`, with its tools.
+The output lists the custom expert as `custom, instructions .github/mordecai/api-review.md`, marked `(validated, not executed yet)`, with its tools.

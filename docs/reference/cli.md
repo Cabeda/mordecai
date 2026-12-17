@@ -4,15 +4,15 @@ The `mordecai` command is `bin/mordecai.mjs` in this package. It needs Node.js 2
 
 Run `mordecai --help` for the command list and `mordecai COMMAND --help` for each command's options. The text below is taken from that output.
 
-Four commands carry the journeys: `init`, `try`, `explain` and `sync`. `doctor`, `setup`, `activate` and the registration commands are lower-level onboarding commands.
+Four commands carry the journeys: `init`, `try`, `explain` and `sync`. `doctor`, `setup`, `activate` and the registration commands are lower-level onboarding commands. The top-level help labels them as not needed for the `init` and `try` journeys.
 
-Commands that read or change a repository use the signed-in GitHub CLI account (`gh auth login`). When `gh` is not signed in, `init` and `try` stop with:
+Commands that read or change a repository use the signed-in GitHub CLI account (`gh auth login`). When `gh` is not signed in, `init` and `try` stop with exit code 2 and this message:
 
 ```text
 gh is not signed in. Run `gh auth login` as an administrator of <owner/repo>, then run this command again.
 ```
 
-`init --dry-run` prints a warning in the same situation, so you can see the problem before you run it for real.
+`init --dry-run` prints the same warning, followed by `gh said: ...`, so you can see the problem before you run it for real. It exits 0 even when `gh` is not signed in.
 
 Config errors name the file that was actually read, so check that path first when a value seems ignored.
 
@@ -44,7 +44,7 @@ If `factory.yaml` already exists, `init` stops when it is the legacy shape (run 
 
 The model provider decides the secret name: `opencode/` and `opencode-go/` use `OPENCODE_API_KEY`, `openai/` uses `OPENAI_API_KEY` and `anthropic/` uses `ANTHROPIC_API_KEY`.
 
-Exit codes: `0` success, `1` failure, `2` usage error.
+Exit codes: `0` success, `1` failure, `2` usage error or `gh` not signed in.
 
 ## `mordecai try`
 
@@ -69,7 +69,7 @@ mordecai try [options]
 
 Several eligible pull requests or issues need `--pr` or `--issue` when there is no terminal. Without `--yes` and without a terminal, `try` refuses to change `FACTORY_PAUSED`.
 
-Exit codes: `0` success, `1` refusal or failure, `2` usage error.
+Exit codes: `0` success, `1` refusal or failure, `2` usage error or `gh` not signed in.
 
 ## `mordecai explain`
 
@@ -86,7 +86,7 @@ mordecai explain [--module pullRequestReview|dailyReview|delivery|operations] [-
 | `--forge github\|gitlab` | Describe the module on that forge. On GitLab the review is a merge request pipeline and the check is a commit status. |
 | `--app-id ID`, `--app-slug SLUG` | Show the App identity instead of "the GitHub App configured by FACTORY_APP_SLUG". |
 
-Exit codes: `0` success, `1` unreadable or invalid configuration, `64` usage error.
+Exit codes: `0` success, `1` unreadable or invalid configuration, `2` no `factory.yaml` in the current directory, `64` usage error.
 
 `explain` and `sync` read `factory.yaml` from the current directory. Outside a repository with one, they stop with:
 
@@ -99,7 +99,7 @@ What `explain` says about each module:
 - `pullRequestReview` also runs every 30 minutes on a schedule (`*/30 * * * *`). The schedule catches pull request events that GitHub did not deliver. The event triggers stay the primary path.
 - `dailyReview` with `publish: digest` files one issue per day labelled `factory:digest`.
 - A custom expert under `experts:` is marked `(validated, not executed yet)`. Its configuration is checked, but nothing runs it. See [Add an expert](../how-to/add-an-expert.md).
-- Before `mordecai init` has run, the identity reads `not set yet (mordecai init configures it)`.
+- Before `mordecai init` has run, the identity reads `not set yet (mordecai init configures it; until then mordecai-factory[bot])`.
 - With `delivery.merge: twoWayDoors`, a merge waits for the built-in required checks plus `delivery.checks.required`.
 
 ## `mordecai sync`
@@ -113,6 +113,7 @@ mordecai sync [options]
   --dry-run                 print the diff, write nothing
   --forge github|gitlab     default: detected from `git remote get-url origin`
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA)
+  --allow-downgrade         with --upgrade: allow the pin to move to an older release
   --sha SHA                 pin this commit (no tag lookup; with --migrate also pass --runtime to stay offline)
   --ci-workflow NAME        name of your CI workflow, for the delivery heartbeat (repeatable)
   --release-workflow NAME   name of your release workflow, for operations (repeatable)
@@ -124,19 +125,31 @@ mordecai sync [options]
 
 `--forge` defaults to GitLab when the `origin` remote URL contains `gitlab`, and to GitHub otherwise.
 
+Write mode prints one line:
+
+- `wrote <path> (new file, N lines)` when the file is created.
+- `updated <path> (+A -D lines)` when it changes.
+- `<path> is up to date` when nothing changes.
+
+The full diff prints only with `--dry-run` or `--check`.
+
 `--dry-run` prints the first line `mordecai sync (dry run): <path> would be created|updated|unchanged. Nothing was written.` and then the diff, if there is one. It writes nothing.
 
-Outside a repository with no `factory.yaml`, `sync` stops with the same message as `explain` (see above).
+When delivery is enabled and you pass no `--ci-workflow`, `sync` warns `assuming your CI workflow is named "CI"; pass --ci-workflow NAME if it differs (delivery's heartbeat listens for it)`.
 
-Without a flag `sync` reads the existing pin from the generated file. With no file it resolves this package's release tag with `git ls-remote`. `--sha` replaces the lookup. With `--runtime`, `--sha` is checked to be a commit, and the `# tag` comment is resolved from the tags that point at it (the comment is omitted when none does). Without `--runtime`, `sync` prints a note that the commit was not verified. `--ci-workflow` and `--release-workflow` are remembered in the file's `# options:` line.
+Outside a repository with no `factory.yaml`, `sync` stops with exit code 2 and the same message as `explain` (see above).
+
+Without a flag `sync` reads the existing pin from the generated file. With no file it pins the newest `vX.Y.Z` release tag and prints `pinning vX.Y.Z (newest release)`. `--sha` replaces the lookup. With `--runtime`, `--sha` is checked to be a commit, and the `# tag` comment is resolved from the tags that point at it (the comment is omitted when none does). Without `--runtime`, `sync` prints a note that the commit was not verified. For GitHub, `--runtime` also makes `sync` check that every workflow file the enabled modules call (`delivery` includes the reviewer) has a `workflow_call:` trigger at the pinned commit. It exits 2 and writes nothing when one lacks it (`<tag> (<sha>) predates callable workflows (<files> lack workflow_call); pin a release that includes them with --upgrade TAG or --sha SHA`). Without `--runtime` it prints `note: could not check that <pin> accepts workflow_call; pass --runtime PATH to check it`. Every release before modular adoption lacks the trigger, so until the first release that includes it exists, pin the commit with `--sha` and `--runtime`. `--ci-workflow` and `--release-workflow` are remembered in the file's `# options:` line.
+
+With `--upgrade`, `sync` refuses to move the pin to an older release unless you pass `--allow-downgrade`. The message is `vX.Y.Z (<sha>) is older than the current pin <sha>; pass --allow-downgrade to move back`.
 
 `sync` refuses to drop a module that the generated workflow still runs unless you pass `--yes`. The message is `warning: <module> is enabled in .github/workflows/mordecai.yml but not in factory.yaml; this sync removes it`.
 
-For `--migrate`, `--from` takes a tag or a full commit SHA. A SHA skips the tag lookup, but the commit is still fetched from GitHub unless `--runtime PATH` points at a local checkout. Use `--runtime` for offline use. `--sha` with `--migrate` sets the pin. It does not change `--from`. Plain `mordecai sync` refuses while copied `factory-*.yml` workflows exist. Its message starts `Found copied Mordecai workflows (` and names `--migrate`; `--force` overrides it. See [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md) for the plan's rules.
+For `--migrate`, `--from` takes a tag or a full commit SHA. A SHA skips the tag lookup, but the commit is still fetched from GitHub unless `--runtime PATH` points at a local checkout. Use `--runtime` for offline use. `--sha` with `--migrate` sets the pin. It does not change `--from`. Plain `mordecai sync` refuses while copied `factory-*.yml` workflows exist. It exits 2, and its message starts `Found copied Mordecai workflows (` and names `--migrate`. `--force` overrides it. `--dry-run` prints that message as a warning and continues. `--check` prints the warning and exits 1 because `mordecai.yml` is missing or differs. See [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md) for the plan's rules.
 
 On GitLab, `sync` supports `pullRequestReview` and `dailyReview`. It refuses `delivery` and `operations`. Pipeline schedules are not YAML, so it prints the `glab` commands that create them and never runs them. `--apply` exists only with `--migrate`. `--migrate` is GitHub only.
 
-Exit codes: `0` success, `1` drift under `--check`, `2` usage or generation error.
+Exit codes: `0` success, `1` drift under `--check` or copied workflows present under `--check`, `2` usage or generation error, including a refused plain `sync` while copies exist and no `factory.yaml` in the current directory.
 
 ## `mordecai doctor`
 

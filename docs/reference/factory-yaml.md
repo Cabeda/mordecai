@@ -167,7 +167,7 @@ A legacy install has no release-default layer and falls back to `factory.json` w
 | `FACTORY_ATTEMPTS_PER_TASK` | `modules.delivery.limits.attemptsPerTask` |
 | `FACTORY_ISSUES_PER_DAY` | `modules.delivery.limits.issuesPerDay` |
 | `FACTORY_RISK_LABELS` | `modules.delivery.limits.riskLabels` (comma-separated) |
-| `FACTORY_APP_SLUG` | The App identity. Version 1 has no identity key; this variable is the only source. Without it the login is `mordecai-factory[bot]`. Set by `mordecai init` and `enroll`. |
+| `FACTORY_APP_SLUG` | The App identity. Version 1 has no identity key; this variable is the only source. Without it the login is `mordecai-factory[bot]`. Set by `mordecai init` and `enroll`. Until it is set, `mordecai explain` shows the identity as `not set yet (mordecai init configures it; until then mordecai-factory[bot])`. |
 | `FACTORY_OWNER` | `owner` |
 
 `FACTORY_PAUSED`, the admission settings (`FACTORY_MAX_IN_FLIGHT`, `FACTORY_ACTIVE_HOURS`) and the label overrides (`FACTORY_READY_LABEL`, `FACTORY_BLOCKED_LABEL`) are read from the environment only.
@@ -175,6 +175,8 @@ A legacy install has no release-default layer and falls back to `factory.json` w
 ## Legacy shape
 
 A file without `version` is the legacy shape. Its top-level keys are `identity`, `identities`, `roles` (permissions per role), `autonomy`, `limits`, `experts` (`orchestratorPrompt` and `lenses`), `runtime`, `workspace`, `operations`, `delivery.requiredChecks` and `owner`. The files [`examples/convocados.factory.yaml`](../../examples/convocados.factory.yaml) and [`examples/dotfiles.factory.yaml`](../../examples/dotfiles.factory.yaml) show it.
+
+A legacy file may set `delivery.requiredChecks`. The merge gate enforces these checks in addition to the built-in checks.
 
 The legacy loader is lenient and complete: it needs every role and has no defaults. A legacy install gets a read-only `modules` view that `explain`, `doctor` and `sync` use:
 
