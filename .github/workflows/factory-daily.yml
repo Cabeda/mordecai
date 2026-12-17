@@ -5,11 +5,10 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "preview writes only the job summary; digest files one issue; issue files one per finding"
+        description: "preview, digest or issue; empty uses modules.dailyReview.publish from factory.yaml (digest when unset)"
         required: false
-        type: choice
-        options: [preview, digest, issue]
-        default: digest
+        type: string
+        default: ""
   # Called from a generated consumer workflow (`mordecai sync`). The caller
   # passes `module-enabled: true` because `modules.dailyReview` is configured;
   # that replaces the FACTORY_DAILY_ENABLED and FACTORY_AUXILIARY switches for
@@ -17,10 +16,10 @@ on:
   workflow_call:
     inputs:
       publish:
-        description: "preview writes only the job summary; digest files one issue; issue files one per finding"
+        description: "preview, digest or issue; empty uses modules.dailyReview.publish from factory.yaml (digest when unset)"
         required: false
         type: string
-        default: digest
+        default: ""
       module-enabled:
         description: "Set by the generated caller when modules.dailyReview is configured"
         required: false
@@ -132,15 +131,10 @@ jobs:
       contents: read
     timeout-minutes: 10
     env:
-      # A schedule carries no inputs: it publishes the digest.
-      PUBLISH: ${{ inputs.publish || 'digest' }}
+      # Empty on a schedule and on a plain dispatch: the mode then comes from
+      # modules.dailyReview.publish (see "Resolve the publication mode").
+      PUBLISH_FLAG: ${{ inputs.publish }}
     steps:
-      - name: Require a known publication mode
-        run: |
-          case "$PUBLISH" in
-            preview|digest|issue) ;;
-            *) echo "::error title=Daily publish::unknown publication mode; expected preview, digest or issue"; exit 1 ;;
-          esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -154,6 +148,17 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
+      # One decision, made before any credential step: the flag when given,
+      # else the configured mode, else digest. Later steps key off its output.
+      - name: Resolve the publication mode
+        id: mode
+        run: |
+          mode=$(node --input-type=module -e "import { resolvePublishMode, tryLoadConfig } from './scripts/daily-review/lib.mjs'; process.stdout.write(resolvePublishMode(process.env.PUBLISH_FLAG?.trim() || undefined, process.env, tryLoadConfig(process.env)))")
+          case "$mode" in
+            preview|digest|issue) ;;
+            *) echo "::error title=Daily publish::unknown publication mode; expected preview, digest or issue"; exit 1 ;;
+          esac
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: factory-daily
@@ -163,13 +168,13 @@ jobs:
       # report to this job's summary ($GITHUB_STEP_SUMMARY); the raw files are
       # the `factory-daily` artifact uploaded by discover.
       - name: Preview the report without GitHub writes
-        if: env.PUBLISH == 'preview'
+        if: steps.mode.outputs.mode == 'preview'
         run: |
           node scripts/daily-review/file-issue.mjs --publish preview < .factory-daily/findings.json
           node scripts/daily-review/digest.mjs --publish preview < .factory-daily/digest.md
       - uses: Cabeda/mordecai/.github/actions/factory-token@v1
         id: app-token
-        if: env.PUBLISH != 'preview'
+        if: steps.mode.outputs.mode != 'preview'
         with:
           role: orchestrator
           identities: ${{ secrets.FACTORY_IDENTITIES }}
@@ -181,9 +186,10 @@ jobs:
       # Publication never adds `ready-for-agent`: promotion belongs to the
       # delivery module's triage, not to the daily review.
       - name: Validate and publish
-        if: env.PUBLISH != 'preview'
+        if: steps.mode.outputs.mode != 'preview'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PUBLISH: ${{ steps.mode.outputs.mode }}
         run: |
           node scripts/daily-review/file-issue.mjs --publish "$PUBLISH" < .factory-daily/findings.json
           node scripts/daily-review/digest.mjs --publish "$PUBLISH" < .factory-daily/digest.md

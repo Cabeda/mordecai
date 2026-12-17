@@ -38,7 +38,7 @@ function prState({ comments = [], isCrossRepository = false, isDraft = false, he
 function publication(dir, config, configFile, { review, verdict = "refuse", outcome = "success", pr = prState(), diff, reuse }) {
   const reviewer = resolveRole(config, "reviewer").login.replace(/\[bot\]$/, "");
   const harness = reuse ?? createHarness(dir, {
-    state: { pr, diff, commentAuthor: `app/${reviewer}`, checkRuns: [] },
+    state: { repo: REPO, pr, diff, commentAuthor: `app/${reviewer}`, checkRuns: [] },
     author: `${reviewer}[bot]`,
     env: {
       FACTORY_CONFIG: configFile, PR: String(PR), EXPECTED_HEAD: pr.headRefOid, GITHUB_REPOSITORY: REPO,

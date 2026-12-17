@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { appPermissions } from "../scripts/factory/modules.mjs";
 import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import { normalizeConfig } from "../scripts/factory/modules.mjs";
-import { adoptionBody, buildPlan, main as init, modulesYaml, parseInitArgs } from "../scripts/factory/cli/init.mjs";
+import { adoptionBody, buildPlan, DetectionError, detectRepository, githubRepoFromRemote, main as init, modulesYaml, parseInitArgs } from "../scripts/factory/cli/init.mjs";
 import { main as tryIt, parseTryArgs } from "../scripts/factory/cli/try.mjs";
 import { REPO, SHA, capture, createWorld } from "./fixtures/factory-init-world.ts";
 
@@ -391,4 +391,46 @@ test("try for delivery picks an unoffered issue and calls the pilot activation",
   const offered = capture();
   assert.equal(await tryIt(["--repo", REPO, "--issue", "2", "--yes"], { ...io, ...offered.io }), 1);
   assert.match(offered.stderr(), /#2 is not one of the eligible issues: #3/);
+});
+
+// ---- repository detection ----
+
+test("detectRepository reports why gh failed, points at gh auth login, and falls back to the origin remote", () => {
+  const gh = (message: string) => () => { throw new Error(message); };
+  const origin = (url: string) => () => url;
+  assert.equal(detectRepository({ gh: () => '{"nameWithOwner":"acme/widgets"}', origin: origin("") }), "acme/widgets");
+  assert.equal(detectRepository({ gh: gh("gh repo failed: boom"), origin: origin("git@github.com:acme/widgets.git") }), "acme/widgets");
+  assert.equal(detectRepository({ gh: gh("gh repo failed"), origin: origin("https://github.com/acme/wid.gets") }), "acme/wid.gets");
+  assert.equal(githubRepoFromRemote("https://gitlab.com/acme/widgets.git"), undefined);
+
+  assert.throws(
+    () => detectRepository({ gh: gh("gh repo failed: To get started with GitHub CLI, please run:  gh auth login"), origin: origin("") }),
+    (error: Error) => error instanceof DetectionError && /gh auth login/.test(error.message) && /Run gh auth login\./.test(error.message) && /pass --repo/.test(error.message),
+  );
+  assert.throws(
+    () => detectRepository({ gh: gh("gh repo failed: no git remotes found"), origin: origin("") }),
+    (error: Error) => /no git remotes found/.test(error.message) && !/Run gh auth login/.test(error.message),
+  );
+});
+
+test("init and try print the gh failure without the usage block", async () => {
+  const defaultRepo = () => detectRepository({ gh: () => { throw new Error("gh repo failed: not logged in"); }, origin: () => "" });
+  const initRun = offline({ defaultRepo });
+  assert.equal(await init(["--dry-run", "--module", "pullRequestReview"], initRun.io), 2);
+  assert.match(initRun.stderr(), /not logged in.*Run gh auth login\./);
+  assert.doesNotMatch(initRun.stderr(), /Usage:/);
+  const tryRun = offline({ defaultRepo });
+  assert.equal(await tryIt(["--yes"], { ...tryIo(), ...tryRun.io, defaultRepo }), 2);
+  assert.match(tryRun.stderr(), /not logged in.*Run gh auth login\./);
+  assert.doesNotMatch(tryRun.stderr(), /Usage:/);
+  // A real usage error still prints it.
+  const usage = offline();
+  assert.equal(await init(["--dry-run", "--repo", REPO], usage.io), 2);
+  assert.match(usage.stderr(), /Usage:/);
+});
+
+test("the adoption pull request names the real repository in its try step", () => {
+  const body = adoptionBody(buildPlan({ repo: REPO, modules: ["pullRequestReview"] }), "explain", []);
+  assert.match(body, new RegExp(`Run \`mordecai try --repo ${REPO}\` to see Mordecai work`));
+  assert.doesNotMatch(body, /mordecai try --module/);
 });

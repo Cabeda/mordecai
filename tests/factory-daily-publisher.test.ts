@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { cleanEnv } from "./fixtures/clean-env.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FILE_ISSUE = path.join(ROOT, "scripts/daily-review/file-issue.mjs");
@@ -27,9 +28,27 @@ const call = { argv };
 const at = argv.indexOf("--input");
 if (at >= 0) call.body = JSON.parse(readFileSync(argv[at + 1], "utf8"));
 appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(call) + "\\n");
-const method = argv.includes("--method") ? argv[argv.indexOf("--method") + 1] : "GET";
-const route = argv.find((a, i) => i > 0 && !a.startsWith("--") && argv[i - 1] !== "--method" && argv[i - 1] !== "--input");
-if (argv[0] !== "api" || !route) { console.error("unexpected gh call"); process.exit(1); }
+// Parse like gh: flags that take a value swallow it, so a --jq expression or a
+// --input path is never mistaken for the route. Unknown flags are errors.
+const WITH_VALUE = new Set(["--method", "-X", "--input", "--jq", "-q", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--hostname", "--cache", "-t", "--template", "-p", "--preview"]);
+const BOOLEAN = new Set(["--paginate", "--slurp", "--silent", "-i", "--include", "--verbose"]);
+const positional = [];
+let method = "GET";
+for (let i = 1; i < argv.length; i += 1) {
+  const arg = argv[i];
+  if (WITH_VALUE.has(arg)) { if (arg === "--method" || arg === "-X") method = argv[i + 1]; i += 1; }
+  else if (BOOLEAN.has(arg)) continue;
+  else if (arg.startsWith("-")) { console.error("fake gh: unknown api flag " + arg); process.exit(1); }
+  else positional.push(arg);
+}
+const route = positional[0];
+if (argv[0] !== "api" || positional.length !== 1) { console.error("unexpected gh call"); process.exit(1); }
+if (argv.includes("--slurp") && !argv.includes("--paginate")) { console.error("--paginate is required when using --slurp"); process.exit(1); }
+const ISSUES = /^repos\\/o\\/r\\/issues(\\?.*)?$/;
+const ISSUES_ROOT = /^repos\\/o\\/r\\/issues$/;
+const ISSUE = /^repos\\/o\\/r\\/issues\\/\\d+$/;
+const allowed = (method === "GET" && ISSUES.test(route)) || (method === "POST" && ISSUES_ROOT.test(route)) || (method === "PATCH" && ISSUE.test(route));
+if (!allowed) { console.error("fake gh: unexpected request " + method + " " + route); process.exit(1); }
 const save = () => writeFileSync(stateFile, JSON.stringify(state));
 if (method === "GET") {
   const url = new URL("https://x/" + route);
@@ -50,13 +69,13 @@ if (method === "GET") {
   Object.assign(issue, call.body);
   save();
   console.log(JSON.stringify({ number }));
-} else process.exit(1);
+}
 `;
 
 const hash = (fingerprint: string) => createHash("sha256").update(fingerprint).digest("hex").slice(0, 32);
 const marker = (fingerprint: string) => `<!-- factory:daily-finding:${hash(fingerprint)} -->`;
 
-interface Issue { number: number; state: string; title: string; body: string; labels: { name: string }[]; user: { login: string }; closed_at: string | null }
+interface Issue { pull_request?: Record<string, unknown>; number: number; state: string; title: string; body: string; labels: { name: string }[]; user: { login: string }; closed_at: string | null }
 const issue = (over: Partial<Issue> & { number: number }): Issue => ({
   state: "open", title: "t", body: "", labels: [{ name: "factory:explored" }], user: { login: BOT }, closed_at: null, ...over,
 });
@@ -86,21 +105,27 @@ function harness(options: { issues?: Issue[]; config?: Record<string, unknown> }
       cwd: path.join(dir, "work"),
       input,
       encoding: "utf8",
-      env: {
+      env: cleanEnv({
         PATH: `${path.join(dir, "bin")}${path.delimiter}${process.env.PATH}`,
         FAKE_GH_STATE: state, FAKE_GH_LOG: log, FAKE_GH_AUTHOR: BOT,
         FACTORY_CONFIG: config, GITHUB_REPOSITORY: REPO, GITHUB_STEP_SUMMARY: summary,
         FACTORY_DAILY_DATE: DATE, ...extraEnv,
-      },
+      }),
     });
     return {
       status: result.status, stdout: result.stdout, stderr: result.stderr,
       summary: existsSync(summary) ? readFileSync(summary, "utf8") : "",
     };
   };
+  /** Calls the fake `gh` directly, as the publisher would. */
+  const gh = (...args: string[]) => spawnSync(process.execPath, [path.join(dir, "bin/gh"), ...args], {
+    encoding: "utf8",
+    env: cleanEnv({ FAKE_GH_STATE: state, FAKE_GH_LOG: log, FAKE_GH_AUTHOR: BOT }),
+  });
   return {
     dir,
     run,
+    gh,
     calls: () => readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { argv: string[]; body?: Record<string, any> }),
     writes: () => readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
       .filter((c: { argv: string[] }) => c.argv.includes("--method")) as { argv: string[]; body: Record<string, any> }[],
@@ -354,4 +379,55 @@ test("an unknown publish mode is refused", () => {
   const out = h.run(FILE_ISSUE, ["--publish", "everywhere"], payload(result([])));
   assert.equal(out.status, 1);
   assert.match(out.stderr, /Invalid --publish/);
+});
+
+test("resolvePublishMode: an empty flag defers to dailyReview.publish, then digest", async () => {
+  const { resolvePublishMode } = await import("../scripts/daily-review/lib.mjs");
+  const config = { modules: { dailyReview: { publish: "issue" } } };
+  assert.equal(resolvePublishMode(undefined, {}, config), "issue");
+  assert.equal(resolvePublishMode("preview", {}, config), "preview");
+  assert.equal(resolvePublishMode(undefined, { FACTORY_DAILY_PUBLISH: "  " }, config), "issue");
+  assert.equal(resolvePublishMode(undefined, {}, undefined), "digest");
+  assert.throws(() => resolvePublishMode(undefined, {}, { modules: { dailyReview: { publish: "email" } } }), /Invalid --publish/);
+});
+
+test("a pull request authored by the orchestrator login with a finding marker does not suppress filing", () => {
+  const h = harness({ issues: [issue({ number: 1, pull_request: { url: "https://x/pull/1" }, body: marker("sec:src/f1.ts:x") })] });
+  const out = h.run(FILE_ISSUE, ["--publish", "issue"], payload(result([finding(1)])));
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(h.writes().length, 1);
+  assert.deepEqual(h.report().duplicates, []);
+});
+
+test("a tester finding with a repro but no acceptance test is deferred, not filed", () => {
+  const h = harness();
+  const tester = (findings: unknown[]) => result(findings, { expert: "tester" });
+  const out = h.run(FILE_ISSUE, ["--publish", "issue"], payload(tester([
+    finding(1), finding(2, { acceptance: ["A test that fails on the bug"] }),
+  ])));
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(h.writes().map((w) => w.body.title), ["[Tester] Finding 2"]);
+  assert.equal(h.report().deferred.length, 1);
+});
+
+test("the fake gh is as strict as gh: routes, flag values, methods and --slurp", () => {
+  const h = harness();
+  // A --jq value shaped like a route is not the route.
+  assert.equal(h.gh("api", "--jq", "repos/x/y", `repos/${REPO}/issues?state=all`).status, 0);
+  assert.equal(h.gh("api", "--method", "GET", "--jq", ".", `repos/${REPO}/issues?state=open`).stdout.trim(), "[]");
+  // Unknown flags, a second route and --slurp without --paginate are rejected.
+  assert.equal(h.gh("api", "--bogus", `repos/${REPO}/issues`).status, 1);
+  assert.equal(h.gh("api", `repos/${REPO}/issues`, `repos/${REPO}/labels`).status, 1);
+  assert.equal(h.gh("api", "--slurp", `repos/${REPO}/issues`).status, 1);
+  // Writes to anything but the issues routes fail, and so do other methods.
+  const body = path.join(h.dir, "body.json");
+  writeFileSync(body, JSON.stringify({ title: "t", body: "b", labels: [] }));
+  assert.equal(h.gh("api", "--method", "POST", `repos/${REPO}/labels`, "--input", body).status, 1);
+  assert.equal(h.gh("api", "--method", "POST", `repos/${REPO}/issues/1`, "--input", body).status, 1);
+  assert.equal(h.gh("api", "--method", "PATCH", `repos/${REPO}/issues`, "--input", body).status, 1);
+  assert.equal(h.gh("api", "--method", "DELETE", `repos/${REPO}/issues/1`).status, 1);
+  assert.equal(h.gh("api", "--method", "POST", `repos/other/repo/issues`, "--input", body).status, 1);
+  assert.equal(h.issues().length, 0, "a rejected write changes nothing");
+  assert.equal(h.gh("api", "--method", "POST", `repos/${REPO}/issues`, "--input", body).status, 0);
+  assert.equal(h.issues().length, 1);
 });

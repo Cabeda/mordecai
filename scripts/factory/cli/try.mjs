@@ -21,7 +21,7 @@ import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { normalizeConfig } from "../modules.mjs";
 import * as enrollment from "../onboarding/enrollment.mjs";
 import { GITHUB_WORKFLOW_PATH } from "../sync/generate.mjs";
-import { ADOPTION_BRANCH, INIT_MODULES } from "./init.mjs";
+import { ADOPTION_BRANCH, DetectionError, INIT_MODULES, detectRepository } from "./init.mjs";
 
 const WORKFLOW_FILE = GITHUB_WORKFLOW_PATH.split("/").at(-1);
 const JOBS = { pullRequestReview: "pull-request-review", dailyReview: "daily-review" };
@@ -77,13 +77,8 @@ function makePrompter(io) {
   };
 }
 
-function defaultRepository() {
-  try {
-    return JSON.parse(enrollment.gh(["repo", "view", "--json", "nameWithOwner"])).nameWithOwner;
-  } catch {
-    throw new UsageError("Could not detect the repository; pass --repo OWNER/REPO");
-  }
-}
+// Same detection and message as init; a failure is not a command-line mistake, so no usage block.
+const defaultRepository = () => detectRepository();
 
 /** Picks one of `items` (each `{ number, title }`) by `--pr`/`--issue` value or interactively. */
 async function choose({ items, wanted, noun, prompter, flag }) {
@@ -227,7 +222,7 @@ export async function main(argv, io = {}) {
   } catch (error) {
     err(`mordecai try: ${error instanceof Error ? error.message : String(error)}\n`);
     if (error instanceof UsageError) err(`\n${USAGE}`);
-    return error instanceof UsageError ? 2 : 1;
+    return error instanceof UsageError || error instanceof DetectionError ? 2 : 1;
   } finally {
     prompter.close();
   }

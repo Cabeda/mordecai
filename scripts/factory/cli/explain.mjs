@@ -7,19 +7,27 @@
  * tools, what it can publish and who merges. `explain()` is pure; `main()` does
  * the I/O.
  *
- * Exit codes: 0 ok, 64 usage error (unknown module or flag), 1 unreadable or
- * invalid configuration.
+ * It describes the repository it runs in: with no factory.yaml in the working
+ * directory (and FACTORY_CONFIG unset) it fails rather than describing
+ * Mordecai's own checkout.
+ *
+ * Exit codes: 0 ok, 2 no factory.yaml here, 64 usage error (unknown module or
+ * flag), 1 unreadable or invalid configuration.
  */
 import { readFileSync } from "node:fs";
 import { env } from "node:process";
+import { isAbsolute, relative } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { loadConfig } from "../config.mjs";
+import { findConfig, loadConfig, missingInstructionFiles, NoConfigError } from "../config.mjs";
 import { MODULE_NAMES } from "../modules.mjs";
+import { MODULE_WORKFLOWS } from "../sync/generate.mjs";
 import { REQUIRED_CHECKS } from "../automerge-eligibility.ts";
+import { DIGEST_LABEL, EXPLORED_LABEL } from "../../daily-review/labels.mjs";
 
 const EX_USAGE = 64;
+const EX_NO_CONFIG = 2;
 const READY_LABEL = "ready-for-agent";
-const DIGEST_LABEL = "factory:explored";
+const NOT_RUN = "(validated, not executed yet)";
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /** Environment variable behind each env-overridable dotted path. */
@@ -63,6 +71,15 @@ export function describeCron(expression) {
   const fields = String(expression).trim().split(/\s+/);
   if (fields.length !== 5) return `cron \`${expression}\``;
   const [minute, hour, dayOfMonth, month, dayOfWeek] = fields;
+  if (hour === "*" && dayOfMonth === "*" && month === "*" && dayOfWeek === "*") {
+    const step = /^\*\/(\d+)$/.exec(minute);
+    if (step) return `every ${step[1]} minutes`;
+    if (/^\d+(,\d+)*$/.test(minute)) {
+      const minutes = minute.split(",");
+      const last = minutes.pop();
+      return `at minute${minutes.length ? "s" : ""} ${minutes.length ? `${minutes.join(", ")} and ` : ""}${last} of every hour`;
+    }
+  }
   if (!/^\d+$/.test(minute) || !/^\d+$/.test(hour) || dayOfMonth !== "*" || month !== "*") {
     return `cron \`${expression}\``;
   }
@@ -94,10 +111,36 @@ function intakeWording(intake) {
   return `${base}; a maintainer applies the label, Mordecai never offers issues itself`;
 }
 
+const DIGEST_WORDING = `one digest issue per day titled "Mordecai daily review YYYY-MM-DD", labelled ${DIGEST_LABEL}, never queued for delivery`;
+
 function publishWording(publish) {
   if (publish === "preview") return "a job summary only; nothing is posted";
-  if (publish === "issue") return "one issue per finding, at most 5 per run, never queued for delivery";
-  return `one issue per run labelled ${DIGEST_LABEL}, never queued for delivery`;
+  if (publish === "issue") {
+    return `one issue per finding labelled ${EXPLORED_LABEL}, at most 5 per run, never queued for delivery, plus the digest issue labelled ${DIGEST_LABEL}`;
+  }
+  return DIGEST_WORDING;
+}
+
+/**
+ * Every schedule the module's generated workflows listen to, from the same
+ * table `mordecai sync` generates from, in words. Module-set crons take the
+ * module's own schedule and timezone. On GitLab only those exist.
+ */
+export function schedulesOf(name, view, forge = "github") {
+  const seen = new Set();
+  const found = [];
+  for (const definition of MODULE_WORKFLOWS[name] ?? []) {
+    for (const item of definition.on?.schedule ?? []) {
+      // GitLab has no fixed-cron jobs: only the module's own schedule exists there.
+      if (forge === "gitlab" && !item.module) continue;
+      const cron = item.module ? view.schedule : item.cron;
+      if (!cron || seen.has(cron)) continue;
+      seen.add(cron);
+      const timezone = item.module ? view.timezone : undefined;
+      found.push({ cron, timezone, text: `${describeCron(cron)}${timezone ? ` (${timezone})` : ""}` });
+    }
+  }
+  return found;
 }
 
 function sourceLabel(source, path) {
@@ -186,10 +229,15 @@ function moduleData(name, config, ctx, legacy) {
   const request = forge === "gitlab" ? "merge requests" : "pull requests";
   const identity = ctx.identity;
   const model = ctx.model;
+  const schedules = schedulesOf(name, view, forge);
+  const scheduleText = list(schedules.map((entry) => entry.text));
   if (name === "pullRequestReview") {
     return {
       ...common,
-      runsOn: `${request} opened, updated, reopened or marked ready, from branches in this repository (forks are skipped)`,
+      runsOn: `${request} opened, updated, reopened or marked ready, from branches in this repository (forks are skipped)${
+        schedules.length ? `; also ${scheduleText}, to catch missed events` : ""
+      }`,
+      schedules: schedules.map(({ cron, timezone }) => ({ cron, timezone })),
       identity,
       model,
       skills: [...view.skills],
@@ -203,7 +251,8 @@ function moduleData(name, config, ctx, legacy) {
     const { experts, tools } = expertsOf(config);
     return {
       ...common,
-      runsOn: `${describeCron(view.schedule)} (${view.timezone}), or on demand`,
+      runsOn: `${scheduleText}, or on demand`,
+      schedules: schedules.map(({ cron, timezone }) => ({ cron, timezone })),
       schedule: view.schedule,
       timezone: view.timezone,
       identity,
@@ -219,7 +268,8 @@ function moduleData(name, config, ctx, legacy) {
     const checks = [...new Set([...REQUIRED_CHECKS, ...view.requiredChecks])];
     return {
       ...common,
-      runsOn: intakeWording(view.intake),
+      runsOn: `${intakeWording(view.intake)}; background passes ${scheduleText}`,
+      schedules: schedules.map(({ cron, timezone }) => ({ cron, timezone })),
       intake: view.intake,
       identity,
       model,
@@ -235,7 +285,8 @@ function moduleData(name, config, ctx, legacy) {
   }
   return {
     ...common,
-    runsOn: view.url ? `health URL ${view.url} every 5 minutes` : "no health URL configured; nothing is probed",
+    runsOn: view.url ? `health URL ${view.url} ${scheduleText}` : "no health URL configured; nothing is probed",
+    schedules: schedules.map(({ cron, timezone }) => ({ cron, timezone })),
     url: view.url,
     apps: [...view.apps],
     recovery: view.recovery,
@@ -270,6 +321,7 @@ function buildReport(config, options) {
     configVersion: legacy ? null : config.version,
     legacy,
     header: header(options.release ?? "unknown", legacy),
+    ...(options.configPath ? { configPath: options.configPath } : {}),
     modules,
   };
 }
@@ -316,10 +368,13 @@ function renderModule(name, data) {
     lines.push(...row("Experts", list(data.experts.map((expert) => expert.name))));
     for (const expert of data.experts.filter((entry) => entry.source === "custom")) {
       const tools = expert.tools.length ? `; tools: ${list(expert.tools.map((tool) => tool.name))}` : "";
-      lines.push(...row("", `${expert.name}: custom, instructions ${expert.instructions}${tools}`));
+      lines.push(...row("", `${expert.name}: custom, instructions ${expert.instructions}${tools} ${NOT_RUN}`));
     }
     for (const tool of data.tools) {
-      lines.push(...row("Tool", `${tool.name}: ${tool.type}, host ${tool.host ?? "unknown"}, token from secret ${tool.secret ?? "unknown"}`));
+      lines.push(...row("Tool", `${tool.name}: ${tool.type}, host ${tool.host ?? "unknown"}, token from secret ${tool.secret ?? "unknown"} ${NOT_RUN}`));
+    }
+    if (data.tools.length > 0 || data.experts.some((expert) => expert.source === "custom")) {
+      lines.push(...row("Note", "Custom experts and tools are validated but not run in this release."));
     }
   }
   if (data.recovery) lines.push(...row("Recovery", data.recovery));
@@ -353,7 +408,7 @@ function renderTable(name, rows) {
 /**
  * Pure: the explanation of one loaded config.
  * @param {any} config            result of loadConfig
- * @param {{ module?: string, json?: boolean, release?: string, appId?: string|number, appSlug?: string, forge?: string }} [options]
+ * @param {{ module?: string, json?: boolean, release?: string, configPath?: string, appId?: string|number, appSlug?: string, forge?: string }} [options]
  * @returns {string}
  */
 export function explain(config, options = {}) {
@@ -369,7 +424,7 @@ export function explain(config, options = {}) {
     }
     return `${JSON.stringify(report, null, 2)}\n`;
   }
-  const lines = [report.header, ""];
+  const lines = [report.header, ...(options.configPath ? [`Config: ${options.configPath}`] : []), ""];
   for (const name of MODULE_NAMES) {
     lines.push(...renderModule(name, report.modules[name]));
   }
@@ -409,6 +464,12 @@ function releaseVersion() {
   return `v${JSON.parse(readFileSync(file, "utf8")).version}`;
 }
 
+/** Relative to the working directory when the file is inside it. */
+function displayPath(file, cwd) {
+  const rel = relative(cwd, file);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) ? rel : file;
+}
+
 /** @param {string[]} argv @returns {Promise<number>} exit code */
 export async function main(argv = []) {
   const parsed = parseArgs(argv);
@@ -429,14 +490,23 @@ export async function main(argv = []) {
     process.stderr.write(`Unknown forge "${options.forge}". Forges: github, gitlab\n`);
     return EX_USAGE;
   }
+  const cwd = process.cwd();
   let config;
+  let configPath;
   try {
-    config = loadConfig(undefined, env);
+    const found = findConfig(undefined, env, { cwdOnly: true, cwd });
+    config = loadConfig(found, env);
+    configPath = displayPath(found, cwd);
   } catch (error) {
+    if (error instanceof NoConfigError) {
+      process.stderr.write(`${error.message}\n`);
+      return EX_NO_CONFIG;
+    }
     process.stderr.write(`Cannot read factory.yaml: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
   }
-  process.stdout.write(explain(config, { ...options, release: releaseVersion() }));
+  for (const message of missingInstructionFiles(config, cwd)) process.stderr.write(`warning: ${message}\n`);
+  process.stdout.write(explain(config, { ...options, release: releaseVersion(), configPath }));
   return 0;
 }
 

@@ -28,10 +28,36 @@ if (command === "repo" && sub === "view") {
 } else if (command === "repo" && sub === "clone") {
   execFileSync("git", ["clone", "--quiet", state.remote, argv[3], ...argv.slice(argv.indexOf("--") + 1)], { stdio: "ignore" });
 } else if (command === "api") {
-  const method = flag("--method") ?? "GET";
-  const full = argv.find((arg) => /^(repos\/|user$)/.test(arg)) ?? fail("fake gh: api path missing");
-  const [path, query = ""] = full.split("?");
-  const wrap = (list) => print(argv.includes("--slurp") ? [list] : list);
+  // Parse like gh: flags that take a value swallow it; unknown flags are errors.
+  const WITH_VALUE = new Set(["--method", "-X", "--input", "--jq", "-q", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--hostname", "--cache", "-t", "--template"]);
+  const BOOLEAN = new Set(["--paginate", "--slurp", "--silent", "-i", "--include", "--verbose"]);
+  const positional = [];
+  let method = "GET";
+  for (let at = 1; at < argv.length; at += 1) {
+    const arg = argv[at];
+    if (WITH_VALUE.has(arg)) { if (arg === "--method" || arg === "-X") method = argv[at + 1]; at += 1; }
+    else if (BOOLEAN.has(arg)) continue;
+    else if (arg.startsWith("-")) fail(`unknown flag: ${arg}`);
+    else positional.push(arg);
+  }
+  if (argv.includes("--slurp") && !argv.includes("--paginate")) fail("the `--paginate` option is required when using `--slurp`");
+  if (positional.length !== 1 || !/^(repos\/|user$)/.test(positional[0])) fail(`fake gh: api needs exactly one repos/ or user path, got ${JSON.stringify(positional)}`);
+  const [path, query = ""] = positional[0].split("?");
+  const params = new URLSearchParams(query);
+  // Paginated reads: per_page/page as GitHub does (default 30). Without --paginate
+  // gh returns the one page asked for; with it, every page; --slurp wraps the pages in an array.
+  const wrap = (list) => {
+    const per = Number(params.get("per_page") ?? 30);
+    const first = Number(params.get("page") ?? 1);
+    const pages = [];
+    for (let page = first; ; page += 1) {
+      const chunk = list.slice((page - 1) * per, page * per);
+      pages.push(chunk);
+      if (!argv.includes("--paginate") || chunk.length < per) break;
+    }
+    if (argv.includes("--slurp")) print(pages);
+    else for (const chunk of pages) print(chunk);
+  };
   let match;
   if (path === "user") print(state.user);
   else if (path === `repos/${repo}`) print(state.repoInfo);

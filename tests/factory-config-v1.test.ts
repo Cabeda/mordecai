@@ -14,6 +14,7 @@ import {
 import { BUILTIN_EXPERTS, RELEASE_DEFAULTS, ROLE_NAMES } from "../scripts/factory/release-defaults.mjs";
 import { permissionExceeds } from "../scripts/factory/role-permissions.mjs";
 import { ConfigError, readConfig } from "../factory-kit/src/config.ts";
+import { cleanEnv } from "./fixtures/clean-env.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const at = (path: string) => join(ROOT, path);
@@ -186,6 +187,35 @@ test("a legacy file gets a modules view of what it effectively enables", () => {
   assert.equal(root.modules.delivery.merge, "manual");
   assert.equal(root.modules.operations.enabled, false);
   assert.deepEqual(legacyModules({ roles: {} }).pullRequestReview, { enabled: false, skills: [] });
+});
+
+test("version: 0 loads as the legacy shape, exactly like a file with no version", () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-v0-"));
+  try {
+    const body = readFileSync(at("factory.yaml"), "utf8").replace(/^version:.*\n/m, "");
+    writeFileSync(join(dir, "plain.yaml"), body);
+    writeFileSync(join(dir, "zero.yaml"), `version: 0\n${body}`);
+    const { version: a, modules: ma, ...plain } = load(join(dir, "plain.yaml"));
+    const { version: b, modules: mb, ...zero } = load(join(dir, "zero.yaml"));
+    assert.deepEqual(zero, plain);
+    assert.deepEqual(mb, ma);
+    assert.equal(a, 0);
+    assert.equal(b, 0);
+    // version: 1 with legacy keys stays an error.
+    writeFileSync(join(dir, "one.yaml"), `version: 1\n${body}`);
+    assert.throws(() => load(join(dir, "one.yaml")), /legacy key/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("unknown keys suggest a close allowed key (edit distance 2), and only then", () => {
+  const near = issuesOf(v1({ modules: { delivery: { merg: "manual" } } }));
+  assert.match(near.find((i: any) => i.path === "modules.delivery.merg")!.message, /did you mean "merge"\?/);
+  const top = issuesOf(v1({ modulez: {} }));
+  assert.match(top.find((i: any) => i.path === "modulez")!.message, /did you mean "modules"\?/);
+  const far = issuesOf(v1({ modules: { delivery: { zzzzzzzz: 1 } } }));
+  assert.doesNotMatch(far.find((i: any) => i.path === "modules.delivery.zzzzzzzz")!.message, /did you mean/);
 });
 
 test("an unsupported version is an error, not a legacy file", () => {
@@ -451,6 +481,21 @@ test("operations needs an https health URL when enabled", () => {
   assert.deepEqual(issuesOf(v1({ modules: {} })), []);
 });
 
+test("an override equal to the granted level is accepted and changes nothing; a higher one still fails", () => {
+  const modules = { pullRequestReview: {}, delivery: {} };
+  const base = normalizeConfig(v1({ modules }));
+  for (const role of ROLE_NAMES) {
+    for (const [scope, granted] of Object.entries(base.roles[role].permissions as Record<string, string>)) {
+      const same = v1({ modules, overrides: { roles: { [role]: { permissions: { [scope]: granted } } } } });
+      assert.deepEqual(issuesOf(same), [], `${role}.${scope}=${granted}`);
+      assert.deepEqual(permissionsOf(normalizeConfig(same)), permissionsOf(base), `${role}.${scope}=${granted}`);
+    }
+  }
+  assert.equal(base.roles.reviewer.permissions.contents, "read");
+  expectIssue(v1({ modules, overrides: { roles: { reviewer: { permissions: { contents: "write" } } } } }),
+    "overrides.roles.reviewer.permissions.contents", /cannot raise/);
+});
+
 test("overrides can only lower role permissions or add a scope no release profile carries", () => {
   const roleOverride = (role: string, permissions: Record<string, unknown>, modules: Record<string, unknown> = { pullRequestReview: {}, delivery: {} }) =>
     v1({ modules, overrides: { roles: { [role]: { permissions } } } });
@@ -504,10 +549,9 @@ test("applyFactoryEnvOverrides without a sources map leaves legacy configs untou
 });
 
 test("scripts/smoke-config.mjs passes for every legacy and v1 example", () => {
-  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("FACTORY_")));
   for (const file of [...LEGACY_FILES, ...V1_EXAMPLES]) {
     const run = spawnSync(process.execPath, [at("scripts/smoke-config.mjs")], {
-      cwd: ROOT, encoding: "utf8", env: { ...environment, FACTORY_CONFIG: file },
+      cwd: ROOT, encoding: "utf8", env: cleanEnv({ FACTORY_CONFIG: file }),
     });
     assert.equal(run.status, 0, `${file}\n${run.stderr}`);
     const out = JSON.parse(run.stdout);
@@ -544,7 +588,7 @@ test("the JSON Schema accepts exactly the keys the validator accepts", () => {
 
 test("factory-kit's validator is the runtime validator, and its CLI keeps its exit codes", () => {
   const cli = at("factory-kit/src/cli.ts");
-  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: ROOT, encoding: "utf8" });
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: ROOT, encoding: "utf8", env: cleanEnv() });
   for (const file of V1_EXAMPLES) {
     const ok = run("validate", "--config", file);
     assert.equal(ok.status, 0, ok.stderr);

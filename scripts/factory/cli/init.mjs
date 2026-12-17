@@ -67,6 +67,9 @@ const USAGE = `Usage: mordecai init [options]
 
 class UsageError extends Error {}
 
+/** A failure that is not a mistake in the command line: the message is shown, the usage block is not. */
+export class DetectionError extends UsageError {}
+
 export function parseInitArgs(argv) {
   let parsed;
   try {
@@ -182,7 +185,7 @@ export function adoptionBody(plan, explainText, checks) {
     else lines.push("no CI checks found — configure them before enabling delivery");
     lines.push("");
   }
-  lines.push("### After merging", "", `Run \`mordecai try --module ${plan.modules[0]}\` to see Mordecai work on your repository.`);
+  lines.push("### After merging", "", `Run \`mordecai try --repo ${plan.repo}\` to see Mordecai work on your repository.`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -220,12 +223,39 @@ function makePrompter(io) {
   };
 }
 
-function defaultRepository() {
+function gitOrigin() {
   try {
-    return JSON.parse(enrollment.gh(["repo", "view", "--json", "nameWithOwner"])).nameWithOwner;
+    return execFileSync("git", ["remote", "get-url", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 }).trim();
   } catch {
-    throw new UsageError("Could not detect the repository; pass --repo OWNER/REPO");
+    return "";
   }
+}
+
+/** owner/repo of a github.com remote URL (https, ssh or scp-like), else undefined. */
+export function githubRepoFromRemote(url) {
+  const match = /^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|git@)github\.com[/:]([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(String(url).trim());
+  return match ? `${match[1]}/${match[2]}` : undefined;
+}
+
+/**
+ * The repository to act on: what `gh repo view` reports, else the github.com
+ * `origin` remote. A failure says why `gh` failed, not just that it did.
+ */
+export function detectRepository({ gh = enrollment.gh, origin = gitOrigin } = {}) {
+  let reason;
+  try {
+    return JSON.parse(gh(["repo", "view", "--json", "nameWithOwner"])).nameWithOwner;
+  } catch (error) {
+    reason = error instanceof Error ? error.message : String(error);
+  }
+  const fromRemote = githubRepoFromRemote(origin());
+  if (fromRemote) return fromRemote;
+  const auth = /auth login|not logged in|authentication/i.test(reason) ? " Run gh auth login." : "";
+  throw new DetectionError(`Could not detect the repository (${reason}).${auth} Or pass --repo OWNER/REPO.`);
+}
+
+function defaultRepository() {
+  return detectRepository();
 }
 
 /** The commit a release tag points at; a read-only `git ls-remote`. */
@@ -486,7 +516,7 @@ export async function main(argv, io = {}) {
     return 0;
   } catch (error) {
     err(`mordecai init: ${error instanceof Error ? error.message : String(error)}\n`);
-    if (error instanceof UsageError) err(`\n${USAGE}`);
+    if (error instanceof UsageError && !(error instanceof DetectionError)) err(`\n${USAGE}`);
     return error instanceof UsageError ? 2 : 1;
   } finally {
     prompter.close();

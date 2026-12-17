@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import { loadConfig } from "../scripts/factory/config.mjs";
 import { describeCron, explain } from "../scripts/factory/cli/explain.mjs";
+import { githubWorkflow, MODULE_WORKFLOWS } from "../scripts/factory/sync/generate.mjs";
+import { DIGEST_LABEL, EXPLORED_LABEL } from "../scripts/daily-review/labels.mjs";
+import * as publisher from "../scripts/daily-review/lib.mjs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { cleanEnv } from "./fixtures/clean-env.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const GOLDEN = join(ROOT, "tests/fixtures/explain");
@@ -101,7 +107,51 @@ describe("mordecai explain", () => {
     assert.equal(describeCron("17 7 * * *"), "every day at 07:17");
     assert.equal(describeCron("0 8 * * 1-5"), "Monday to Friday at 08:00");
     assert.equal(describeCron("0 8 * * 1,3"), "Monday, Wednesday at 08:00");
-    assert.equal(describeCron("*/5 * * * *"), "cron `*/5 * * * *`");
+    assert.equal(describeCron("*/5 * * * *"), "every 5 minutes");
+    assert.equal(describeCron("7,37 * * * *"), "at minutes 7 and 37 of every hour");
+    assert.equal(describeCron("0 8 1 * *"), "cron `0 8 1 * *`");
+  });
+  it("mentions every schedule the generated workflow listens to", () => {
+    const config = loadConfig(FULL, {});
+    const text = explain(config, { release: RELEASE }).replace(/\s+/g, " ");
+    const generated = githubWorkflow(config.modules, { sha: "a".repeat(40), tag: RELEASE });
+    let checked = 0;
+    for (const [name, definitions] of Object.entries(MODULE_WORKFLOWS) as [string, any[]][]) {
+      assert.equal(config.modules[name].enabled, true, `${name} must be enabled in the fixture`);
+      for (const definition of definitions) {
+        for (const item of definition.on.schedule ?? []) {
+          const cron = item.cron ?? config.modules[name].schedule;
+          assert.ok(generated.includes(`cron: "${cron}"`), `${name}: ${cron} is not in the generated workflow`);
+          assert.ok(text.includes(describeCron(cron)), `${name}: explain does not mention ${cron} (${describeCron(cron)})`);
+          checked += 1;
+        }
+      }
+    }
+    assert.ok(checked >= 8, "the table must have schedules to check");
+    assert.match(text, /pullRequestReview enabled Runs on .*also every 30 minutes, to catch missed events/);
+  });
+  it("names the digest and finding labels from the publisher's constants", () => {
+    const dir = mkdtempSync(join(tmpdir(), "explain-labels-"));
+    try {
+      const file = join(dir, "factory.yaml");
+      writeFileSync(file, readFileSync(FULL, "utf8").replace("publish: issue ", "publish: digest "));
+      const digest = explain(loadConfig(file, {}), { release: RELEASE, module: "dailyReview" }).replace(/\s+/g, " ");
+      assert.ok(digest.includes(
+        `one digest issue per day titled "Mordecai daily review YYYY-MM-DD", labelled ${DIGEST_LABEL}, never queued for delivery`));
+      const issue = explain(loadConfig(FULL, {}), { release: RELEASE, module: "dailyReview" }).replace(/\s+/g, " ");
+      assert.ok(issue.includes(`one issue per finding labelled ${EXPLORED_LABEL}, at most 5 per run, never queued for delivery`));
+      assert.ok(issue.includes(`digest issue labelled ${DIGEST_LABEL}`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    assert.equal(publisher.DIGEST_LABEL, DIGEST_LABEL);
+    assert.equal(publisher.EXPLORED_LABEL, EXPLORED_LABEL);
+  });
+  it("marks custom experts and tools as validated but not executed", () => {
+    const text = render(FULL).replace(/\s+/g, " ");
+    assert.equal(text.match(/\(validated, not executed yet\)/g)?.length, 2);
+    assert.equal(text.match(/Custom experts and tools are validated but not run in this release\./g)?.length, 1);
+    assert.doesNotMatch(render(REVIEW_ONLY), /validated/);
   });
 });
 
@@ -109,13 +159,46 @@ describe("mordecai explain CLI", () => {
   const run = (args: string[], config = REVIEW_ONLY) =>
     spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs"), ...args], {
       encoding: "utf8",
-      env: { PATH: process.env.PATH ?? "", FACTORY_CONFIG: config },
+      env: cleanEnv({ FACTORY_CONFIG: config }),
     });
 
   it("reads FACTORY_CONFIG and exits 0", () => {
     const result = run([]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /^Mordecai v\d+\.\d+\.\d+ · factory\.yaml v1\n/);
+  });
+  it("fails with exit 2 when there is no factory.yaml here, never describing Mordecai's own", () => {
+    const dir = mkdtempSync(join(tmpdir(), "explain-empty-"));
+    try {
+      const result = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], {
+        encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }),
+      });
+      assert.equal(result.status, 2);
+      assert.equal(result.stderr, `No factory.yaml in ${realpathSync(dir)}. Run \`mordecai init --module pullRequestReview\` to start, or set FACTORY_CONFIG.\n`);
+      assert.equal(result.stdout, "");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("prints the resolved config path, relative to the working directory, and warns about missing instructions", () => {
+    const dir = mkdtempSync(join(tmpdir(), "explain-here-"));
+    try {
+      writeFileSync(join(dir, "factory.yaml"), readFileSync(FULL, "utf8"));
+      const result = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], {
+        encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }),
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /^Mordecai v[\d.]+ · factory\.yaml v1\nConfig: factory\.yaml\n/);
+      assert.equal(result.stderr, "warning: experts.architecture.instructions: .github/mordecai/architecture.md does not exist; create it or correct the path\n");
+      mkdirSync(join(dir, ".github/mordecai"), { recursive: true });
+      writeFileSync(join(dir, ".github/mordecai/architecture.md"), "# architecture\n");
+      const again = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], {
+        encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }),
+      });
+      assert.equal(again.stderr, "");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it("exits 64 and lists the modules for an unknown module", () => {
     const result = run(["--module", "nope"]);

@@ -22,12 +22,15 @@ import {
   DEFAULT_REPOSITORY,
   GITHUB_WORKFLOW_PATH,
   GITLAB_CI_PATH,
+  MODULE_WORKFLOWS,
   githubWorkflowReport,
   gitlabCi,
   gitlabScheduleCommands,
   gitlabSchedules,
 } from "./generate.mjs";
+import { loadConfig, missingInstructionFiles } from "../config.mjs";
 import { applyPlan, createGitSource, planMigration, renderPlan } from "./migrate.mjs";
+
 
 const USAGE = `Usage: mordecai sync [options]
 
@@ -38,15 +41,16 @@ const USAGE = `Usage: mordecai sync [options]
   --sha SHA                 use this commit for the pin instead of resolving a tag (offline)
   --ci-workflow NAME        name of your CI workflow, for the delivery heartbeat (repeatable)
   --release-workflow NAME   name of your release workflow, for operations (repeatable)
+  --runtime PATH            a Mordecai checkout: tags (--upgrade, --from) resolve there before the network
+  --force                   write mordecai.yml even though copied factory-*.yml workflows exist
   --migrate                 plan the move from copied factory-*.yml workflows
     --apply                 with --migrate: write the caller and delete identical copies
-    --runtime PATH          with --migrate: a Mordecai checkout to read the pinned files from
     --from TAG|SHA          with --migrate: the Mordecai ref the copies were taken from (default: the pin)
 `;
 
 const SHA = /^[0-9a-f]{40}$/;
 const TAG = /^[A-Za-z0-9._-]+$/;
-const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--help"]);
+const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--force", "--help"]);
 const VALUE_FLAGS = new Set(["--forge", "--upgrade", "--sha", "--runtime", "--from", "--ci-workflow", "--release-workflow"]);
 
 class UsageError extends Error {}
@@ -74,7 +78,7 @@ export function parseArgs(argv) {
   if (options.apply && !options.migrate) {
     throw new UsageError("--apply only exists with --migrate. GitLab pipeline schedules are not created by sync; run the printed glab commands yourself.");
   }
-  if ((options.runtime || options.from) && !options.migrate) throw new UsageError("--runtime and --from only apply with --migrate");
+  if (options.from && !options.migrate) throw new UsageError("--from only applies with --migrate");
   if (options.check && options.migrate) throw new UsageError("--check cannot be combined with --migrate");
   if (options.upgrade !== undefined && options.migrate) throw new UsageError("--upgrade cannot be combined with --migrate");
   return options;
@@ -90,8 +94,17 @@ function packageTag() {
   return `v${manifest.version}`;
 }
 
-/** Commit that `tag` points at: the peeled tag object first, then the ref itself. */
-function resolveTag(git, repository, tag) {
+/**
+ * Commit that `tag` points at. A `--runtime` checkout answers first, so a tag
+ * the user already has never needs the network; then the peeled tag object on
+ * the remote, then the ref itself.
+ */
+function resolveTag(git, repository, tag, runtime) {
+  if (runtime) {
+    const local = git(["-C", runtime, "rev-parse", "--verify", `refs/tags/${tag}^{commit}`]);
+    const sha = local.stdout.trim();
+    if (local.status === 0 && SHA.test(sha)) return sha;
+  }
   const url = `https://github.com/${repository}`;
   for (const ref of [`refs/tags/${tag}^{}`, `refs/tags/${tag}`]) {
     const result = git(["ls-remote", url, ref]);
@@ -130,11 +143,11 @@ export function readExisting(text, forge) {
 function resolvePin(options, existing, git, io) {
   const repository = existing.repository ?? DEFAULT_REPOSITORY;
   if (options.upgrade) {
-    return { ...existing, tag: options.upgrade, sha: options.sha ?? resolveTag(git, repository, options.upgrade) };
+    return { ...existing, tag: options.upgrade, sha: options.sha ?? resolveTag(git, repository, options.upgrade, options.runtime) };
   }
   if (existing.sha) return { ...existing, sha: options.sha ?? existing.sha };
   const tag = (io.packageTag ?? packageTag)();
-  return { ...existing, tag, sha: options.sha ?? resolveTag(git, repository, tag) };
+  return { ...existing, tag, sha: options.sha ?? resolveTag(git, repository, tag, options.runtime) };
 }
 
 function detectForge(git, cwd) {
@@ -142,11 +155,19 @@ function detectForge(git, cwd) {
   return remote.status === 0 && /gitlab/i.test(remote.stdout) ? "gitlab" : "github";
 }
 
-async function loadModules(io, cwd) {
-  const load = io.loadConfig ?? (await import("../config.mjs")).loadConfig;
+/** Never falls back to the Mordecai checkout's own factory.yaml: a missing file is an error. */
+async function loadModules(io, cwd, err) {
+  const load = io.loadConfig ?? ((dir) => loadConfig(undefined, process.env, { cwdOnly: true, cwd: dir }));
   const config = load(cwd);
   if (!config?.modules) throw new Error("factory.yaml did not produce config.modules; update Mordecai (config loader without module support)");
+  for (const message of missingInstructionFiles(config, cwd)) err(`warning: ${message}\n`);
   return config.modules;
+}
+
+/** Copied `factory-*.yml` workflows (any a module's caller would replace) in the repository. */
+function copiedWorkflows(cwd) {
+  const names = new Set(Object.values(MODULE_WORKFLOWS).flatMap((definitions) => definitions.map((definition) => definition.file)));
+  return [...names].filter((name) => existsSync(join(cwd, ".github/workflows", name))).sort();
 }
 
 function readIfExists(path) {
@@ -167,7 +188,17 @@ export async function main(argv, io = {}) {
     }
     const forge = options.forge ?? detectForge(git, cwd);
     if (options.migrate && forge !== "github") throw new UsageError("--migrate only applies to GitHub workflows");
-    const modules = await loadModules(io, cwd);
+    const modules = await loadModules(io, cwd, err);
+    if (forge === "github" && !options.migrate) {
+      const copies = copiedWorkflows(cwd);
+      if (copies.length > 0) {
+        const message =
+          `Found copied Mordecai workflows (${copies.join(", ")}). Writing mordecai.yml next to them would run reviews and delivery twice. ` +
+          "Run `mordecai sync --migrate` to replace them, or pass --force.";
+        if (!options.force && !options.check && !options.dryRun) throw new Error(message);
+        if (!options.force) err(`warning: ${message}\n`);
+      }
+    }
     const path = forge === "github" ? GITHUB_WORKFLOW_PATH : GITLAB_CI_PATH;
     const file = join(cwd, path);
     const current = readIfExists(file);
@@ -207,6 +238,8 @@ export async function main(argv, io = {}) {
         out(`${path} is up to date.\n`);
       }
     } else if (options.dryRun) {
+      const state = current === null ? "created" : diff ? "updated" : "unchanged";
+      out(`mordecai sync (dry run): ${path} would be ${state}. Nothing was written.\n`);
       out(diff || `${path} is up to date.\n`);
     } else if (diff) {
       mkdirSync(dirname(file), { recursive: true });
@@ -241,7 +274,7 @@ function printGitlabNotes({ modules, cwd, out }) {
 
 async function migrate({ options, io, cwd, out, git, modules, pin, generated }) {
   const from = options.from ?? pin.sha;
-  const sha = SHA.test(from) ? from : resolveTag(git, pin.repository ?? DEFAULT_REPOSITORY, from);
+  const sha = SHA.test(from) ? from : resolveTag(git, pin.repository ?? DEFAULT_REPOSITORY, from, options.runtime);
   const source =
     io.migrateSource ??
     createGitSource({ runtime: options.runtime, repository: pin.repository ?? DEFAULT_REPOSITORY, sha, run: io.run });

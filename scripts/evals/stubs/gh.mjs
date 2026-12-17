@@ -9,7 +9,7 @@
  * entrypoint that starts making a new call fails the journey instead of
  * passing silently:
  *
- *   gh pr view N --repo R --json ...          the `pr` object of the state
+ *   gh pr view N --repo R --json F,...        those fields of the `pr` object of the state (R must be state.repo)
  *   gh pr diff N --repo R                     state.diff
  *   gh pr comment N --repo R --body TEXT      appends a comment by state.commentAuthor
  *   gh api --method POST repos/R/check-runs -f k=v ...   records a check run
@@ -56,7 +56,28 @@ const now = () => new Date(Date.UTC(2026, 11, 17, 10, 0, state.tick = (state.tic
 
 const [group, action] = positional;
 if (group === "pr" && action === "view") {
-  out(state.pr);
+  // Like gh: --repo must name the repository the state describes, and --json
+  // projects the pull request onto the fields asked for (an unknown field is an error).
+  const number = positional[2];
+  if (!/^\d+$/.test(number ?? "")) {
+    console.error(`stub gh: pr view needs a pull request number, got ${JSON.stringify(number)}`);
+    process.exit(1);
+  }
+  if (state.repo !== undefined && options["--repo"] !== state.repo) {
+    console.error(`stub gh: pr view --repo ${options["--repo"]} does not match ${state.repo}`);
+    process.exit(1);
+  }
+  if (typeof options["--json"] !== "string" || options["--json"] === "") {
+    console.error("stub gh: pr view needs --json FIELDS");
+    process.exit(1);
+  }
+  const wanted = options["--json"].split(",");
+  const unknown = wanted.filter((field) => !Object.hasOwn(state.pr, field));
+  if (unknown.length) {
+    console.error(`stub gh: Unknown JSON field: ${unknown.map((field) => JSON.stringify(field)).join(", ")}`);
+    process.exit(1);
+  }
+  out(Object.fromEntries(wanted.map((field) => [field, state.pr[field]])));
 } else if (group === "pr" && action === "diff") {
   process.stdout.write(state.diff ?? "");
 } else if (group === "pr" && action === "comment") {

@@ -84,6 +84,29 @@ class Issues {
   }
 }
 
+/** Edit distance, for "did you mean" on unknown keys. */
+function distance(a, b) {
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      row[j] = Math.min(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    previous = row;
+  }
+  return previous[b.length];
+}
+
+/** ` did you mean "x"?` when an allowed key is within edit distance 2 of `key`. */
+function didYouMean(key, allowed) {
+  let best;
+  for (const candidate of allowed) {
+    const d = distance(key, candidate);
+    if (d <= 2 && (best === undefined || d < best.d)) best = { d, candidate };
+  }
+  return best ? `; did you mean "${best.candidate}"?` : "";
+}
+
 const EMPTY = "has no value; write {} for the release defaults (or remove the key)";
 
 /** A map-valued key. `null` (a key with nothing after it) is an error that says to write `{}`. */
@@ -98,7 +121,7 @@ function mapAt(value, path, issues, allowed, emptyMessage = EMPTY) {
   }
   if (allowed) {
     for (const key of Object.keys(value)) {
-      if (!allowed.includes(key)) issues.add(join(path, key), `unknown key (allowed: ${allowed.join(", ")})`);
+      if (!allowed.includes(key)) issues.add(join(path, key), `unknown key (allowed: ${allowed.join(", ")})${didYouMean(key, allowed)}`);
     }
   }
   return value;
@@ -345,7 +368,7 @@ function compile(raw, defaults) {
   for (const key of Object.keys(top)) {
     if (V1_KEYS.top.includes(key)) continue;
     const hint = LEGACY_KEY_HINTS[key];
-    issues.add(key, hint ? `legacy key, not valid in version 1 (${hint})` : `unknown key (allowed: ${V1_KEYS.top.join(", ")})`);
+    issues.add(key, hint ? `legacy key, not valid in version 1 (${hint})` : `unknown key (allowed: ${V1_KEYS.top.join(", ")})${didYouMean(key, V1_KEYS.top)}`);
   }
 
   let owner;

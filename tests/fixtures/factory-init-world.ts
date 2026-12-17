@@ -6,12 +6,13 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cleanEnv, scrubProcessEnv } from "./clean-env.ts";
 
 export const REPO = "acme/widgets";
 export const SHA = "d".repeat(40);
 
 const stub = fileURLToPath(new URL("./factory-init-gh.mjs", import.meta.url));
-const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" };
+const gitEnv = { ...cleanEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" };
 
 export function git(cwd: string, ...args: string[]) {
   return execFileSync("git", args, { cwd, encoding: "utf8", env: gitEnv }).trim();
@@ -54,6 +55,7 @@ export function createWorld(overrides: Record<string, unknown> = {}) {
   };
   writeFileSync(stateFile, JSON.stringify(state));
 
+  const restoreEnv = scrubProcessEnv();
   const saved = { PATH: process.env.PATH, state: process.env.FAKE_GH_STATE, log: process.env.FAKE_GH_LOG };
   process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
   process.env.FAKE_GH_STATE = stateFile;
@@ -80,6 +82,7 @@ export function createWorld(overrides: Record<string, unknown> = {}) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+      restoreEnv();
       rmSync(dir, { recursive: true, force: true });
     },
   };

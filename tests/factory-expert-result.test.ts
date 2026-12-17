@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   EXPERT_RESULT_LIMITS, EXPERT_RESULT_SCHEMA, fromLegacyDailyFinding, legacyDailyToResults, parseExpertResults,
-  sanitizeText, validateExpertResult,
+  sanitizeLine, sanitizeText, validateExpertResult,
 } from "../scripts/factory/expert-result.mjs";
 
 const finding = (over: Record<string, unknown> = {}) => ({
@@ -111,6 +111,33 @@ test("sanitizeText strips factory markers and any other HTML comment", () => {
   assert.doesNotMatch(sanitizeText("<!-\u0000- factory:x -->", 100), /<!--/);
   // An unterminated comment cannot swallow the text that follows it.
   assert.doesNotMatch(sanitizeText("<!-- factory:x never closed", 100), /<!--/);
+});
+
+test("sanitizeText removes comments until none are left, whatever the splicing", () => {
+  assert.equal(sanitizeText("<!<!----", 100), "");
+  assert.equal(sanitizeText("x<!<!----y", 100), "xy");
+  // Deterministic fuzz (mulberry32): no input over this alphabet may leave an opener behind.
+  let seed = 0x9e3779b9;
+  const next = () => {
+    seed = (seed + 0x6d2b79f5) >>> 0;
+    let t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const alphabet = ["<", "!", "-", ">", " ", "a"];
+  for (let i = 0; i < 2000; i += 1) {
+    const length = 1 + Math.floor(next() * 24);
+    let input = "";
+    for (let j = 0; j < length; j += 1) input += alphabet[Math.floor(next() * alphabet.length)];
+    assert.doesNotMatch(sanitizeText(input, 200), /<!--/, JSON.stringify(input));
+  }
+});
+
+test("sanitizeText and sanitizeLine neutralize a mention that starts with a digit", () => {
+  assert.equal(sanitizeText("ping @1234user", 100), "ping @\u200b1234user");
+  assert.equal(sanitizeLine("ping @1234user", 100), "ping @\u200b1234user");
+  assert.equal(sanitizeText("@_x", 100), "@\u200b_x");
 });
 
 test("sanitizeText strips ANSI and control characters but keeps newlines", () => {

@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { dispatchTarget } from "../scripts/factory/dispatch.mjs";
 import { checkWorkflow } from "../scripts/factory/check-workflows.mjs";
 import { CONSUMER_EVENTS, CONSUMER_POLICY_NAME, CONSUMER_WORKFLOW, consumerPolicy, validate } from "../scripts/factory/actions-policy.mjs";
+import { cleanEnv } from "./fixtures/clean-env.ts";
 
 // The workflows a generated consumer workflow calls (implementation contract §2).
 const CALLABLE = [
@@ -183,20 +184,29 @@ test("daily preview publishes without an App token and direct runs keep both swi
   const { dispatch } = triggers(daily);
   assert.equal(inputsOf(dispatch, 2)["module-enabled"], undefined);
   const steps = jobSteps(daily).publish.map((step) => step.join("\n"));
+  // The mode is resolved once, from the flag or the configured mode, and validated.
+  const resolve = steps.find((step) => /id: mode/.test(step)) ?? "";
+  assert.match(resolve, /resolvePublishMode/);
+  assert.match(resolve, /GITHUB_OUTPUT/);
+  assert.match(resolve, /preview\|digest\|issue\) ;;/);
   const mint = steps.filter((step) => /factory-token@/.test(step));
   assert.equal(mint.length, 1);
-  assert.match(mint[0], /if: env\.PUBLISH != 'preview'/);
-  const preview = steps.find((step) => /if: env\.PUBLISH == 'preview'/.test(step)) ?? "";
+  assert.match(mint[0], /if: steps\.mode\.outputs\.mode != 'preview'/);
+  const preview = steps.find((step) => /if: steps\.mode\.outputs\.mode == 'preview'/.test(step)) ?? "";
   assert.match(preview, /file-issue\.mjs --publish preview/);
   assert.match(preview, /digest\.mjs --publish preview/);
   assert.doesNotMatch(preview, /GH_TOKEN/);
   const publish = steps.find((step) => /name: Validate and publish/.test(step)) ?? "";
-  assert.match(publish, /if: env\.PUBLISH != 'preview'/);
+  assert.match(publish, /if: steps\.mode\.outputs\.mode != 'preview'/);
+  assert.match(publish, /PUBLISH: \$\{\{ steps\.mode\.outputs\.mode \}\}/);
   assert.match(publish, /file-issue\.mjs --publish "\$PUBLISH"/);
   assert.match(publish, /digest\.mjs --publish "\$PUBLISH"/);
-  // The mode is checked before any credential is in reach.
-  assert.match(steps[0], /preview\|digest\|issue\) ;;/);
-  assert.match(daily, /PUBLISH: \$\{\{ inputs\.publish \|\| 'digest' \}\}/);
+  // The mode is resolved and checked before any credential is in reach.
+  const order = (pattern: RegExp) => steps.findIndex((step) => pattern.test(step));
+  assert.ok(order(/id: mode/) >= 0 && order(/id: mode/) < order(/factory-token@/));
+  // No hard-coded digest default: an empty flag defers to dailyReview.publish.
+  assert.doesNotMatch(daily, /inputs\.publish \|\| 'digest'/);
+  assert.match(daily, /PUBLISH_FLAG: \$\{\{ inputs\.publish \}\}/);
 });
 
 const caller = (ref: string) => [
@@ -369,13 +379,12 @@ test("the runtime guard refuses half a caller pin, a bad repository and a mutabl
     const context = { inputs, vars: { FACTORY_RUNTIME_SHA: variable }, github: { repository: "acme/app" } };
     const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", guard.run], {
       encoding: "utf8",
-      env: {
-        PATH: process.env.PATH,
+      env: cleanEnv({
         RUNTIME_SHA: render(evaluate(exprOf(env.RUNTIME_SHA), context)),
         RUNTIME_REPOSITORY: render(evaluate(exprOf(env.RUNTIME_REPOSITORY), context)),
         CALLED_REPOSITORY: render(evaluate(exprOf(guard.env.CALLED_REPOSITORY), context)),
         CALLED_REF: render(evaluate(exprOf(guard.env.CALLED_REF), context)),
-      },
+      }),
     });
     return result.status;
   };
@@ -507,7 +516,7 @@ function dispatchArgs(script: string, env: Record<string, string>) {
   try {
     writeFileSync(join(dir, "gh"), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${dir}/argv"\n`, { mode: 0o755 });
     const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
-      encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "acme/app", ...env },
+      encoding: "utf8", env: cleanEnv({ PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "acme/app", ...env }),
     });
     if (result.status !== 0) return null;
     return readFileSync(join(dir, "argv"), "utf8").trimEnd().split("\n");

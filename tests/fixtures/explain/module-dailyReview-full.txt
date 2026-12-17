@@ -2,7 +2,7 @@ Mordecai v1.6.0 · factory.yaml v1
 
 pullRequestReview  enabled
   Runs on      pull requests opened, updated, reopened or marked ready, from branches in this
-               repository (forks are skipped)
+               repository (forks are skipped); also every 30 minutes, to catch missed events
   Identity     the GitHub App configured by FACTORY_APP_SLUG
   Model        opencode-go/muse-ember-1.1-free (release default)
   Skills       .agents/skills/api-compatibility
@@ -14,13 +14,17 @@ dailyReview        enabled
   Model        opencode-go/muse-ember-1.1-free (release default)
   Experts      architecture, security, qa
                architecture: custom, instructions .github/mordecai/architecture.md; tools:
-               serviceCatalog
+               serviceCatalog (validated, not executed yet)
   Tool         serviceCatalog: mcp, host catalog.internal.example, token from secret
-               SERVICE_CATALOG_TOKEN
-  Publishes    one issue per finding, at most 5 per run, never queued for delivery
+               SERVICE_CATALOG_TOKEN (validated, not executed yet)
+  Note         Custom experts and tools are validated but not run in this release.
+  Publishes    one issue per finding labelled factory:explored, at most 5 per run, never queued for
+               delivery, plus the digest issue labelled factory:digest
 delivery           enabled
   Runs on      issues labelled ready-for-agent; Mordecai assesses new issues and comments, and the
-               label is applied only after the owner agrees
+               label is applied only after the owner agrees; background passes every 30 minutes,
+               every 15 minutes, at minutes 2, 17, 32 and 47 of every hour, at minutes 7 and 37 of
+               every hour, at minutes 23 and 53 of every hour, at minutes 13 and 43 of every hour
   Identity     the GitHub App configured by FACTORY_APP_SLUG
   Model        opencode-go/muse-ember-1.1-free (release default)
   Publishes    Changes on factory/* branches

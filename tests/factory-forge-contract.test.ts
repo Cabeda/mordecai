@@ -11,6 +11,7 @@ import {
 import { memoryForge } from "../scripts/factory/forge/memory.ts";
 import type { Forge } from "../scripts/factory/forge/model.ts";
 import { CONTRACT_ACTOR, contractSeed, forgeContract, type ContractSeed, type ForgeHarness, type SeedItem } from "./forge-contract.ts";
+import { cleanEnv } from "./fixtures/clean-env.ts";
 
 // ── Memory: seeded directly ────────────────────────────────────────────────
 
@@ -232,7 +233,7 @@ function glabStub(initial: StubState, extraEnv: NodeJS.ProcessEnv = {}): GitLabS
   chmodSync(join(bin, "glab"), 0o755);
   const stateFile = join(dir, "state.json");
   writeFileSync(stateFile, JSON.stringify(initial));
-  const env = { ...process.env, ...extraEnv, PATH: `${bin}:${process.env.PATH ?? ""}`, GLAB_STUB_STATE: stateFile };
+  const env = cleanEnv({ ...extraEnv, PATH: `${bin}:${process.env.PATH ?? ""}`, GLAB_STUB_STATE: stateFile });
   const state = () => JSON.parse(readFileSync(stateFile, "utf8")) as StubState;
   return {
     runner: glabRunner(env),

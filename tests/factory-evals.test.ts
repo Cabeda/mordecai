@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
@@ -12,6 +13,7 @@ import { EVAL_SHA, EVAL_TAG, formatResults, loadScenarios, parseScenario, settle
 import { checkGithubCaller, checkGitlabCi, readCalledWorkflow, readCaller } from "../scripts/evals/tiers/generation.mjs";
 import { findSignedReview, parseDuration } from "../scripts/evals/tiers/live.mjs";
 import { forgeOf, parseTap } from "../scripts/evals/tiers/contract.mjs";
+import { cleanEnv } from "./fixtures/clean-env.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const RUN = join(ROOT, "scripts/evals/run.mjs");
@@ -317,14 +319,43 @@ describe("the runner", () => {
   });
 
   it("prints JSON, exits 0, and a run without --no-write leaves evals/results out of git", () => {
-    const run = spawnSync(process.execPath, [RUN, "--tier", "journey", "--scenario", "sync-drift", "--json", "--no-write"], { encoding: "utf8", env: { PATH: process.env.PATH } });
+    const run = spawnSync(process.execPath, [RUN, "--tier", "journey", "--scenario", "sync-drift", "--json", "--no-write"], { encoding: "utf8", env: cleanEnv() });
     assert.equal(run.status, 0, run.stderr);
     const payload = JSON.parse(run.stdout);
     assert.deepEqual(payload.results.map((result: Result) => [result.forge, result.status]), [["github", "pass"], ["gitlab", "pass"]]);
     assert.deepEqual(payload.summary, { pass: 2, fail: 0, unsupported: 0 });
     assert.match(readFileSync(join(ROOT, "evals/.gitignore"), "utf8"), /^results\/$/m);
-    const bad = spawnSync(process.execPath, [RUN, "--tier", "journey", "--scenario", "nope", "--no-write"], { encoding: "utf8", env: { PATH: process.env.PATH } });
+    const bad = spawnSync(process.execPath, [RUN, "--tier", "journey", "--scenario", "nope", "--no-write"], { encoding: "utf8", env: cleanEnv() });
     assert.equal(bad.status, 2);
     assert.match(bad.stderr, /unknown scenario nope/);
+  });
+});
+
+describe("the recording gh stub is as strict as gh for `pr view`", () => {
+  const STUB = join(ROOT, "scripts/evals/stubs/gh.mjs");
+  const view = (...args: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "mordecai-stub-"));
+    try {
+      writeFileSync(join(dir, "state.json"), JSON.stringify({ repo: "eval/repo", pr: { headRefOid: "abc", state: "OPEN", comments: [{ body: "hi" }] } }));
+      writeFileSync(join(dir, "calls.log"), "");
+      return spawnSync(process.execPath, [STUB, "pr", "view", ...args], {
+        encoding: "utf8", env: cleanEnv({ FAKE_GH_STATE: join(dir, "state.json"), FAKE_GH_LOG: join(dir, "calls.log") }),
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  it("projects onto the requested fields", () => {
+    const ok = view("7", "--repo", "eval/repo", "--json", "headRefOid,comments");
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.deepEqual(JSON.parse(ok.stdout), { headRefOid: "abc", comments: [{ body: "hi" }] });
+  });
+  it("rejects an unknown field, a missing --json, a wrong repository and a missing number", () => {
+    const unknown = view("7", "--repo", "eval/repo", "--json", "headRefOid,nope");
+    assert.equal(unknown.status, 1);
+    assert.match(unknown.stderr, /Unknown JSON field: "nope"/);
+    assert.equal(view("7", "--repo", "eval/repo").status, 1);
+    assert.equal(view("7", "--repo", "other/repo", "--json", "headRefOid").status, 1);
+    assert.equal(view("--repo", "eval/repo", "--json", "headRefOid").status, 1);
   });
 });

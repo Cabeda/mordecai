@@ -12,6 +12,7 @@ dailyReview        enabled
   Identity     the GitHub App configured by FACTORY_APP_SLUG
   Model        opencode-go/muse-ember-1.1-free (release default)
   Experts      ux, security, qa, tester, devops, architecture, sre, product
-  Publishes    one issue per run labelled factory:explored, never queued for delivery
+  Publishes    one digest issue per day titled "Mordecai daily review YYYY-MM-DD", labelled
+               factory:digest, never queued for delivery
 delivery           disabled (add `delivery: {}` under modules)
 operations         disabled (add `operations: { url: https://example.com/health }` under modules)

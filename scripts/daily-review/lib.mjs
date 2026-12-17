@@ -17,10 +17,10 @@ import { dirname, join } from "node:path";
 import { loadConfig, resolveRole } from "../factory/config.mjs";
 import { parseExpertResults, sanitizeLine, sanitizeText } from "../factory/expert-result.mjs";
 
-export const EXPLORED_LABEL = "factory:explored";
-// The digest is a report, not work: it must never carry a queue label
-// (`next-issue.ts` reads `factory:explored` as fixer work).
-export const DIGEST_LABEL = "factory:digest";
+// The labels live in labels.mjs so `mordecai explain` can name them without
+// loading the publisher.
+import { DIGEST_LABEL, EXPLORED_LABEL } from "./labels.mjs";
+export { DIGEST_LABEL, EXPLORED_LABEL };
 export const PUBLISH_MODES = Object.freeze(["preview", "digest", "issue"]);
 export const DEFAULT_MAX_ISSUES = 5;
 export const DEDUPE_WINDOW_DAYS = 30;

@@ -6,7 +6,12 @@
   "modules": {
     "pullRequestReview": {
       "enabled": true,
-      "runsOn": "pull requests opened, updated, reopened or marked ready, from branches in this repository (forks are skipped)",
+      "runsOn": "pull requests opened, updated, reopened or marked ready, from branches in this repository (forks are skipped); also every 30 minutes, to catch missed events",
+      "schedules": [
+        {
+          "cron": "*/30 * * * *"
+        }
+      ],
       "identity": {
         "login": null,
         "text": "the GitHub App configured by FACTORY_APP_SLUG",
@@ -25,6 +30,12 @@
     "dailyReview": {
       "enabled": true,
       "runsOn": "Monday to Friday at 08:00 (Europe/Lisbon), or on demand",
+      "schedules": [
+        {
+          "cron": "0 8 * * 1-5",
+          "timezone": "Europe/Lisbon"
+        }
+      ],
       "schedule": "0 8 * * 1-5",
       "timezone": "Europe/Lisbon",
       "identity": {
@@ -72,11 +83,31 @@
         }
       ],
       "publish": "issue",
-      "publishes": "one issue per finding, at most 5 per run, never queued for delivery"
+      "publishes": "one issue per finding labelled factory:explored, at most 5 per run, never queued for delivery, plus the digest issue labelled factory:digest"
     },
     "delivery": {
       "enabled": true,
-      "runsOn": "issues labelled ready-for-agent; Mordecai assesses new issues and comments, and the label is applied only after the owner agrees",
+      "runsOn": "issues labelled ready-for-agent; Mordecai assesses new issues and comments, and the label is applied only after the owner agrees; background passes every 30 minutes, every 15 minutes, at minutes 2, 17, 32 and 47 of every hour, at minutes 7 and 37 of every hour, at minutes 23 and 53 of every hour, at minutes 13 and 43 of every hour",
+      "schedules": [
+        {
+          "cron": "*/30 * * * *"
+        },
+        {
+          "cron": "*/15 * * * *"
+        },
+        {
+          "cron": "2,17,32,47 * * * *"
+        },
+        {
+          "cron": "7,37 * * * *"
+        },
+        {
+          "cron": "23,53 * * * *"
+        },
+        {
+          "cron": "13,43 * * * *"
+        }
+      ],
       "intake": "advise",
       "identity": {
         "login": null,
@@ -106,6 +137,11 @@
     "operations": {
       "enabled": true,
       "runsOn": "health URL https://app.example.com/api/health every 5 minutes",
+      "schedules": [
+        {
+          "cron": "*/5 * * * *"
+        }
+      ],
       "url": "https://app.example.com/api/health",
       "apps": [
         "web"

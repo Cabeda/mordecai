@@ -38,7 +38,15 @@ import { isV1, legacyModules, normalizeConfig } from "./modules.mjs";
 const CONFIG_NAMES = ["factory.yaml", "factory.yml", "factory.json"];
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
-function resolveConfigFile(file, sourceEnv) {
+/** No factory.yaml where a CLI command looked. Never falls back to the CLI's own checkout. */
+export class NoConfigError extends Error {
+  constructor(cwd) {
+    super(`No factory.yaml in ${cwd}. Run \`mordecai init --module pullRequestReview\` to start, or set FACTORY_CONFIG.`);
+    this.name = "NoConfigError";
+  }
+}
+
+function resolveConfigFile(file, sourceEnv, { cwdOnly = false, cwd = process.cwd() } = {}) {
   const isDirectory = (path) => {
     try {
       return statSync(path).isDirectory();
@@ -57,6 +65,14 @@ function resolveConfigFile(file, sourceEnv) {
 
   const explicit = file ?? sourceEnv.FACTORY_CONFIG;
   if (explicit) return isDirectory(explicit) ? inDirectory(explicit) : explicit;
+  // CLI commands (explain, sync) describe the repository they run in. The
+  // runtime scripts' fallback to this checkout's own policy would describe
+  // Mordecai itself, so a command that asks for cwdOnly fails instead.
+  if (cwdOnly) {
+    const hit = existingInDirectory(cwd);
+    if (hit) return hit;
+    throw new NoConfigError(cwd);
+  }
   // Submodule consumption: this loader lives at <consumer>/.factory-runtime/,
   // so the consumer root is the runtime root's parent. Subprocesses spawned
   // with a temp cwd (tests, handoffs) still find the consumer policy there.
@@ -200,8 +216,17 @@ export function triageMode(config = loadConfig()) {
   return mode ?? (config.autonomy?.promoteIssues === true ? "handle" : "off");
 }
 
-export function loadConfig(file, sourceEnv = env) {
-  const target = resolveConfigFile(file, sourceEnv);
+/**
+ * The file loadConfig would read. With `cwdOnly`, only an explicit file
+ * (argument or FACTORY_CONFIG) or `cwd` is considered, and a miss throws
+ * NoConfigError instead of falling back to this checkout.
+ */
+export function findConfig(file, sourceEnv = env, options = {}) {
+  return resolveConfigFile(file, sourceEnv, options);
+}
+
+export function loadConfig(file, sourceEnv = env, options = {}) {
+  const target = resolveConfigFile(file, sourceEnv, options);
   const text = readFileSync(target, "utf8");
   const extension = extname(String(target)).toLowerCase();
   const raw = extension === ".yaml" || extension === ".yml" ? parseSimpleYaml(text) : JSON.parse(text);
@@ -211,9 +236,10 @@ export function loadConfig(file, sourceEnv = env) {
     config.modules.delivery.limits = { ...config.modules.delivery.limits, ...config.limits };
     return config;
   }
-  // `version` selects the module shape; any other value is not a legacy file
-  // and must not be silently read as one.
-  if (raw !== null && typeof raw === "object" && !Array.isArray(raw) && Object.hasOwn(raw, "version")) {
+  // `version` selects the module shape. `version: 0` is the legacy shape (what
+  // a loaded legacy config reports); any other value is not a legacy file and
+  // must not be silently read as one.
+  if (raw !== null && typeof raw === "object" && !Array.isArray(raw) && Object.hasOwn(raw, "version") && raw.version !== 0) {
     throw new Error(`Unsupported factory config version: ${JSON.stringify(raw.version)} (this release reads version: 1, or no version for the legacy shape)`);
   }
   const config = applyFactoryEnvOverrides(raw, sourceEnv);
@@ -243,4 +269,19 @@ export function claAllowlist(config = loadConfig()) {
     // Historical commits still belong to the previous factory installation.
     "convocarados-factory[bot]", "convocados-factory[bot]", ...accounts,
   ])].join(",");
+}
+
+/**
+ * Warnings for custom experts whose `instructions` file is missing under
+ * `root` (the repository root). Messages are ready to print.
+ */
+export function missingInstructionFiles(config, root) {
+  const messages = [];
+  for (const [name, entry] of Object.entries(config?.customExperts ?? {})) {
+    const path = entry?.instructions;
+    if (typeof path === "string" && !existsSync(join(root, path))) {
+      messages.push(`experts.${name}.instructions: ${path} does not exist; create it or correct the path`);
+    }
+  }
+  return messages;
 }

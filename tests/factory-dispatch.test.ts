@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { FILE_TO_JOB, dispatchTarget } from "../scripts/factory/dispatch.mjs";
+import { cleanEnv } from "./fixtures/clean-env.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -30,7 +31,7 @@ test("rejects a bad caller name and an unknown file", () => {
 
 test("CLI prints target and run filter", () => {
   const run = (mode: string, caller?: string) => spawnSync("node", ["scripts/factory/dispatch.mjs", mode, "factory-merge.yml"], {
-    cwd: root, encoding: "utf8", env: { ...process.env, FACTORY_CALLER_WORKFLOW: caller ?? "" },
+    cwd: root, encoding: "utf8", env: cleanEnv({ FACTORY_CALLER_WORKFLOW: caller ?? "" }),
   }).stdout;
   assert.equal(run("target"), "factory-merge.yml\n");
   assert.equal(run("run-filter"), "\n");
@@ -43,10 +44,10 @@ function wake(caller?: string) {
   const log = join(dir, "argv.log");
   writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "$1" in run) echo 0;; esac\n`);
   chmodSync(join(dir, "gh"), 0o755);
-  const env: Record<string, string> = {
-    PATH: `${dir}:${process.env.PATH}`, HOME: process.env.HOME ?? "", GITHUB_REPOSITORY: "o/r",
+  const env = cleanEnv({
+    PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r",
     GITHUB_STEP_SUMMARY: "/dev/null", FACTORY_REF: "main",
-  };
+  });
   if (caller) env.FACTORY_CALLER_WORKFLOW = caller;
   const result = spawnSync("bash", ["scripts/factory/wake.sh"], { cwd: root, encoding: "utf8", env });
   return { result, argv: readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("run list") || l.startsWith("workflow run")) };

@@ -2,16 +2,20 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { loadConfig } from "../scripts/factory/config.mjs";
 import {
   DELIVERY_LABELS, bootstrapInstall, bootstrapMigrationSteps, moduleProblems, setupProblems, workflowProblems,
 } from "../scripts/factory/doctor.mjs";
 import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import { appPermissions, normalizeConfig } from "../scripts/factory/modules.mjs";
-import { doctor } from "../scripts/factory/onboarding/enrollment.mjs";
+import { doctor, ensureLabels, paged } from "../scripts/factory/onboarding/enrollment.mjs";
 import { main as sync } from "../scripts/factory/sync/cli.mjs";
+import { scrubProcessEnv } from "./fixtures/clean-env.ts";
 import { REPO, SHA, createWorld } from "./fixtures/factory-init-world.ts";
+
+// These tests run the loader and sync in-process; a shell's FACTORY_*/GITHUB_* must not steer them.
+after(scrubProcessEnv());
 
 const yamlFor = (...modules: string[]) => `version: 1\nmodules:\n${modules.map((name) => `  ${name}: {}`).join("\n")}\n`;
 const configFor = (...modules: string[]) => normalizeConfig(parseSimpleYaml(yamlFor(...modules)));
@@ -235,4 +239,49 @@ test("doctor reads every file it needs from the default branch, creating nothing
   const writes = world.calls().filter((call) => ["secret set", "variable set", "pr create", "workflow run"].includes(`${call[0]} ${call[1]}`)
     || call.includes("--method") && call[call.indexOf("--method") + 1] !== "GET");
   assert.deepEqual(writes, []);
+});
+
+// ---- paginated reads: the fake serves per_page/page like gh does ----
+
+/** 101 labels, so the last one only exists on page 2 at per_page=100. */
+const manyLabels = (last: string) => [
+  ...DELIVERY_LABELS.filter((name) => name !== last),
+  ...Array.from({ length: 101 - DELIVERY_LABELS.length }, (_, i) => `filler-${i}`),
+  last,
+];
+
+test("paged reads every page of a 101-entry list", async (context) => {
+  const labels = manyLabels("needs-human");
+  assert.equal(labels.length, 101);
+  await moduleWorld(context, { labels });
+  const seen = paged(`repos/${REPO}/labels?per_page=100`).map(({ name }: { name: string }) => name);
+  assert.deepEqual(seen, labels);
+});
+
+test("ensureLabels sees all 101 labels, so it creates nothing that exists on page 2", async (context) => {
+  const world = await moduleWorld(context, { labels: manyLabels("needs-human") });
+  ensureLabels(REPO);
+  assert.equal(world.state().labels.length, 101);
+  assert.deepEqual(world.calls().filter((call) => call.includes("POST")), []);
+});
+
+test("doctor for a delivery repository sees a label that only exists on page 2", async (context) => {
+  const dir = await adoptedDirectory(context, yamlFor("pullRequestReview", "delivery"));
+  const labels = manyLabels("needs-human");
+  const world = createWorld({
+    files: {
+      "factory.yaml": readFileSync(join(dir, "factory.yaml"), "utf8"),
+      ".github/workflows/mordecai.yml": readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"),
+      "scripts/factory/gate.sh": "#!/bin/sh\n",
+    },
+    environments: { "factory-publish": { custom: true, policies: [{ name: "main", type: "branch" }] }, "factory-model": { custom: true, policies: [{ name: "main", type: "branch" }] } },
+    secrets: { "factory-publish": ["FACTORY_APP_KEY", "FACTORY_REVIEW_KEY"], "factory-model": ["OPENCODE_API_KEY"] },
+    variables: { FACTORY_APP_ID: "42", FACTORY_APP_SLUG: "acme-bot", FACTORY_MODEL: "opencode-go/muse-ember-1.1-free", FACTORY_RUNTIME_SHA: SHA, FACTORY_PAUSED: "true" },
+    labels, branchRules: BRANCH_RULES,
+  });
+  context.after(() => world.cleanup());
+  const run = () => doctor(REPO, { installationPermissions: appPermissions(configFor("pullRequestReview", "delivery").modules) });
+  try { run(); } catch (error) { assert.doesNotMatch(String(error), /needs-human|label/i, "every label is seen"); }
+  world.update((state) => { state.labels = state.labels.filter((name: string) => name !== "needs-human"); });
+  assert.throws(run, /needs-human/);
 });
