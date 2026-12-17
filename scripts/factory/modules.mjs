@@ -413,7 +413,7 @@ function compile(raw, defaults) {
   for (const [name, entry] of Object.entries(expertsMap)) {
     const at = join("experts", name);
     if (!/^[a-z][a-z-]+$/.test(name)) issues.add(at, "invalid expert name (lowercase letters and hyphens)");
-    const map = mapAt(entry, at, issues, V1_KEYS.expert);
+    const map = mapAt(entry, at, issues, V1_KEYS.expert, "has no value; write instructions: <path to a .md file> (or remove the key)");
     if (!map) continue;
     if (!Object.hasOwn(map, "instructions")) issues.add(join(at, "instructions"), "required (a repository-relative .md path)");
     const instructions = Object.hasOwn(map, "instructions")

@@ -68,7 +68,7 @@ export function createGitSource({ runtime, repository, sha, run = defaultRun }) 
 /**
  * @param {object} input
  * @param {string} input.cwd consumer repository root
- * @param {{ path: string, text: string }} input.generated the caller `sync` would write
+ * @param {{ path: string, text: string | null }} input.generated the caller `sync` would write (null when it could not be generated)
  * @param {object} input.modules the Modules object
  * @param {(file: string) => Promise<string | null>} input.readUpstream the file at the compared ref
  * @param {string} [input.compared] how the plan names that ref: "the --from ref", or "the compared ref" when --from was not given
@@ -127,7 +127,8 @@ export async function planMigration({ cwd, generated, modules, readUpstream, com
     workflow: {
       path: generated.path,
       text: generated.text,
-      action: current === null ? "add" : current === generated.text ? "unchanged" : "update",
+      // Blocked: the file mixes legacy keys with modules:, so the caller cannot be generated until its owner fixes it.
+      action: conversion?.blocked === true ? "blocked" : current === null ? "add" : current === generated.text ? "unchanged" : "update",
     },
     items,
     needsDecision: items.filter((item) => item.action === "keep"),
@@ -135,9 +136,10 @@ export async function planMigration({ cwd, generated, modules, readUpstream, com
 }
 
 export function renderPlan(plan, { notes = [] } = {}) {
-  const lines = ["Migration plan (nothing is committed):", ...notes, ...plan.notes, ""];
+  // What is wrong with the configuration file comes first: everything below depends on it.
+  const lines = ["Migration plan (nothing is committed):", ...plan.notes, ...notes, ""];
   if (plan.configuration) lines.push(`  update    ${plan.configuration.path}  (adds version: 1)`);
-  lines.push(`  ${plan.workflow.action.padEnd(9)} ${plan.workflow.path}`);
+  lines.push(`  ${plan.workflow.action.padEnd(9)} ${plan.workflow.path}${plan.workflow.action === "blocked" ? " (fix factory.yaml first)" : ""}`);
   for (const item of plan.items.filter((entry) => entry.action === "delete")) {
     lines.push(`  delete    ${item.path}  (identical to ${plan.compared}; ${item.reason})`);
   }

@@ -38,7 +38,7 @@ import * as enrollment from "../onboarding/enrollment.mjs";
 import { registerApp } from "../onboarding/github-app.mjs";
 import { DEFAULT_REPOSITORY, GITHUB_WORKFLOW_PATH } from "../sync/generate.mjs";
 import { main as sync } from "../sync/cli.mjs";
-import { callableFiles, choosePin, defaultFetch } from "../sync/pin.mjs";
+import { callableFiles, choosePin, defaultFetch, releaseTagOf } from "../sync/pin.mjs";
 import { COMMIT, defaultGit } from "../sync/release.mjs";
 
 export const INIT_MODULES = ["pullRequestReview", "dailyReview", "delivery"];
@@ -64,6 +64,7 @@ const USAGE = `Usage: mordecai init [options]
   --runtime-ref TAG        Mordecai release to pin (default: the newest vX.Y.Z release that accepts workflow_call)
   --sha SHA                pin this commit instead (with --runtime-ref TAG, --runtime checks that TAG is this commit)
   --runtime PATH           a Mordecai checkout: tags resolve there, and the pin is checked for workflow_call there
+                           (without it the check reads raw.githubusercontent.com)
   --no-verify-pin          do not check that the pinned commit accepts workflow_call (a note is printed instead)
   --rulesets               delivery only: also create the delivery rulesets
   --yes                    do not ask for confirmation
@@ -227,7 +228,23 @@ export function adoptionBody(plan, explainText, checks) {
   return `${lines.join("\n")}\n`;
 }
 
-export function renderPlan(plan, body, { dryRun = true, notes = [] } = {}) {
+/**
+ * The flags a real run still needs, from the ones this command line has: `--app-id ID --key-file PATH (or --create-app)`,
+ * `--model-key-file PATH`. Empty when the command line already has them all.
+ */
+export function missingInputs(options) {
+  const app = [];
+  if (options.appId === undefined && !options.createApp) app.push("--app-id ID");
+  if (options.keyFile === undefined) app.push("--key-file PATH");
+  const text = app.join(" ");
+  const inputs = [];
+  if (options.appId === undefined && !options.createApp) inputs.push(`${text} (or --create-app)`);
+  else if (text) inputs.push(text);
+  if (options.modelKeyFile === undefined) inputs.push("--model-key-file PATH");
+  return inputs;
+}
+
+export function renderPlan(plan, body, { dryRun = true, notes = [], needed = [] } = {}) {
   return [
     dryRun ? `mordecai init (dry run) for ${plan.repo}: nothing was changed.` : `mordecai init will set up ${plan.repo}:`,
     ...notes, "",
@@ -243,6 +260,7 @@ export function renderPlan(plan, body, { dryRun = true, notes = [] } = {}) {
     `Branch ${plan.branch} and one pull request with these files:`,
     ...plan.files.map((file) => `  ${file}`),
     "", "Pull request body:", "-----", body.trimEnd(), "-----", "",
+    ...(needed.length ? [`Inputs still needed for a real run: ${needed.join(", ")}`, ""] : []),
   ].join("\n");
 }
 
@@ -310,7 +328,7 @@ function ghStatus() {
   } catch (error) {
     const raw = error instanceof enrollment.GhAuthError ? error.raw : String(error?.message ?? "").replace(/^gh \w+ failed:\s*/, "");
     const said = String(raw ?? "").split("\n").map((line) => line.replace(/\s+/g, " ").trim()).find(Boolean);
-    return { ready: false, said };
+    return { ready: false, said, raw };
   }
 }
 
@@ -450,13 +468,16 @@ function reportStep(out, label, done) {
  * A failure is exit 2 with the message and no usage block.
  */
 async function initPin({ options, existing = {}, moduleConfig, io, err }) {
+  const git = io.git ?? defaultGit;
   try {
     const { sha, tag } = await choosePin({
       options: { sha: options.sha, upgrade: options.runtimeRef, runtime: options.runtime, noVerifyPin: options.noVerifyPin },
-      existing, files: callableFiles(moduleConfig), git: io.git ?? defaultGit, fetch: io.fetch ?? defaultFetch, err,
-      command: "init", upgradeFlag: "--runtime-ref", hint: "pass --runtime-ref TAG",
+      existing, files: callableFiles(moduleConfig), git, fetch: io.fetch ?? defaultFetch, err,
+      command: "init", upgradeFlag: "--runtime-ref",
     });
-    return { sha, tag };
+    // A recorded pin keeps no tag with it: name the release it is (a --runtime checkout was asked already).
+    const reused = existing.sha !== undefined && sha === existing.sha && options.sha === undefined && options.runtimeRef === undefined;
+    return { sha, tag: tag ?? (reused && !options.runtime ? releaseTagOf({ git, runtime: undefined, sha }) : undefined) };
   } catch (error) {
     throw new DetectionError(error instanceof Error ? error.message : String(error));
   }
@@ -509,20 +530,39 @@ export async function main(argv, io = {}) {
       buildPlan({ repo, modules, model: options.model, runtimeRef: runtimeRefOf(pin), pin, rulesets: options.rulesets, ...extra });
 
     if (options.dryRun) {
+      // A repository that records its pin keeps it (as a real run does), unless this run names another one on purpose.
       // The pin is checked before anything else: an uncallable pin is a real blocker, not a preview detail.
-      const pin = await initPin({ options, moduleConfig, io, err });
+      // Asking gh (sign-in, the recorded pin) comes second, and only when the command line does not already name the pin.
+      const explicit = options.sha !== undefined || options.runtimeRef !== undefined;
+      let status;
+      let recorded;
+      if (!explicit) {
+        status = (io.ghStatus ?? ghStatus)();
+        if (status.ready) {
+          try {
+            recorded = enrollment.variables(repo).FACTORY_RUNTIME_SHA;
+          } catch {
+            // Best effort, like the rest of the preview: without it the newest release is planned.
+          }
+        }
+      }
+      const pin = await initPin({ options, existing: recorded ? { sha: recorded } : {}, moduleConfig, io, err });
       let plan = planFor(pin);
       // A dry run changes nothing, but the real run needs a signed-in gh; say so now.
-      const status = (io.ghStatus ?? ghStatus)();
+      status ??= (io.ghStatus ?? ghStatus)();
       const notes = status.ready ? [] : [`gh: not signed in. A real run needs \`gh auth login\` as an administrator of ${repo}.`,
         ...(status.said ? [`gh said: ${status.said}`] : [])];
       const existing = existingForPreview({ repo, plan, io, ready: status.ready, notes });
       if (existing?.kind === "keep") plan = planFor(pin, { keepsFactoryYaml: true });
       if (existing) notes.push(existing.kind === "legacy" || existing.kind === "missing" ? `note: ${existing.message}` : existing.message);
       const explainText = await explainPlan(plan, io);
-      out(renderPlan(plan, adoptionBody(plan, explainText), { notes }));
+      out(renderPlan(plan, adoptionBody(plan, explainText), { notes, needed: missingInputs(options) }));
       return 0;
     }
+
+    // gh must be signed in before anything is read: say so in the one way every command does, with nothing changed.
+    const status = (io.ghStatus ?? ghStatus)();
+    if (!status.ready) throw new enrollment.GhAuthError(repo, status.raw ?? status.said);
 
     // Reads first: nothing is changed until the repository, App, pin and inputs check out.
     const info = enrollment.api(`repos/${repo}`);

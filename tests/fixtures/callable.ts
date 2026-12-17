@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import assert from "node:assert/strict";
 import { MODULE_WORKFLOWS } from "../../scripts/factory/sync/generate.mjs";
 import { acceptsWorkflowCall } from "../../scripts/factory/sync/callable.mjs";
 
@@ -59,13 +60,14 @@ type Reply = { ok: boolean; status: number; text: () => Promise<string> };
  * A stand-in for `fetch` that answers the raw.githubusercontent.com lookups sync makes, with no network.
  * By default every called file accepts workflow_call. `uncallable`: files whose text has no such trigger;
  * `absent`: files that answer 404; `status`: a status for every file (a server error, say); `fail`: the
- * message of a network error for every file. `urls` records what was asked.
+ * message of a network error for every file, raised as `fetch` does (`TypeError: fetch failed` with the reason as its `cause`).
+ * `urls` records what was asked.
  */
 export function callableFetch({ uncallable = [], absent = [], status, fail }: { uncallable?: string[]; absent?: string[]; status?: number; fail?: string } = {}) {
   const urls: string[] = [];
   const fetch = async (url: string): Promise<Reply> => {
     urls.push(url);
-    if (fail !== undefined) throw new Error(fail);
+    if (fail !== undefined) throw new TypeError("fetch failed", { cause: new Error(fail) });
     const file = url.slice(url.lastIndexOf("/") + 1);
     const reply = (code: number, body: string): Reply => ({ ok: code >= 200 && code < 300, status: code, text: async () => body });
     if (status !== undefined) return reply(status, "");
@@ -75,10 +77,20 @@ export function callableFetch({ uncallable = [], absent = [], status, fail }: { 
   return { fetch, urls };
 }
 
-/** `fetch` for a test that must never reach the network: any call fails the test loudly. */
-export const noFetch = async (url: string): Promise<never> => {
-  throw new Error(`unexpected fetch of ${url}`);
-};
+/**
+ * `fetch` for a test that must never reach the network. It records every call and still fails it loudly, because the
+ * code under test may swallow the error (a failed lookup is reported, not thrown): when `context` is given, the test
+ * also fails afterwards if anything was asked.
+ */
+export function noFetch(context?: { after: (fn: () => void) => void }) {
+  const calls: string[] = [];
+  const fetch = async (url: string): Promise<never> => {
+    calls.push(url);
+    throw new Error(`unexpected fetch of ${url}`);
+  };
+  context?.after(() => assert.deepEqual(calls, [], "no network was expected"));
+  return Object.assign(fetch, { calls });
+}
 
 /** The raw URL sync fetches for a workflow file of a commit. */
 export const rawUrl = (sha: string, file: string, repository = "Cabeda/mordecai"): string =>

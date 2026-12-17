@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { cleanEnv } from "./fixtures/clean-env.ts";
+
+// docs/reference/cli.md quotes each command's usage. The quotation is the command's own `--help`, so the page cannot
+// promise a flag the command does not have, or leave one out.
+
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const CLI = join(ROOT, "bin/mordecai.mjs");
+const REFERENCE = join(ROOT, "docs/reference/cli.md");
+
+/** Every command the reference has a usage block for. */
+const COMMANDS = ["init", "try", "sync", "explain", "doctor", "setup", "activate", "enroll", "register-url", "register", "existing", "publish-bundle"];
+
+const FLAG_LINE = /^\s+-/;
+
+function help(...command: string[]) {
+  const result = spawnSync(process.execPath, [CLI, ...command, "--help"], { cwd: ROOT, encoding: "utf8", env: cleanEnv({ FACTORY_CONFIG: undefined }) });
+  assert.equal(result.status, 0, `${command.join(" ")} --help: ${result.stderr}`);
+  assert.equal(result.stderr, "", `${command.join(" ")} --help writes nothing to stderr`);
+  return result.stdout;
+}
+
+/** The fenced blocks of the reference that start with `Usage: mordecai <command>`, by command. */
+function usageBlocks(): Map<string, { lines: string[]; line: number }> {
+  const lines = readFileSync(REFERENCE, "utf8").split("\n");
+  const blocks = new Map<string, { lines: string[]; line: number }>();
+  for (let index = 0; index < lines.length; index++) {
+    if (lines[index] !== "```text") continue;
+    const end = lines.indexOf("```", index + 1);
+    const body = lines.slice(index + 1, end);
+    const command = /^Usage: mordecai (\S+)/.exec(body[0] ?? "")?.[1];
+    if (command) {
+      assert.ok(!blocks.has(command), `cli.md has two usage blocks for ${command}`);
+      blocks.set(command, { lines: body, line: index + 2 });
+    }
+    index = end;
+  }
+  return blocks;
+}
+
+test("cli.md has a usage block for every command", () => {
+  assert.deepEqual([...usageBlocks().keys()].sort(), [...COMMANDS].sort());
+});
+
+for (const command of COMMANDS) {
+  test(`cli.md quotes \`mordecai ${command} --help\`: every flag line appears verbatim, both ways, and the block is the whole output`, () => {
+    const block = usageBlocks().get(command);
+    assert.ok(block, `no usage block for ${command}`);
+    const output = help(command).split("\n");
+    const documented = block.lines.filter((line) => FLAG_LINE.test(line));
+    const actual = output.filter((line) => FLAG_LINE.test(line));
+    assert.ok(actual.length > 0 || ["doctor", "setup", "activate", "existing"].includes(command), `${command} --help lists flags`);
+    for (const line of documented) assert.ok(output.includes(line), `cli.md:${block.line} has a flag line that \`mordecai ${command} --help\` does not print: ${JSON.stringify(line)}`);
+    for (const line of actual) assert.ok(block.lines.includes(line), `\`mordecai ${command} --help\` prints a flag line cli.md leaves out: ${JSON.stringify(line)}`);
+    assert.equal(block.lines.join("\n"), output.join("\n").replace(/\n+$/, ""), `${command}: the block is the help text, nothing added or left out`);
+  });
+}
+
+// ---- publish-bundle: --help is usage, wrong arguments are a usage error, neither is a stack trace ----
+
+function publishBundle(args: string[], env: Record<string, string | undefined> = {}) {
+  return spawnSync(process.execPath, [CLI, "publish-bundle", ...args], { cwd: ROOT, encoding: "utf8", env: cleanEnv({ GITHUB_TOKEN: undefined, GH_TOKEN: undefined, ...env }) });
+}
+
+test("publish-bundle --help prints its usage and exits 0, wherever the flag is", () => {
+  for (const args of [["--help"], ["-h"], ["acme/widgets", "1", "--help"]]) {
+    const result = publishBundle(args);
+    assert.equal(result.status, 0, `${args}: ${result.stderr}`);
+    assert.match(result.stdout, /^Usage: mordecai publish-bundle OWNER\/REPO RUN ATTEMPT ISSUE BASE HEAD \[--apply\]\n/);
+    assert.equal(result.stderr, "");
+  }
+});
+
+test("publish-bundle with missing or wrong arguments prints the usage and exits 2, with no stack trace", () => {
+  const sha = "a".repeat(40);
+  for (const args of [[], ["acme/widgets"], ["acme/widgets", "1", "1", "1", sha], ["acme/widgets", "x", "1", "1", sha, sha], ["acme/widgets", "1", "1", "1", sha, sha, "--apply", "extra"]]) {
+    const result = publishBundle(args);
+    assert.equal(result.status, 2, `${JSON.stringify(args)}: ${result.stderr}`);
+    assert.match(result.stderr, /^Usage: mordecai publish-bundle OWNER\/REPO RUN ATTEMPT ISSUE BASE HEAD \[--apply\]\n/);
+    assert.doesNotMatch(result.stderr, /\n\s+at |node:internal|Error:/, "no stack trace");
+    assert.equal(result.stdout, "");
+  }
+});
+
+test("publish-bundle refuses a token override with one line and exit 1, before it asks GitHub anything", () => {
+  const sha = "b".repeat(40);
+  const result = publishBundle(["acme/widgets", "1", "1", "1", sha, sha], { GITHUB_TOKEN: "x" });
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, "mordecai publish-bundle: Run locally with your own GitHub CLI login and unset token overrides\n");
+  assert.equal(result.stdout, "");
+});

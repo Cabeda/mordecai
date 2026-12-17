@@ -30,13 +30,14 @@ import {
 } from "./generate.mjs";
 import { customExpertWarnings, findConfig, loadConfig, missingInstructionFiles } from "../config.mjs";
 import { applyPlan, createGitSource, planMigration, renderPlan } from "./migrate.mjs";
-import { TAG, callableFiles, choosePin, defaultFetch, resolveTag, tagPointingAt } from "./pin.mjs";
+import { TAG, callableFiles, choosePin, defaultFetch, releaseTagOf, resolveTag } from "./pin.mjs";
 import { COMMIT as SHA, defaultGit } from "./release.mjs";
 
 const USAGE = `Usage: mordecai sync [options]
 
   --check                   exit 1 and print the diff when the generated file is out of date
-  --dry-run                 print the diff, write nothing
+                            (exit 2, with the diff, when the file would also drop a module and --yes is absent)
+  --dry-run                 print the diff, write nothing (same exit 2 and diff for a module that would be dropped)
   --forge github|gitlab     default: detected from \`git remote get-url origin\`
   --upgrade TAG             pin the Mordecai release TAG (resolved to a commit SHA); refuses an older release than the current pin
   --allow-downgrade         with --upgrade or --sha: allow a commit older than the current pin
@@ -196,17 +197,23 @@ export async function main(argv, io = {}) {
       err(`warning: assuming your CI workflow is named ${DEFAULT_CI_WORKFLOWS.map((name) => `"${name}"`).join(", ")}; pass --ci-workflow NAME if it differs (delivery's heartbeat listens for it)\n`);
     }
 
-    let text;
+    let text = null;
     if (forge === "github") {
-      const report = githubWorkflowReport(modules, {
-        repository: pin.repository,
-        sha: pin.sha,
-        tag: pin.tag,
-        ci: options.ci.length > 0 ? options.ci : (existing.ci ?? DEFAULT_CI_WORKFLOWS),
-        release: options.release.length > 0 ? options.release : (existing.release ?? DEFAULT_RELEASE_WORKFLOWS),
-      });
-      text = report.text;
-      for (const note of report.notes) err(`note: ${note}\n`);
+      try {
+        const report = githubWorkflowReport(modules, {
+          repository: pin.repository,
+          sha: pin.sha,
+          tag: pin.tag,
+          ci: options.ci.length > 0 ? options.ci : (existing.ci ?? DEFAULT_CI_WORKFLOWS),
+          release: options.release.length > 0 ? options.release : (existing.release ?? DEFAULT_RELEASE_WORKFLOWS),
+        });
+        text = report.text;
+        for (const note of report.notes) err(`note: ${note}\n`);
+      } catch (error) {
+        // A file that mixes legacy keys with modules: is blocked: the plan says so (its conversion note comes first)
+        // instead of the generator's complaint about modules it could not read.
+        if (!(options.migrate && blocked)) throw error;
+      }
     } else {
       text = gitlabCi(modules, {
         project: pin.project ?? DEFAULT_GITLAB_PROJECT,
@@ -218,14 +225,19 @@ export async function main(argv, io = {}) {
 
     // A module the file enables today but factory.yaml no longer does would be
     // dropped silently by the write. Say so; writing needs --yes.
-    const nowEnabled = text.match(/^# Modules: (.+)$/m)?.[1].split(",").map((name) => name.trim()) ?? [];
-    const removed = (existing.modules ?? []).filter((name) => !nowEnabled.includes(name));
+    const nowEnabled = text?.match(/^# Modules: (.+)$/m)?.[1].split(",").map((name) => name.trim()) ?? [];
+    const removed = text === null ? [] : (existing.modules ?? []).filter((name) => !nowEnabled.includes(name));
     for (const name of removed) {
       err(`warning: ${name} is enabled in ${path} but not in factory.yaml; this sync removes it\n`);
     }
     // Preview and check runs say the same thing a write would: the removal is refused until --yes.
+    // --check and --dry-run still show the diff, so the refusal can be judged.
     const refuses = options.check || options.dryRun || !options.migrate || options.apply === true;
     if (removed.length > 0 && refuses && !options.yes) {
+      if ((options.check || options.dryRun) && !options.migrate) {
+        const preview = unifiedDiff(current ?? "", text, { oldLabel: current === null ? "/dev/null" : `a/${path}`, newLabel: `b/${path}` });
+        if (preview) out(preview);
+      }
       throw new Error(`nothing was written. Pass --yes to remove ${removed.join(", ")}, or enable ${removed.length === 1 ? "it" : "them"} in factory.yaml.`);
     }
 
@@ -289,12 +301,14 @@ async function migrate({ options, io, cwd, out, git, modules, pin, conversion, g
       hint: "pass --runtime PATH (a Mordecai checkout that has the tag) or give the commit as --from SHA",
       alternative: "--from SHA",
     });
-  const fromTag = SHA.test(from)
-    ? (options.runtime ? tagPointingAt(git, options.runtime, sha) : undefined) ?? (sha === pin.sha ? pin.tag : undefined)
-    : from;
+  // The tag a commit goes by: --runtime says, else what is already known, else the release list of the remote; none means untagged.
+  const known = sha === pin.sha ? pin.tag : undefined;
+  const lookedUp = () => releaseTagOf({ git, repository, runtime: options.runtime, sha, preferred: known });
+  const fromTag = SHA.test(from) ? (options.runtime ? lookedUp() ?? known : known ?? lookedUp()) : from;
   // Without --from nobody said where the copies came from: say what they were compared against, no more.
+  const named = SHA.test(from) ? `${sha} (${fromTag ?? "untagged"})` : from;
   const notes = options.from
-    ? [`Caller pins ${pin.sha} (${pin.tag ?? "untagged"}); copies were taken from ${from}`]
+    ? [`Caller pins ${pin.sha} (${pin.tag ?? "untagged"}); copies were taken from ${named}`]
     : [`Copies compared against ${sha} (${fromTag ?? "untagged"}); pass --from to name the release they came from`];
   if (sha !== pin.sha) {
     notes.push(`Applying this also upgrades from ${fromTag ?? sha.slice(0, 12)} to ${pin.tag ?? pin.sha.slice(0, 12)}.`);
@@ -312,7 +326,7 @@ async function migrate({ options, io, cwd, out, git, modules, pin, conversion, g
     if (options.apply) {
       for (const line of applyPlan(plan, { cwd })) out(`${line}\n`);
       out("Review `git status`, then commit. Nothing was committed.\n");
-    } else {
+    } else if (!plan.blocked) {
       out("\nThis was a plan. Re-run with --apply to write and delete these files locally.\n");
     }
     return 0;

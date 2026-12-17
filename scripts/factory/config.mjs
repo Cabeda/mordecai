@@ -42,7 +42,7 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 /** No factory.yaml where a CLI command looked. Never falls back to the CLI's own checkout. */
 export class NoConfigError extends Error {
   constructor(cwd) {
-    super(`No factory.yaml in ${cwd}. Run \`mordecai init --module pullRequestReview\` to start, or set FACTORY_CONFIG.`);
+    super(`No factory.yaml in ${cwd}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` to start, or set FACTORY_CONFIG.`);
     this.name = "NoConfigError";
   }
 }

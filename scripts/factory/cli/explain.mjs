@@ -329,14 +329,16 @@ function buildReport(config, options) {
     release: options.release ?? "unknown",
     configVersion: legacy ? null : config.version,
     legacy,
-    header: header(options.release ?? "unknown", legacy),
+    header: header(options.release ?? "unknown", legacy, options.cli === true),
     ...(options.configPath ? { configPath: options.configPath } : {}),
+    ...(options.pinned ? { pinned: { sha: options.pinned.sha, tag: options.pinned.tag ?? null } } : {}),
     modules,
   };
 }
 
-function header(release, legacy) {
-  return `Mordecai ${release} · ${legacy ? "legacy factory.yaml (no version key)" : "factory.yaml v1"}`;
+/** `cli`: the release is the checkout running this command, not the one a repository pins. */
+function header(release, legacy, cli = false) {
+  return `Mordecai ${cli ? "CLI " : ""}${release} · ${legacy ? "legacy factory.yaml (no version key)" : "factory.yaml v1"}`;
 }
 
 // ---- rendering ----
@@ -421,7 +423,7 @@ function renderTable(name, rows) {
 /**
  * Pure: the explanation of one loaded config.
  * @param {any} config            result of loadConfig
- * @param {{ module?: string, json?: boolean, release?: string, configPath?: string, appId?: string|number, appSlug?: string, forge?: string }} [options]
+ * @param {{ module?: string, json?: boolean, release?: string, cli?: boolean, pinned?: { sha: string, tag?: string }, configPath?: string, appId?: string|number, appSlug?: string, forge?: string }} [options]
  * @returns {string}
  */
 export function explain(config, options = {}) {
@@ -437,7 +439,12 @@ export function explain(config, options = {}) {
     }
     return `${JSON.stringify(report, null, 2)}\n`;
   }
-  const lines = [report.header, ...(options.configPath ? [`Config: ${options.configPath}`] : []), ""];
+  const lines = [
+    report.header,
+    ...(options.configPath ? [`Config: ${options.configPath}`] : []),
+    ...(options.pinned ? [`Pinned: ${options.pinned.sha} (${options.pinned.tag ?? "untagged"})`] : []),
+    "",
+  ];
   for (const name of MODULE_NAMES) {
     lines.push(...renderModule(name, report.modules[name]));
   }
@@ -483,20 +490,26 @@ function parseArgs(argv) {
 const RUNTIME_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
 /**
- * The release this explanation is about, never from package.json (its version is not kept
- * in step with the tags): the tag the generated workflow in `cwd` pins, else the exact tag of
- * the checkout running this command, else `unreleased (<short sha>)`.
+ * The commit and release the generated workflow in `cwd` pins (`.github/workflows/mordecai.yml`), or undefined when
+ * there is none or it names no commit. The tag is the comment after the commit when it is a release tag.
  */
-export function releaseLabel(cwd, runtimeRoot = RUNTIME_ROOT) {
+export function pinnedRelease(cwd) {
   const workflow = join(cwd, GITHUB_WORKFLOW_PATH);
-  if (existsSync(workflow)) {
-    try {
-      const tag = readExisting(readFileSync(workflow, "utf8"), "github").tag;
-      if (tag && /^v\d+\.\d+\.\d+$/.test(tag)) return tag;
-    } catch {
-      // An unreadable workflow says nothing about the release.
-    }
+  if (!existsSync(workflow)) return undefined;
+  try {
+    const { sha, tag } = readExisting(readFileSync(workflow, "utf8"), "github");
+    return sha ? { sha, tag: tag && /^v\d+\.\d+\.\d+$/.test(tag) ? tag : undefined } : undefined;
+  } catch {
+    // An unreadable workflow says nothing about the pin.
+    return undefined;
   }
+}
+
+/**
+ * The release of the Mordecai checkout running this command, never from package.json (its version is not kept
+ * in step with the tags): its exact tag, else `unreleased (<short sha>)`.
+ */
+export function releaseLabel(runtimeRoot = RUNTIME_ROOT) {
   return describeRelease(runtimeRoot);
 }
 
@@ -548,7 +561,7 @@ export async function main(argv = []) {
     return EX_NO_CONFIG;
   }
   for (const message of customExpertWarnings(config)) process.stderr.write(`warning: ${message}\n`);
-  process.stdout.write(explain(config, { ...options, release: releaseLabel(cwd), configPath }));
+  process.stdout.write(explain(config, { ...options, release: releaseLabel(), cli: true, pinned: pinnedRelease(cwd), configPath }));
   return 0;
 }
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -80,6 +80,24 @@ test("a legacy config gets exactly the checks it always had", () => {
     "Require CI from GitHub Actions on the default branch",
     "Require Factory Review from the configured Reviewer App on the default branch",
   ]);
+});
+
+test("autonomy.mergeTwoWayDoors on a legacy config is judged exactly as on origin/main: the flag changes none of the checks", () => {
+  const legacy = loadConfig(undefined, {});
+  assert.equal(legacy.version, 0);
+  const deficient = [{ type: "pull_request", parameters: { required_approving_review_count: 0 } }];
+  for (const rules of [[], deficient, BRANCH_RULES]) {
+    const plain = setupProblems({ ...legacy, autonomy: { ...legacy.autonomy, mergeTwoWayDoors: false }, limits: { concurrentChanges: 1 } }, rules, 42);
+    const twoWay = setupProblems({ ...legacy, autonomy: { ...legacy.autonomy, mergeTwoWayDoors: true }, limits: { concurrentChanges: 1 } }, rules, 42);
+    assert.deepEqual(twoWay, plain, "a legacy config keeps every check, whatever mergeTwoWayDoors says");
+  }
+  // A module config with delivery off skips the delivery checks; with delivery on (merge manual or twoWayDoors) it keeps them all.
+  for (const merge of ["manual", "twoWayDoors"]) {
+    const config = normalizeConfig(parseSimpleYaml(`version: 1\nmodules:\n  delivery:\n    merge: ${merge}\n`));
+    assert.ok(setupProblems(config, [], 42).length >= 3, merge);
+    assert.deepEqual(setupProblems(config, BRANCH_RULES, 42), [], merge);
+  }
+  assert.deepEqual(setupProblems(configFor("pullRequestReview"), [], 42), []);
 });
 
 // ---- moduleProblems ----
@@ -166,10 +184,46 @@ test("workflowProblems runs sync --check in-process against the repository files
 
   const path = join(dir, ".github/workflows/mordecai.yml");
   writeFileSync(path, readFileSync(path, "utf8").replace("uses:", "uses: #"));
-  assert.match((await workflowProblems(dir))[0], /out of date|Cannot check/);
+  // A file whose pin cannot be read: the error is reported as it is, never a note or warning sync printed on the way.
+  assert.deepEqual(await workflowProblems(dir), [
+    "Cannot check .github/workflows/mordecai.yml: could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline; " +
+      "pin a commit instead: mordecai sync --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH",
+  ]);
 
   rmSync(path);
   assert.match((await workflowProblems(dir))[0], /mordecai\.yml is missing/);
+});
+
+test("workflowProblems reports the removed module, not the warning sync printed first", async (context) => {
+  const dir = await adoptedDirectory(context, yamlFor("pullRequestReview", "dailyReview"));
+  writeFileSync(join(dir, "factory.yaml"), yamlFor("pullRequestReview"));
+  assert.deepEqual(await workflowProblems(dir), [
+    ".github/workflows/mordecai.yml still runs dailyReview, which factory.yaml no longer enables; re-enable it in factory.yaml, or regenerate the workflow with `mordecai sync`",
+  ]);
+  writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  operations:\n    url: https://example.com/health\n");
+  const [both] = await workflowProblems(dir);
+  assert.match(both, /still runs pullRequestReview, dailyReview, which factory\.yaml no longer enables; re-enable them in factory\.yaml/);
+});
+
+test("workflowProblems names the error, skipping the notes and warnings that come first", async (context) => {
+  const dir = await adoptedDirectory(context, yamlFor("pullRequestReview"));
+  // An unreadable configuration: the one line that matters is the error.
+  writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\nexperts:\n  architecture:\n    instructions: .github/missing.md\n");
+  assert.deepEqual(await workflowProblems(dir), [
+    "Cannot check .github/workflows/mordecai.yml: experts.architecture.instructions: .github/missing.md does not exist; create it or correct the path",
+  ]);
+});
+
+test("workflowProblems skips a warning that precedes the error", async (context) => {
+  const dir = await adoptedDirectory(context, yamlFor("dailyReview"));
+  mkdirSync(join(dir, ".github/mordecai"), { recursive: true });
+  writeFileSync(join(dir, ".github/mordecai/architecture.md"), "# architecture\n");
+  writeFileSync(join(dir, "factory.yaml"), `${yamlFor("dailyReview")}experts:\n  architecture:\n    instructions: .github/mordecai/architecture.md\n`);
+  const path = join(dir, ".github/workflows/mordecai.yml");
+  writeFileSync(path, readFileSync(path, "utf8").replaceAll("uses:", "uses: #"));
+  const [problem] = await workflowProblems(dir);
+  assert.match(problem, /^Cannot check \.github\/workflows\/mordecai\.yml: could not look up the newest Mordecai release/);
+  assert.doesNotMatch(problem, /overrides the built-in/);
 });
 
 // ---- bootstrap.sh installs ----

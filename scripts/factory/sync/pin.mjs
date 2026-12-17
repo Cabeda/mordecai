@@ -76,6 +76,29 @@ export function tagPointingAt(git, runtime, sha, preferred) {
 }
 
 /**
+ * The release tag of a commit: with a `--runtime` checkout that checkout answers (`git tag --points-at`);
+ * without one, the release list of the remote (annotated tags peeled). `undefined` when it has none or the lookup fails:
+ * a missing tag is never an error, the commit is then called untagged.
+ */
+export function releaseTagOf({ git, repository = DEFAULT_REPOSITORY, runtime, sha, preferred }) {
+  if (runtime) return tagPointingAt(git, runtime, sha, preferred);
+  try {
+    const same = listReleases({ git, repository }).filter((release) => release.sha === sha).map((release) => release.tag);
+    return same.includes(preferred) ? preferred : same[0];
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why a fetch failed: Node's `fetch failed` hides the reason in `cause` (ECONNRESET, ENOTFOUND, a timeout...). */
+function failureReason(error) {
+  if (!(error instanceof Error)) return String(error);
+  const cause = error.cause;
+  const why = cause instanceof Error ? (cause.message || cause.code) : cause;
+  return why ? String(why) : error.message;
+}
+
+/**
  * Which of `files` lack a `workflow_call` trigger at `sha`: { missing } or, when the lookup itself failed,
  * { missing, unverified: reason }. A file that is not there (HTTP 404, or absent from the checkout) is missing.
  */
@@ -100,7 +123,7 @@ export async function checkCallable({ git, fetch, runtime, repository, sha, file
       if (!response.ok) return { missing, unverified: `HTTP ${response.status} for ${url}` };
       text = await response.text();
     } catch (error) {
-      return { missing, unverified: `${url}: ${error instanceof Error ? error.message : String(error)}` };
+      return { missing, unverified: `${url}: ${failureReason(error)}` };
     }
     if (!acceptsWorkflowCall(text)) missing.push(file);
   }
@@ -125,22 +148,17 @@ async function searchReleases({ git, fetch, runtime, repository, files, hint, ex
   return { newest: releases[0].tag };
 }
 
-/** Where to point someone when no release works: this checkout's HEAD, or the current main of the repository. */
-function pinInstead({ git, runtime, repository, command }) {
+/**
+ * The command that works when no release can be used: pin a commit. The commit is this checkout's HEAD when
+ * `--runtime` is given, otherwise a description of the one to use (no lookup is made: the network may be why we are here).
+ */
+export function pinInstead({ git, runtime, repository, command }) {
   let sha;
-  let note = "";
   if (runtime) {
     const head = git(["-C", runtime, "rev-parse", "HEAD"]);
     if (head.status === 0 && SHA.test(head.stdout.trim())) sha = head.stdout.trim();
-  } else {
-    const main = git(["ls-remote", `https://github.com/${repository}`, "refs/heads/main"]);
-    const hit = main.status === 0 ? main.stdout.split("\n").map((line) => line.split("\t")).find(([found]) => SHA.test(found ?? "")) : undefined;
-    if (hit) {
-      sha = hit[0];
-      note = ` (${sha} is the current main of github.com/${repository})`;
-    }
   }
-  return `mordecai ${command} --sha ${sha ?? "<sha>"} --runtime PATH${note}`;
+  return `mordecai ${command} --sha ${sha ?? `<a commit of ${repository} that includes modular adoption>`} --runtime PATH`;
 }
 
 /**
@@ -159,7 +177,8 @@ function refuseDowngrade({ git, runtime, existing, sha, named, silent, err }) {
   // Exit 0: the new commit is an ancestor of the pinned one. Exit 1: it is not. Anything else: git could not tell.
   const ancestry = git(["-C", runtime, "merge-base", "--is-ancestor", sha, existing.sha]);
   if (ancestry.status === 0) {
-    throw new PinError(`${named} is older than the current pin ${existing.sha}; pass --allow-downgrade to move back`);
+    const current = existing.tag ?? tagPointingAt(git, runtime, existing.sha) ?? "untagged";
+    throw new PinError(`${named} is older than the current pin ${existing.sha} (${current}); pass --allow-downgrade to move back`);
   }
   if (ancestry.status !== 1) skip(`git merge-base failed: ${ancestry.stderr.trim() || `exit ${ancestry.status}`}`);
 }
@@ -179,23 +198,24 @@ function refuseDowngrade({ git, runtime, existing, sha, named, silent, err }) {
  * @param {string} [input.upgradeFlag] the flag that names a release tag in that command
  * @returns {Promise<{ sha: string, tag?: string }>}
  */
-export async function choosePin({ options, existing = {}, files, git, fetch, err, repository = DEFAULT_REPOSITORY, command = "sync", upgradeFlag = "--upgrade", hint }) {
+export async function choosePin({ options, existing = {}, files, git, fetch, err, repository = DEFAULT_REPOSITORY, command = "sync", upgradeFlag = "--upgrade" }) {
   const { runtime } = options;
+  // Every message about "no release works" gives the command that does: pin a commit.
+  const hint = `pin a commit instead: ${pinInstead({ git, runtime, repository, command })}`;
   const verified = (sha) => {
-    if (runtime) {
-      if (git(["-C", runtime, "cat-file", "-e", `${sha}^{commit}`]).status !== 0) throw new PinError(`--sha ${sha} is not a commit in --runtime ${runtime}`);
-    } else {
-      err(`note: --sha ${sha} was not verified locally; pass --runtime PATH to check it\n`);
-    }
+    if (runtime && git(["-C", runtime, "cat-file", "-e", `${sha}^{commit}`]).status !== 0) throw new PinError(`--sha ${sha} is not a commit in --runtime ${runtime}`);
   };
   const lookup = { git, fetch, runtime, repository, files };
   let sha;
   let tag;
   let checked = false;
+  // --sha without a checkout: the check is made on raw.githubusercontent.com and says so once, when it passes.
+  let announce = false;
   if (options.upgrade) {
     if (options.sha) {
       verified(options.sha);
       sha = options.sha;
+      announce = !runtime;
       if (runtime) {
         const real = resolveTag(git, repository, options.upgrade, runtime);
         if (real !== sha) throw new PinError(`tag ${options.upgrade} points at ${real}, not ${sha}; drop --sha or pass the matching commit`);
@@ -204,16 +224,17 @@ export async function choosePin({ options, existing = {}, files, git, fetch, err
         err(`note: ${options.upgrade} was not checked against --sha ${sha}, so the file names no tag; pass --runtime PATH to check it\n`);
       }
     } else {
-      sha = resolveTag(git, repository, options.upgrade, runtime, { hint });
+      sha = resolveTag(git, repository, options.upgrade, runtime);
       tag = options.upgrade;
     }
-    if (!options.allowDowngrade) refuseDowngrade({ git, runtime, existing, sha, named: `${options.upgrade} (${sha})`, silent: false, err });
+    if (!options.allowDowngrade) refuseDowngrade({ git, runtime, existing, sha, named: `${upgradeFlag} ${options.upgrade} (${sha})`, silent: false, err });
   } else if (options.sha) {
     verified(options.sha);
     sha = options.sha;
+    announce = !runtime;
     tag = sha === existing.sha ? existing.tag : undefined;
     if (runtime) tag = tagPointingAt(git, runtime, sha, tag);
-    if (!options.allowDowngrade) refuseDowngrade({ git, runtime, existing, sha, named: `--sha ${sha}`, silent: true, err });
+    if (!options.allowDowngrade) refuseDowngrade({ git, runtime, existing, sha, named: `--sha ${sha} (${tag ?? "untagged"})`, silent: true, err });
   } else if (existing.sha) {
     ({ sha, tag } = existing);
     if (runtime) tag = tagPointingAt(git, runtime, sha, tag);
@@ -248,6 +269,7 @@ export async function choosePin({ options, existing = {}, files, git, fetch, err
         }
         throw new PinError(`${labelOf(pin)} predates callable workflows (${result.missing.join(", ")} lack a workflow_call trigger). Pin a commit that has them: --sha <commit> --runtime PATH${release}`);
       }
+      if (announce) err(`verified ${labelOf(pin)} accepts workflow_call (raw.githubusercontent.com)\n`);
     }
   }
   return pin;

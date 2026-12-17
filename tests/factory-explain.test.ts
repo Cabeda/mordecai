@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, describe, it } from "node:test";
 import { loadConfig } from "../scripts/factory/config.mjs";
-import { describeCron, explain, releaseLabel, schedulesOf } from "../scripts/factory/cli/explain.mjs";
+import { describeCron, explain, pinnedRelease, releaseLabel, schedulesOf } from "../scripts/factory/cli/explain.mjs";
 import { githubWorkflow, MODULE_WORKFLOWS } from "../scripts/factory/sync/generate.mjs";
 import { DIGEST_LABEL, EXPLORED_LABEL } from "../scripts/daily-review/labels.mjs";
 import * as publisher from "../scripts/daily-review/lib.mjs";
@@ -207,7 +207,7 @@ describe("mordecai explain CLI", () => {
   it("reads FACTORY_CONFIG and exits 0", () => {
     const result = run([]);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /^Mordecai (?:v\d+\.\d+\.\d+|unreleased(?: \([0-9a-f]+\))?) · factory\.yaml v1\n/);
+    assert.match(result.stdout, /^Mordecai CLI (?:v\d+\.\d+\.\d+|unreleased(?: \([0-9a-f]+\))?) · factory\.yaml v1\n/);
     assert.doesNotMatch(result.stdout, /Mordecai v1\.6\.0/, "package.json's version is not the release");
   });
   it("fails with exit 2 when there is no factory.yaml here, never describing Mordecai's own", () => {
@@ -217,7 +217,7 @@ describe("mordecai explain CLI", () => {
         encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }),
       });
       assert.equal(result.status, 2);
-      assert.equal(result.stderr, `No factory.yaml in ${realpathSync(dir)}. Run \`mordecai init --module pullRequestReview\` to start, or set FACTORY_CONFIG.\n`);
+      assert.equal(result.stderr, `No factory.yaml in ${realpathSync(dir)}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` to start, or set FACTORY_CONFIG.\n`);
       assert.equal(result.stdout, "");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -239,7 +239,7 @@ describe("mordecai explain CLI", () => {
     writeFileSync(join(dir, ".github/mordecai/architecture.md"), "# architecture\n");
     const again = explainHere();
     assert.equal(again.status, 0, again.stderr);
-    assert.match(again.stdout, /^Mordecai \S+(?: \(\w+\))? · factory\.yaml v1\nConfig: factory\.yaml\n/);
+    assert.match(again.stdout, /^Mordecai CLI \S+(?: \(\w+\))? · factory\.yaml v1\nConfig: factory\.yaml\n/);
     // architecture is defined by the file with a built-in's name: an override, and the built-in still runs.
     assert.equal(again.stderr, "warning: experts.architecture overrides the built-in architecture expert; in this release the built-in still runs and .github/mordecai/architecture.md is not read\n");
   });
@@ -312,36 +312,44 @@ describe("mordecai explain names the release by tag, never by package.json", () 
     return dir;
   };
 
-  it("is the tag the generated workflow pins, whatever the running checkout is", (context) => {
-    assert.equal(releaseLabel(consumer(context, " # v1.22.0"), runtime(context, "v2.0.0")), "v1.22.0");
-    // A comment that is not a release tag says nothing; the checkout answers.
-    assert.equal(releaseLabel(consumer(context, " # main"), runtime(context, "v2.0.0")), "v2.0.0");
+  it("pinnedRelease is the commit the generated workflow pins and the release tag it names, else untagged", (context) => {
+    assert.deepEqual(pinnedRelease(consumer(context, " # v1.22.0")), { sha: SHA, tag: "v1.22.0" });
+    // A comment that is not a release tag names no release.
+    assert.deepEqual(pinnedRelease(consumer(context, " # main")), { sha: SHA, tag: undefined });
+    assert.deepEqual(pinnedRelease(consumer(context, "")), { sha: SHA, tag: undefined });
+    assert.equal(pinnedRelease(scratch(context)), undefined, "no generated workflow, no pin");
   });
 
-  it("is the exact tag of the running checkout when the workflow names none, else unreleased (<short sha>)", (context) => {
-    const empty = scratch(context);
-    assert.equal(releaseLabel(empty, runtime(context, "v2.0.0")), "v2.0.0");
+  it("releaseLabel is the exact tag of the running checkout, else unreleased (<short sha>), whatever the workflow pins", (context) => {
+    assert.equal(releaseLabel(runtime(context, "v2.0.0")), "v2.0.0");
     const untagged = runtime(context);
-    assert.equal(releaseLabel(empty, untagged), `unreleased (${git(untagged, "rev-parse", "--short", "HEAD")})`);
+    assert.equal(releaseLabel(untagged), `unreleased (${git(untagged, "rev-parse", "--short", "HEAD")})`);
     // A tag on an older commit is not an exact match for HEAD.
     const behind = runtime(context, "v1.0.0");
     writeFileSync(join(behind, "f"), "x");
     git(behind, "add", ".");
     git(behind, "commit", "--quiet", "-m", "later");
-    assert.match(releaseLabel(empty, behind), /^unreleased \([0-9a-f]+\)$/);
+    assert.match(releaseLabel(behind), /^unreleased \([0-9a-f]+\)$/);
     // Not a git checkout at all (an installed copy).
-    assert.equal(releaseLabel(empty, scratch(context)), "unreleased");
+    assert.equal(releaseLabel(scratch(context)), "unreleased");
   });
 
-  it("prints that release in the header of the CLI", (context) => {
+  it("prints the CLI's own release in the header and the pin of the repository on its own line", (context) => {
     const dir = consumer(context, " # v1.22.0");
     const result = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], { encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }) });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /^Mordecai v1\.22\.0 · factory\.yaml v1\n/);
+    assert.match(result.stdout, new RegExp(`^Mordecai CLI (?:v\\d+\\.\\d+\\.\\d+|unreleased(?: \\([0-9a-f]+\\))?) · factory\\.yaml v1\\nConfig: factory\\.yaml\\nPinned: ${SHA} \\(v1\\.22\\.0\\)\\n\\n`));
+    assert.doesNotMatch(result.stdout.split("\n")[0], /v1\.22\.0/, "the header is the CLI, not the pin");
+    const untagged = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], { encoding: "utf8", cwd: consumer(context, ""), env: cleanEnv({ FACTORY_CONFIG: undefined }) });
+    assert.match(untagged.stdout, new RegExp(`\\nPinned: ${SHA} \\(untagged\\)\\n`));
+    const json = JSON.parse(spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs"), "--json"], { encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }) }).stdout);
+    assert.deepEqual(json.pinned, { sha: SHA, tag: "v1.22.0" });
+
+    // No generated workflow: no Pinned line.
     const bare = scratch(context);
     writeFileSync(join(bare, "factory.yaml"), readFileSync(REVIEW_ONLY, "utf8"));
     const unpinned = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], { encoding: "utf8", cwd: bare, env: cleanEnv({ FACTORY_CONFIG: undefined }) });
-    assert.doesNotMatch(unpinned.stdout, /v1\.6\.0/);
-    assert.match(unpinned.stdout, /^Mordecai (?:v\d+\.\d+\.\d+|unreleased(?: \([0-9a-f]+\))?) · /);
+    assert.doesNotMatch(unpinned.stdout, /v1\.6\.0|Pinned:/);
+    assert.match(unpinned.stdout, /^Mordecai CLI (?:v\d+\.\d+\.\d+|unreleased(?: \([0-9a-f]+\))?) · /);
   });
 });

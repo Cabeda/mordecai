@@ -169,7 +169,17 @@ export async function workflowProblems(dir, { env = {} } = {}) {
   });
   if (code === 0) return [];
   if (code === 1) return [`${GENERATED_WORKFLOW} is out of date: run \`mordecai sync\` and commit the result`];
-  return [`Cannot check ${GENERATED_WORKFLOW}: ${stderr.trim().split("\n")[0]}`];
+  const lines = stderr.split("\n").map((line) => line.trim()).filter(Boolean);
+  // A module the file runs but factory.yaml no longer enables: sync would remove it, so the preview refuses. Say what
+  // is wrong, not what sync warned about on the way.
+  const removed = lines.flatMap((line) => /^warning: (\w+) is enabled in \S+ but not in factory\.yaml; this sync removes it$/.exec(line)?.[1] ?? []);
+  if (removed.length > 0) {
+    return [`${GENERATED_WORKFLOW} still runs ${removed.join(", ")}, which factory.yaml no longer enables; ` +
+      `re-enable ${removed.length === 1 ? "it" : "them"} in factory.yaml, or regenerate the workflow with \`mordecai sync\``];
+  }
+  // Notes and warnings come first on stderr; the error is the first line that is neither.
+  const error = lines.find((line) => !/^(?:note|warning):/.test(line)) ?? "mordecai sync failed";
+  return [`Cannot check ${GENERATED_WORKFLOW}: ${error.replace(/^mordecai sync: /, "")}`];
 }
 
 /**

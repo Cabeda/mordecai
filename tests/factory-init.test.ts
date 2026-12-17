@@ -566,10 +566,12 @@ test("without --runtime-ref init pins the newest release that accepts workflow_c
   assert.deepEqual(looked.map((args) => args[2]), ["refs/tags/v1.5.0^{}"]);
 });
 
-test("init says how to pin by hand when the newest release cannot be looked up", async () => {
+test("init says how to pin by hand when the newest release cannot be looked up", async (context) => {
+  const world = createWorld();
+  context.after(() => world.cleanup());
   const run = offline({ git: () => ({ status: 1, stdout: "", stderr: "offline" }) });
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 2);
-  assert.equal(run.stderr(), "mordecai init: could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline; pass --runtime-ref TAG\n");
+  assert.equal(run.stderr(), "mordecai init: could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline; pin a commit instead: mordecai init --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH\n");
   assert.doesNotMatch(run.stderr(), /Usage:/);
 });
 
@@ -619,20 +621,23 @@ test("the refusal names --runtime-ref <tag> only when an older release does acce
   assert.equal(none.stderr(), REFUSED(`v1.6.0 (${b})`));
 });
 
-test("with no release that accepts workflow_call init says to pin a commit, with the command it would run", async () => {
-  const main = "9".repeat(40);
-  const run = offline({ git: remoteGit({ "v1.22.0": SHA }, main), fetch: callableFetch({ uncallable: ["factory-reviewer.yml"] }).fetch });
+test("with no release that accepts workflow_call init says to pin a commit, with the command it would run", async (context) => {
+  const world = createWorld();
+  context.after(() => world.cleanup());
+  const run = offline({ git: remoteGit({ "v1.22.0": SHA }, "9".repeat(40)), fetch: callableFetch({ uncallable: ["factory-reviewer.yml"] }).fetch });
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 2);
-  assert.equal(run.stderr(), `mordecai init: No Mordecai release accepts workflow_call yet (newest: v1.22.0). Pin a commit instead: mordecai init --sha ${main} --runtime PATH (${main} is the current main of github.com/Cabeda/mordecai)\n`);
-  assert.doesNotMatch(run.stderr(), /Usage:/);
+  assert.equal(run.stderr(), "mordecai init: No Mordecai release accepts workflow_call yet (newest: v1.22.0). Pin a commit instead: mordecai init --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH\n");
+  assert.doesNotMatch(run.stderr(), /Usage:|--runtime-ref|--upgrade|current main/);
 });
 
-test("a pin nobody could fetch is `could not verify`; --no-verify-pin skips the check with a note", async () => {
+test("a pin nobody could fetch is `could not verify`; --no-verify-pin skips the check with a note", async (context) => {
+  const world = createWorld();
+  context.after(() => world.cleanup());
   const unreachable = offline({ fetch: callableFetch({ fail: "ECONNRESET" }).fetch });
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", SHA], unreachable.io), 2);
   assert.equal(unreachable.stderr().split("\n").at(-2), `mordecai init: could not verify that ${SHA} accepts workflow_call (${rawUrl(SHA, "factory-reviewer.yml")}: ECONNRESET); pass --runtime PATH, or --no-verify-pin to skip`);
 
-  const skipped = offline({ fetch: noFetch });
+  const skipped = offline({ fetch: noFetch(context) });
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", SHA, "--no-verify-pin"], skipped.io), 0, skipped.stderr());
   assert.match(skipped.stderr(), new RegExp(`note: ${SHA} was not checked for workflow_call \\(--no-verify-pin\\)`));
 });
@@ -655,7 +660,7 @@ test("init --sha with --runtime checks the commit in the checkout; the pull requ
   const args = reviewArgs(f).filter((arg, index, all) => arg !== "--runtime-ref" && all[index - 1] !== "--runtime-ref");
 
   // An untagged commit, found callable in the checkout (an inline `on: [..]` list counts); no network at all.
-  const live = offline({ git: remoteGit({}), fetch: noFetch });
+  const live = offline({ git: remoteGit({}), fetch: noFetch(context) });
   assert.equal(await init([...args, "--sha", tip, "--runtime", checkout], live.io), 0, live.stderr());
   assert.equal(live.stderr(), "");
   assert.match(world.state().createdBody, new RegExp(`pinned to Mordecai commit ${tip} \\(untagged commit\\)`));
@@ -663,13 +668,13 @@ test("init --sha with --runtime checks the commit in the checkout; the pull requ
   assert.equal(world.state().variables.FACTORY_RUNTIME_SHA, tip);
 
   // The old commit does not accept workflow_call.
-  const refused = offline({ git: remoteGit({}), fetch: noFetch });
+  const refused = offline({ git: remoteGit({}), fetch: noFetch(context) });
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", old, "--runtime", checkout], refused.io), 2);
   assert.equal(refused.stderr(), REFUSED(old));
 
   // A tag in the checkout names the commit and the body says both.
   run("tag", "v3.0.0");
-  const tagged = offline({ git: remoteGit({}), fetch: noFetch });
+  const tagged = offline({ git: remoteGit({}), fetch: noFetch(context) });
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", tip, "--runtime", checkout], tagged.io), 0, tagged.stderr());
   assert.match(tagged.stdout(), new RegExp(`pinned to Mordecai v3\\.0\\.0 \\(commit ${tip}\\)`));
 });
@@ -793,4 +798,132 @@ test("the fake gh answers --jq .field and --jq '.[0].field', and fails loudly fo
     assert.match(refused.stderr, /unsupported --jq expression/, expression);
     assert.equal(refused.stdout, "", expression);
   }
+});
+
+// ---- review round 5: --sha is verified on raw.githubusercontent.com, a real run probes gh first, the dry run says what is missing ----
+
+test("init --sha without --runtime is verified on raw.githubusercontent.com and says so in one line, in a dry run and a real run", async (context) => {
+  const world = createWorld();
+  context.after(() => world.cleanup());
+  const f = files(context);
+  const fetched = callableFetch();
+  const dry = offline({ fetch: fetched.fetch });
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", SHA], dry.io), 0, dry.stderr());
+  assert.equal(dry.stderr(), `verified ${SHA} accepts workflow_call (raw.githubusercontent.com)\n`);
+  assert.deepEqual(fetched.urls, [rawUrl(SHA, "factory-reviewer.yml")], "the commit was really looked up");
+
+  const real = callableFetch();
+  const run = offline({ fetch: real.fetch });
+  const args = reviewArgs(f).filter((arg, index, all) => arg !== "--runtime-ref" && all[index - 1] !== "--runtime-ref");
+  assert.equal(await init([...args, "--sha", SHA], run.io), 0, run.stderr());
+  assert.equal(run.stderr(), `verified ${SHA} accepts workflow_call (raw.githubusercontent.com)\n`, "sync, called with that pin, does not repeat it");
+  assert.deepEqual(real.urls, [rawUrl(SHA, "factory-reviewer.yml")], "checked once");
+
+  // --no-verify-pin is the only way out, and then nothing claims it was verified.
+  const skipped = offline({ fetch: noFetch(context) });
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", SHA, "--no-verify-pin"], skipped.io), 0);
+  assert.equal(skipped.stderr(), `note: ${SHA} was not checked for workflow_call (--no-verify-pin)\n`);
+});
+
+test("a real run asks gh whether it is signed in before it reads anything, and stops with the same message, exit 2, nothing changed", async (context) => {
+  const world = createWorld({ signedOut: true });
+  context.after(() => world.cleanup());
+  const f = files(context);
+  const run = offline({ fetch: noFetch(context) });
+  assert.equal(await init(reviewArgs(f), run.io), 2);
+  assert.deepEqual(world.calls(), [["auth", "status"]], "the sign-in probe is the first and only gh call");
+  assert.equal(run.stderr(), `mordecai init: ${signedOut(REPO).replace(/\n$/, "")}\n`);
+  assert.doesNotMatch(run.stderr(), /Usage:/);
+  assert.deepEqual(world.branches(), ["main"]);
+
+  // Signed in: the probe passes and the run goes on to its reads.
+  const ready = createWorld();
+  context.after(() => ready.cleanup());
+  const again = offline();
+  assert.equal(await init(reviewArgs(f), again.io), 0, again.stderr());
+  assert.deepEqual(ready.calls()[0], ["auth", "status"]);
+});
+
+test("a dry run lists the inputs a real run would still need, and only the missing ones", async (context) => {
+  const world = createWorld();
+  context.after(() => world.cleanup());
+  const needed = async (...more: string[]) => {
+    const run = offline();
+    assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", ...more], run.io), 0, run.stderr());
+    return run.stdout().split("\n").filter((line) => line.startsWith("Inputs still needed"));
+  };
+  const line = (text: string) => [`Inputs still needed for a real run: ${text}`];
+  assert.deepEqual(await needed(), line("--app-id ID --key-file PATH (or --create-app), --model-key-file PATH"));
+  assert.deepEqual(await needed("--app-id", "42"), line("--key-file PATH, --model-key-file PATH"));
+  assert.deepEqual(await needed("--key-file", "k.pem"), line("--app-id ID (or --create-app), --model-key-file PATH"));
+  assert.deepEqual(await needed("--create-app"), line("--key-file PATH, --model-key-file PATH"));
+  assert.deepEqual(await needed("--create-app", "--key-file", "k.pem"), line("--model-key-file PATH"));
+  assert.deepEqual(await needed("--app-id", "42", "--key-file", "k.pem"), line("--model-key-file PATH"));
+  assert.deepEqual(await needed("--app-id", "42", "--key-file", "k.pem", "--model-key-file", "m.key"), [], "nothing missing, nothing said");
+});
+
+test("a dry run plans the pin the repository records, like a real run, and names its release", async (context) => {
+  const other = "e".repeat(40);
+  const world = createWorld({ variables: { FACTORY_RUNTIME_SHA: other } });
+  context.after(() => world.cleanup());
+  const tags = { "v1.22.0": SHA, "v1.20.0": other };
+  const dryArgs = ["--dry-run", "--repo", REPO, "--module", "pullRequestReview"];
+
+  // The recorded pin wins over the newest release; the release list names it.
+  const fetched = callableFetch();
+  const dry = offline({ git: remoteGit(tags), fetch: fetched.fetch });
+  assert.equal(await init(dryArgs, dry.io), 0, dry.stderr());
+  assert.match(dry.stdout(), new RegExp(`pinned to Mordecai v1\\.20\\.0 \\(commit ${other}\\)`));
+  assert.match(dry.stdout(), /Mordecai v1\.20\.0 · factory\.yaml v1/);
+  assert.doesNotMatch(dry.stdout(), new RegExp(SHA));
+  assert.doesNotMatch(dry.stderr(), /pinning/, "a recorded pin is not `the newest release`");
+  assert.deepEqual(fetched.urls, [rawUrl(other, "factory-reviewer.yml")], "and it is checked like any other pin");
+
+  // Not a release: the commit, untagged.
+  const untagged = offline({ git: remoteGit({ "v1.22.0": SHA }) });
+  assert.equal(await init(dryArgs, untagged.io), 0, untagged.stderr());
+  assert.match(untagged.stdout(), new RegExp(`pinned to Mordecai commit ${other} \\(untagged commit\\)`));
+
+  // An explicit pin on the command line replaces it, in the plan as in a real run.
+  const explicit = offline({ git: remoteGit(tags) });
+  assert.equal(await init([...dryArgs, "--runtime-ref", "v1.22.0"], explicit.io), 0, explicit.stderr());
+  assert.match(explicit.stdout(), new RegExp(`pinned to Mordecai v1\\.22\\.0 \\(commit ${SHA}\\)`));
+
+  // A signed-out gh cannot say what is recorded: the newest release is planned, with the usual warning.
+  const out = createWorld({ signedOut: true });
+  context.after(() => out.cleanup());
+  const blind = offline({ git: remoteGit(tags) });
+  assert.equal(await init(dryArgs, blind.io), 0, blind.stderr());
+  assert.match(blind.stdout(), new RegExp(`pinned to Mordecai v1\\.22\\.0 \\(commit ${SHA}\\)`));
+  assert.match(blind.stdout(), /gh: not signed in/);
+});
+
+test("a recorded pin names its release in the plan, the pull request and the caller, from the release list or the --runtime checkout", async (context) => {
+  const other = "e".repeat(40);
+  const world = createWorld({ variables: { FACTORY_RUNTIME_SHA: other } });
+  context.after(() => world.cleanup());
+  const f = files(context);
+  const bare = ["--repo", REPO, "--module", "pullRequestReview", "--app-id", "42", "--key-file", f.pem, "--model-key-file", f.model];
+  const run = offline({ git: remoteGit({ "v1.22.0": SHA, "v1.20.0": other }) });
+  assert.equal(await init(bare, run.io), 0, run.stderr());
+  assert.ok(world.show("mordecai/adopt", ".github/workflows/mordecai.yml").includes(`@${other} # v1.20.0`));
+  assert.match(world.state().createdBody, new RegExp(`pinned to Mordecai v1\\.20\\.0 \\(commit ${other}\\)`));
+  assert.equal(world.state().variables.FACTORY_RUNTIME_SHA, other);
+
+  // With --runtime the checkout answers (`git tag --points-at`), and the remote's list is not asked.
+  const checkout = mkdtempSync(join(tmpdir(), "mordecai-init-recorded-"));
+  context.after(() => rmSync(checkout, { recursive: true, force: true }));
+  const git = (...argv: string[]) => { const result = spawnSync("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@t.invalid", ...argv], { encoding: "utf8", env: cleanEnv() }); assert.equal(result.status, 0, result.stderr); return result.stdout.trim(); };
+  git("init", "--quiet");
+  mkdirSync(join(checkout, ".github/workflows"), { recursive: true });
+  writeFileSync(join(checkout, ".github/workflows/factory-reviewer.yml"), "on: [workflow_call]\n");
+  git("add", "-A"); git("commit", "--quiet", "-m", "callable"); git("tag", "v3.0.0");
+  const tip = git("rev-parse", "HEAD");
+  const local = createWorld({ variables: { FACTORY_RUNTIME_SHA: tip } });
+  context.after(() => local.cleanup());
+  const asked: string[][] = [];
+  const viaCheckout = offline({ git: remoteGit({}, undefined, asked), fetch: noFetch(context) });
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--runtime", checkout], viaCheckout.io), 0, viaCheckout.stderr());
+  assert.match(viaCheckout.stdout(), new RegExp(`pinned to Mordecai v3\\.0\\.0 \\(commit ${tip}\\)`));
+  assert.deepEqual(asked.filter((args) => args[0] === "ls-remote"), [], "the remote was not asked");
 });

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { main, parseArgs } from "../scripts/factory/sync/cli.mjs";
 import { githubWorkflow } from "../scripts/factory/sync/generate.mjs";
-import { callableFetch, writeCallableWorkflows } from "./fixtures/callable.ts";
+import { callableFetch, noFetch, rawUrl, writeCallableWorkflows } from "./fixtures/callable.ts";
 import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
 
 // The default loader reads the process environment; a shell's FACTORY_* must not steer it.
@@ -17,7 +17,12 @@ const WORKFLOW = ".github/workflows/mordecai.yml";
 type Context = { after: (fn: () => void) => void };
 type Modules = Record<string, any>;
 
+// The test that is running (a file's tests run one at a time): a harness given no fetch must not use the network,
+// and fails the test afterwards if it did, even when the code under test swallowed the error.
+let running: Context | undefined;
+
 function scratch(context: Context): string {
+  running = context;
   const dir = mkdtempSync(join(tmpdir(), "mordecai-sync-pin-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
@@ -48,12 +53,16 @@ function harness(cwd: string, enabled: string[], extra: Record<string, unknown> 
     cwd, stdout: (text: string) => out.push(text), stderr: (text: string) => err.push(text),
     loadConfig: () => ({ modules: modules(enabled), ...config }),
     git: () => ({ status: 1, stdout: "", stderr: "no network in tests" }),
-    // Every pin accepts workflow_call, with no network; a test about the check passes its own.
-    fetch: callableFetch().fetch,
+    // No network unless the test asks for it: a --runtime checkout answers, and a test that fetches passes its own fetch.
+    fetch: noFetch(running),
     ...extra,
   };
   return { io, out: () => out.join(""), err: () => err.join("") };
 }
+
+/** A harness for a test that pins a commit without --runtime: raw.githubusercontent.com answers (every pin accepts workflow_call). */
+const harnessNet = (cwd: string, enabled: string[], extra: Record<string, unknown> = {}, config: Modules = {}) =>
+  harness(cwd, enabled, { fetch: callableFetch().fetch, ...extra }, config);
 
 /** A Mordecai checkout: c0 (v1.2.0, v1.9.0, v1.10.0), c1 (v1.5.0), c2 (v1.6.0), c3 (no tag). */
 function runtimeCheckout(context: Context) {
@@ -86,13 +95,20 @@ const pinLine = (text: string) => text.split("\n").find((line) => line.includes(
 
 // ---- G4: a pin comment names a tag that points at the commit ----
 
-test("--sha without --runtime pins the commit, names no tag, and says it was not verified", async (context) => {
+test("--sha without --runtime pins the commit, names no tag, and says in one line that raw.githubusercontent.com verified it", async (context) => {
   const dir = scratch(context);
-  const run = harness(dir, ["pullRequestReview"]);
+  const { fetch, urls } = callableFetch();
+  const run = harness(dir, ["pullRequestReview"], { fetch });
   assert.equal(await main(["--forge", "github", "--sha", SHA], run.io), 0);
   assert.equal(written(dir), githubWorkflow(modules(["pullRequestReview"]), { sha: SHA }));
   assert.ok(pinLine(written(dir)).endsWith(`@${SHA}`), pinLine(written(dir)));
-  assert.equal(run.err(), `note: --sha ${SHA} was not verified locally; pass --runtime PATH to check it\n`);
+  assert.equal(run.err(), `verified ${SHA} accepts workflow_call (raw.githubusercontent.com)\n`);
+  assert.deepEqual(urls, [rawUrl(SHA, "factory-reviewer.yml")], "the commit was really looked up");
+
+  // The only way out of the check is --no-verify-pin, and then nothing claims it was verified.
+  const skipped = harness(scratch(context), ["pullRequestReview"], { fetch: noFetch(context) });
+  assert.equal(await main(["--forge", "github", "--sha", SHA, "--no-verify-pin"], skipped.io), 0);
+  assert.equal(skipped.err(), `note: ${SHA} was not checked for workflow_call (--no-verify-pin)\n`);
 });
 
 test("--sha with --runtime names the highest semver tag at that commit and refuses a commit the checkout lacks", async (context) => {
@@ -121,27 +137,27 @@ test("a recorded tag is kept only while its commit is; --upgrade TAG always name
   const git = realGit();
 
   // v1.6.0 also points at c2, but the caller asked for v1.5.0's commit by name.
-  const upgrade = harness(dir, ["pullRequestReview"], { git });
+  const upgrade = harnessNet(dir, ["pullRequestReview"], { git });
   assert.equal(await main(["--forge", "github", "--upgrade", "v1.5.0", "--runtime", runtime.dir], upgrade.io), 0, upgrade.err());
   assert.ok(pinLine(written(dir)).endsWith(`@${runtime.c1} # v1.5.0`), pinLine(written(dir)));
 
   // A plain run reads the pin from the file and has no reason to change it.
-  const plain = harness(dir, ["pullRequestReview"]);
+  const plain = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github"], plain.io), 0);
   assert.match(plain.out(), /is up to date/);
 
   // A different commit must not inherit the old tag. Without a checkout there is no comment...
-  const moved = harness(dir, ["pullRequestReview"]);
+  const moved = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github", "--sha", runtime.c2], moved.io), 0);
   assert.ok(pinLine(written(dir)).endsWith(`@${runtime.c2}`), pinLine(written(dir)));
   // ...and with one it names a tag of that commit.
-  const named = harness(dir, ["pullRequestReview"], { git });
+  const named = harnessNet(dir, ["pullRequestReview"], { git });
   assert.equal(await main(["--forge", "github", "--sha", runtime.c2, "--runtime", runtime.dir], named.io), 0);
   assert.ok(pinLine(written(dir)).endsWith(`@${runtime.c2} # v1.6.0`), pinLine(written(dir)));
 
   // With a checkout the comment is looked up again, so a stale one is corrected.
   writeFileSync(join(dir, WORKFLOW), written(dir).replace("# v1.6.0", "# v0.9.0"));
-  const corrected = harness(dir, ["pullRequestReview"], { git });
+  const corrected = harnessNet(dir, ["pullRequestReview"], { git });
   assert.equal(await main(["--forge", "github", "--runtime", runtime.dir], corrected.io), 0, corrected.err());
   assert.ok(pinLine(written(dir)).endsWith(`@${runtime.c2} # v1.6.0`), pinLine(written(dir)));
 });
@@ -150,41 +166,44 @@ test("a recorded tag is kept only while its commit is; --upgrade TAG always name
 
 test("a module the file enables but factory.yaml no longer does is warned about, and removing it needs --yes", async (context) => {
   const dir = scratch(context);
-  const both = harness(dir, ["pullRequestReview", "dailyReview"]);
+  const both = harnessNet(dir, ["pullRequestReview", "dailyReview"]);
   assert.equal(await main(["--forge", "github", "--sha", SHA], both.io), 0);
   const before = written(dir);
   const warning = `warning: dailyReview is enabled in ${WORKFLOW} but not in factory.yaml; this sync removes it\n`;
   const note = "";
 
-  const refused = harness(dir, ["pullRequestReview"]);
+  const refused = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github"], refused.io), 2);
   assert.ok(refused.err().startsWith(note + warning), refused.err());
   assert.match(refused.err(), /--yes/);
   assert.doesNotMatch(refused.err(), /Usage:/);
   assert.equal(written(dir), before, "nothing was written");
 
-  // K10: a preview and a check say the same, and refuse the same way, as the write they stand for.
+  // K10: a preview and a check say the same, and refuse the same way, as the write they stand for. They still show the diff.
   const refusal = "mordecai sync: nothing was written. Pass --yes to remove dailyReview, or enable it in factory.yaml.\n";
   for (const flag of ["--dry-run", "--check"]) {
-    const preview = harness(dir, ["pullRequestReview"]);
-    assert.equal(await main(["--forge", "github", flag], preview.io), 2, flag);
-    assert.equal(preview.err(), note + warning + refusal, flag);
-    assert.equal(preview.out(), "", `${flag} prints no diff before the refusal`);
-    assert.equal(written(dir), before);
     // With --yes they run as before.
-    const allowedPreview = harness(dir, ["pullRequestReview"]);
+    const allowedPreview = harnessNet(dir, ["pullRequestReview"]);
     assert.equal(await main(["--forge", "github", flag, "--yes"], allowedPreview.io), flag === "--check" ? 1 : 0, flag);
     assert.equal(allowedPreview.err().startsWith(note + warning), true, allowedPreview.err());
     assert.equal(written(dir), before, `${flag} --yes still writes nothing`);
+
+    const preview = harnessNet(dir, ["pullRequestReview"]);
+    assert.equal(await main(["--forge", "github", flag], preview.io), 2, flag);
+    assert.equal(preview.err(), note + warning + refusal, flag);
+    assert.match(preview.out(), /^--- a\/\.github\/workflows\/mordecai\.yml\n\+\+\+ b\/\.github\/workflows\/mordecai\.yml\n/, `${flag} shows the diff the refusal is about`);
+    assert.match(preview.out(), /^-# Modules: pullRequestReview, dailyReview\n\+# Modules: pullRequestReview$/m);
+    assert.ok(allowedPreview.out().endsWith(preview.out()), `${flag}: the same diff the allowed run prints`);
+    assert.equal(written(dir), before);
   }
 
-  const allowed = harness(dir, ["pullRequestReview"]);
+  const allowed = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github", "--yes"], allowed.io), 0);
   assert.equal(allowed.err(), note + warning);
   assert.match(written(dir), /^# Modules: pullRequestReview$/m);
 
   // Enabling more is not a removal.
-  const grown = harness(dir, ["pullRequestReview", "dailyReview"]);
+  const grown = harnessNet(dir, ["pullRequestReview", "dailyReview"]);
   assert.equal(await main(["--forge", "github"], grown.io), 0);
   assert.doesNotMatch(grown.err(), /warning/);
 });
@@ -196,7 +215,7 @@ test("sync warns that a custom expert in dailyReview.experts is validated but no
   mkdirSync(join(dir, ".github/mordecai"), { recursive: true });
   writeFileSync(join(dir, ".github/mordecai/architecture.md"), "# architecture\n");
   const customExperts = { architecture: { instructions: ".github/mordecai/architecture.md", tools: [] } };
-  const withCustom = harness(dir, ["dailyReview"], {
+  const withCustom = harnessNet(dir, ["dailyReview"], {
     loadConfig: () => ({ modules: modules(["dailyReview"], { experts: ["security", "architecture"] }), customExperts }),
   });
   assert.equal(await main(["--forge", "github", "--sha", SHA], withCustom.io), 0);
@@ -204,7 +223,7 @@ test("sync warns that a custom expert in dailyReview.experts is validated but no
   assert.doesNotMatch(withCustom.err(), /dailyReview\.experts/, "one warning, attributed to the experts entry the user wrote");
 
   // Defined but not selected, or only built-ins selected: nothing to say.
-  const unused = harness(dir, ["dailyReview"], { loadConfig: () => ({ modules: modules(["dailyReview"]), customExperts }) });
+  const unused = harnessNet(dir, ["dailyReview"], { loadConfig: () => ({ modules: modules(["dailyReview"]), customExperts }) });
   assert.equal(await main(["--forge", "github"], unused.io), 0);
   assert.doesNotMatch(unused.err(), /custom expert/);
 });
@@ -226,7 +245,7 @@ test("--migrate prints what the caller pins and where the copies came from, and 
   assert.match(upgrade, new RegExp(`^Migration plan \\(nothing is committed\\):\\nCaller pins ${runtime.c2} \\(v1\\.6\\.0\\); copies were taken from v1\\.5\\.0\\nApplying this also upgrades from v1\\.5\\.0 to v1\\.6\\.0\\.\\n\\n`));
 
   const byCommit = await plan("--from", runtime.c1, "--sha", runtime.c2);
-  assert.match(byCommit, new RegExp(`copies were taken from ${runtime.c1}\\nApplying this also upgrades from v1\\.5\\.0 to v1\\.6\\.0\\.\\n`));
+  assert.match(byCommit, new RegExp(`copies were taken from ${runtime.c1} \\(v1\\.5\\.0\\)\\nApplying this also upgrades from v1\\.5\\.0 to v1\\.6\\.0\\.\\n`));
 
   const same = await plan("--from", "v1.6.0", "--sha", runtime.c2);
   assert.match(same, /Caller pins [0-9a-f]{40} \(v1\.6\.0\); copies were taken from v1\.6\.0\n\n/);
@@ -241,13 +260,42 @@ test("--migrate prints what the caller pins and where the copies came from, and 
   assert.deepEqual(calls.filter((args) => args[0] === "ls-remote"), [], "--from TAG --runtime PATH resolves the tag in the checkout, never on the network");
 });
 
+test("--migrate --from SHA names the release that commit is, from the remote's release list when there is no --runtime", async (context) => {
+  const [five, six] = ["5".repeat(40), "6".repeat(40)];
+  const listed = (calls: string[][]) => (args: string[]) => {
+    calls.push(args);
+    return args[0] === "ls-remote" && args[1] === "--tags"
+      ? { status: 0, stdout: `${five}\trefs/tags/v1.5.0\n${six}\trefs/tags/v1.6.0\n${"7".repeat(40)}\trefs/tags/v1.6.0^{}\n`, stderr: "" }
+      : { status: 1, stdout: "", stderr: "offline" };
+  };
+  const plan = async (from: string, extra: Record<string, unknown> = {}) => {
+    const calls: string[][] = [];
+    const run = harnessNet(scratch(context), ["pullRequestReview"], { git: listed(calls), migrateSource: { read: async () => null }, ...extra });
+    assert.equal(await main(["--migrate", "--forge", "github", "--sha", SHA, "--from", from], run.io), 0, run.err());
+    return { out: run.out(), calls };
+  };
+  const named = await plan(five);
+  assert.match(named.out, new RegExp(`Caller pins ${SHA} \\(untagged\\); copies were taken from ${five} \\(v1\\.5\\.0\\)\\n`));
+  // An annotated tag names the commit it peels to, not its own object.
+  const peeled = await plan("7".repeat(40));
+  assert.match(peeled.out, /copies were taken from 7{40} \(v1\.6\.0\)\n/);
+  const none = await plan("8".repeat(40));
+  assert.match(none.out, /copies were taken from 8{40} \(untagged\)\n/);
+  // A release list that cannot be read is not an error: the commit is untagged.
+  const offline = await plan(five, { git: () => ({ status: 1, stdout: "", stderr: "offline" }) });
+  assert.match(offline.out, new RegExp(`copies were taken from ${five} \\(untagged\\)\\n`));
+  // A pin whose tag is known needs no lookup.
+  const same = await plan(SHA, {});
+  assert.match(same.out, new RegExp(`copies were taken from ${SHA} \\(untagged\\)\\n`));
+});
+
 test("--migrate --from TAG without the tag anywhere names --runtime in the error; --sha says how to stay offline", async (context) => {
   const dir = scratch(context);
-  const run = harness(dir, ["pullRequestReview"], { git: () => ({ status: 0, stdout: "", stderr: "" }) });
+  const run = harnessNet(dir, ["pullRequestReview"], { git: () => ({ status: 0, stdout: "", stderr: "" }) });
   assert.equal(await main(["--migrate", "--forge", "github", "--sha", SHA, "--from", "v9.9.9"], run.io), 2);
   assert.match(run.err(), /tag v9\.9\.9 was not found on github\.com \(git ls-remote https:\/\/github\.com\/Cabeda\/mordecai\); pass --runtime PATH .*--from SHA/);
 
-  const help = harness(dir, ["pullRequestReview"]);
+  const help = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--help"], help.io), 0);
   assert.match(help.out(), /^ {2}--sha SHA {17}pin this commit \(no tag lookup; with --migrate also pass --runtime to stay offline\)\.$/m);
 });
@@ -342,27 +390,27 @@ test("sync says it assumed the CI workflow name, until one is given or recorded"
   const dir = scratch(context);
   const warning = `warning: assuming your CI workflow is named "CI"; pass --ci-workflow NAME if it differs (delivery's heartbeat listens for it)\n`;
 
-  const first = harness(dir, ["delivery"]);
+  const first = harnessNet(dir, ["delivery"]);
   assert.equal(await main(["--forge", "github", "--sha", SHA], first.io), 0);
   assert.ok(first.err().includes(warning), first.err());
 
   // The default is now stored in the file's `# options:` header: nothing left to assume.
-  const second = harness(dir, ["delivery"]);
+  const second = harnessNet(dir, ["delivery"]);
   assert.equal(await main(["--forge", "github"], second.io), 0);
   assert.doesNotMatch(second.err(), /assuming your CI workflow/);
 
   const named = scratch(context);
-  const given = harness(named, ["delivery"]);
+  const given = harnessNet(named, ["delivery"]);
   assert.equal(await main(["--forge", "github", "--sha", SHA, "--ci-workflow", "Build"], given.io), 0);
   assert.doesNotMatch(given.err(), /assuming your CI workflow/);
 
   // Not delivery: nothing listens for a CI workflow.
-  const review = harness(scratch(context), ["pullRequestReview"]);
+  const review = harnessNet(scratch(context), ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github", "--sha", SHA], review.io), 0);
   assert.doesNotMatch(review.err(), /assuming your CI workflow/);
 
   // The warning also shows under --check and --dry-run, which write nothing.
-  const drift = harness(scratch(context), ["delivery"]);
+  const drift = harnessNet(scratch(context), ["delivery"]);
   assert.equal(await main(["--forge", "github", "--sha", SHA, "--dry-run"], drift.io), 0);
   assert.ok(drift.err().includes(warning), drift.err());
 });
@@ -379,7 +427,7 @@ test("--upgrade to a release older than the current pin is refused without --all
 
   const refused = harness(dir, ["pullRequestReview"], { git });
   assert.equal(await main(["--forge", "github", "--upgrade", "v1.5.0", "--runtime", runtime.dir], refused.io), 2);
-  assert.equal(refused.err(), `mordecai sync: v1.5.0 (${runtime.c1}) is older than the current pin ${runtime.c2}; pass --allow-downgrade to move back\n`);
+  assert.equal(refused.err(), `mordecai sync: --upgrade v1.5.0 (${runtime.c1}) is older than the current pin ${runtime.c2} (v1.6.0); pass --allow-downgrade to move back\n`);
   assert.equal(written(dir), before, "nothing was written");
 
   // The same release, and a newer one, are not downgrades.
@@ -399,14 +447,14 @@ test("--upgrade to a release older than the current pin is refused without --all
 
 test("without --runtime the downgrade check is skipped, with a note saying so", async (context) => {
   const dir = scratch(context);
-  const first = harness(dir, ["pullRequestReview"]);
+  const first = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github", "--sha", SHA], first.io), 0);
   const older = "f".repeat(40);
-  const run = harness(dir, ["pullRequestReview"], {
+  const run = harnessNet(dir, ["pullRequestReview"], {
     git: (args: string[]) => (args[0] === "ls-remote" && args[2] === "refs/tags/v1.5.0^{}" ? { status: 0, stdout: `${older}\trefs/tags/v1.5.0^{}\n`, stderr: "" } : { status: 1, stdout: "", stderr: "" }),
   });
   assert.equal(await main(["--forge", "github", "--upgrade", "v1.5.0"], run.io), 0, run.err());
-  assert.equal(run.err(), `note: could not check whether v1.5.0 (${older}) is older than the current pin (no --runtime checkout); pass --runtime PATH to check it\n`);
+  assert.equal(run.err(), `note: could not check whether --upgrade v1.5.0 (${older}) is older than the current pin (no --runtime checkout); pass --runtime PATH to check it\n`);
 });
 
 // ---- H13: --from absent means no provenance claim; reasons name the ref that was compared ----
@@ -521,8 +569,10 @@ test("--migrate on a legacy file with a stray modules: key plans no version line
   assert.ok(plan.out.split("\n").includes(MIXED_LINE), plan.out);
   assert.doesNotMatch(plan.out, /adds version: 1\)/, "no update line");
   assert.doesNotMatch(plan.out, /has modules: without version/);
-  // The file was planned as the legacy file it is: the stray modules: block enables nothing.
-  assert.match(plan.out, /^ {2}add {7}\.github\/workflows\/mordecai\.yml$/m);
+  // The note about the file comes first, the caller is blocked until the file is fixed, and no apply advice is given.
+  assert.equal(plan.out.split("\n")[1], MIXED_LINE, "the conversion note is the first thing said");
+  assert.match(plan.out, /^ {2}blocked {3}\.github\/workflows\/mordecai\.yml \(fix factory\.yaml first\)$/m);
+  assert.doesNotMatch(plan.out, /Re-run with --apply|This was a plan/);
   assert.equal(readFileSync(file, "utf8"), MIXED);
 
   const apply = await realLoader(dir, ["--migrate", "--apply"]);
@@ -536,6 +586,25 @@ test("--migrate on a legacy file with a stray modules: key plans no version line
   const fixed = await realLoader(dir, ["--migrate", "--apply"]);
   assert.equal(fixed.status, 0, fixed.err);
   assert.equal(existsSync(join(dir, WORKFLOW)), true);
+});
+
+test("a sparse legacy file with a stray modules: key gets the conversion note first, not `no module is enabled`", async (context) => {
+  const dir = scratch(context);
+  const file = join(dir, "factory.yaml");
+  const sparse = "owner: acme\nautonomy:\n  triageMode: off\nmodules:\n  pullRequestReview: {}\n";
+  writeFileSync(file, sparse);
+  const plan = await realLoader(dir, ["--migrate"]);
+  assert.equal(plan.status, 0, plan.err);
+  assert.doesNotMatch(plan.err, /no module is enabled/);
+  assert.match(plan.out.split("\n")[1], /^factory\.yaml mixes legacy keys \(autonomy\) with modules:/);
+  assert.match(plan.out, /^ {2}blocked {3}\.github\/workflows\/mordecai\.yml \(fix factory\.yaml first\)$/m);
+  assert.doesNotMatch(plan.out, /Re-run with --apply/);
+
+  const apply = await realLoader(dir, ["--migrate", "--apply"]);
+  assert.equal(apply.status, 2, apply.out);
+  assert.match(apply.err, /^mordecai sync: nothing was changed\. factory\.yaml mixes legacy keys/m);
+  assert.equal(readFileSync(file, "utf8"), sparse);
+  assert.equal(existsSync(join(dir, WORKFLOW)), false);
 });
 
 test("a file with only v1 keys next to modules: is still converted by adding version: 1", async (context) => {
@@ -559,7 +628,7 @@ test("an override of a built-in is warned about once, as experts.<name>, and rel
     billing: { instructions: ".github/mordecai/billing.md", tools: [] },
   };
   const warnings = async (experts: string[], source: string) => {
-    const run = harness(dir, ["dailyReview"], {
+    const run = harnessNet(dir, ["dailyReview"], {
       loadConfig: () => ({
         modules: modules(["dailyReview"], { experts }), customExperts,
         sources: { "modules.dailyReview.experts": source },
@@ -608,24 +677,24 @@ test("when two tags point at the pinned commit the one that was resolved is the 
 
 test("sync prints one line when it writes, and the full diff only under --dry-run and --check", async (context) => {
   const dir = scratch(context);
-  const created = harness(dir, ["pullRequestReview"]);
+  const created = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github", "--sha", SHA], created.io), 0);
   const lines = written(dir).split("\n").length - 1;
   assert.equal(created.out(), `${WORKFLOW.replace(/^/, "wrote ")} (new file, ${lines} lines)\n`);
 
-  const grown = harness(dir, ["pullRequestReview", "dailyReview"]);
+  const grown = harnessNet(dir, ["pullRequestReview", "dailyReview"]);
   assert.equal(await main(["--forge", "github"], grown.io), 0);
   assert.match(grown.out(), /^updated \.github\/workflows\/mordecai\.yml \(\+\d+ -\d+ lines\)\n$/);
   assert.doesNotMatch(grown.out(), /^[-+@]/m, "no diff in write mode");
 
-  const unchanged = harness(dir, ["pullRequestReview", "dailyReview"]);
+  const unchanged = harnessNet(dir, ["pullRequestReview", "dailyReview"]);
   assert.equal(await main(["--forge", "github"], unchanged.io), 0);
   assert.equal(unchanged.out(), `${WORKFLOW} is up to date.\n`);
 
-  const shrunk = harness(dir, ["pullRequestReview"]);
+  const shrunk = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github", "--dry-run", "--yes"], shrunk.io), 0);
   assert.match(shrunk.out(), /^--- a\/\.github\/workflows\/mordecai\.yml$/m);
-  const check = harness(dir, ["pullRequestReview"]);
+  const check = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github", "--check", "--yes"], check.io), 1);
   assert.match(check.out(), /^\+\+\+ b\/\.github\/workflows\/mordecai\.yml$/m);
 });
@@ -634,21 +703,21 @@ test("sync prints one line when it writes, and the full diff only under --dry-ru
 
 test("the write summary counts the added and the removed lines exactly", async (context) => {
   const dir = scratch(context);
-  const first = harness(dir, ["pullRequestReview"]);
+  const first = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github", "--sha", SHA], first.io), 0);
   const generated = written(dir);
   const lines = generated.split("\n").slice(0, -1);
 
   // The file on disk lacks its last three lines: writing it back adds three and removes none.
   writeFileSync(join(dir, WORKFLOW), `${lines.slice(0, -3).join("\n")}\n`);
-  const added = harness(dir, ["pullRequestReview"]);
+  const added = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github"], added.io), 0, added.err());
   assert.equal(added.out(), `updated ${WORKFLOW} (+3 -0 lines)\n`);
   assert.equal(written(dir), generated);
 
   // The file on disk has two lines too many: writing it back removes two and adds none.
   writeFileSync(join(dir, WORKFLOW), `${lines.join("\n")}\n# stray one\n# stray two\n`);
-  const removed = harness(dir, ["pullRequestReview"]);
+  const removed = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github"], removed.io), 0, removed.err());
   assert.equal(removed.out(), `updated ${WORKFLOW} (+0 -2 lines)\n`);
   assert.equal(written(dir), generated);

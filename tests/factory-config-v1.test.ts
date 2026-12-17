@@ -424,7 +424,7 @@ test("custom expert instructions must be a repository-relative .md path", () => 
     expectIssue(expert(value), "experts.architecture.instructions", /./);
   }
   expectIssue(v1({ experts: { architecture: {} } }), "experts.architecture.instructions", /required/);
-  expectIssue(v1({ experts: { architecture: null } }), "experts.architecture", /\{\}/);
+  expectIssue(v1({ experts: { architecture: null } }), "experts.architecture", /^has no value; write instructions: <path to a \.md file> \(or remove the key\)$/);
 });
 
 test("custom expert names and tool references are checked", () => {

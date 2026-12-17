@@ -16,7 +16,12 @@ const WORKFLOW = ".github/workflows/mordecai.yml";
 type Context = { after: (fn: () => void) => void };
 type Main = typeof realMain;
 
+// The test that is running (node:test runs a file's tests one at a time): a harness that gets no fetch of its own
+// must not use the network, and says so when the test ends.
+let running: Context | undefined;
+
 function scratch(context: Context): string {
+  running = context;
   const dir = mkdtempSync(join(tmpdir(), "mordecai-sync-callable-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
@@ -31,6 +36,12 @@ function git(cwd: string, ...args: string[]): string {
 function realGit(args: string[], options: object = {}) {
   const result = spawnSync("git", args, { encoding: "utf8", env: cleanEnv(), ...options });
   return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+/** Real git for the checkout under test; anything that would reach a remote fails as it does offline. */
+function localGit(args: string[], options: object = {}) {
+  if (args.some((arg) => arg === "ls-remote" || arg === "fetch" || arg === "clone")) return { status: 1, stdout: "", stderr: "offline" };
+  return realGit(args, options);
 }
 
 /**
@@ -83,8 +94,8 @@ function harness(cwd: string, enabled: string[], extra: Record<string, unknown> 
   const io = {
     cwd, stdout: (text: string) => out.push(text), stderr: (text: string) => err.push(text),
     loadConfig: () => ({ modules: modules(enabled) }),
-    git: realGit,
-    fetch: noFetch, // a --runtime checkout answers; a test that needs the network passes its own fetch
+    git: localGit,
+    fetch: noFetch(running), // a --runtime checkout answers; a test that needs the network passes its own fetch
     ...extra,
   };
   return { io, out: () => out.join(""), err: () => err.join("") };
@@ -275,26 +286,20 @@ test("without --runtime the releases come from the remote, each checked on raw.g
   assert.match(readFileSync(join(dir, WORKFLOW), "utf8"), new RegExp(`@${a} # v1\\.20\\.0`));
 });
 
-test("no release accepts workflow_call and there is no checkout: the error names the current main of the repository", async (context) => {
-  const [tag, main] = ["a".repeat(40), "9".repeat(40)];
+test("no release accepts workflow_call and there is no checkout: the error gives the command to pin a commit, and looks nothing else up", async (context) => {
+  const tag = "a".repeat(40);
+  const asked: string[][] = [];
   const remote = (args: string[]) => {
+    asked.push(args);
     if (args[0] === "ls-remote" && args[1] === "--tags") return { status: 0, stdout: `${tag}\trefs/tags/v1.22.0\n`, stderr: "" };
-    if (args[0] === "ls-remote" && args[2] === "refs/heads/main") return { status: 0, stdout: `${main}\trefs/heads/main\n`, stderr: "" };
     return { status: 1, stdout: "", stderr: "offline" };
   };
   const dir = scratch(context);
   const run = harness(dir, ["pullRequestReview"], { git: remote, fetch: callableFetch({ uncallable: CALLED_FILES }).fetch });
   assert.equal(await realMain(["--forge", "github"], run.io), 2, run.err());
-  assert.equal(run.err(), `mordecai sync: No Mordecai release accepts workflow_call yet (newest: v1.22.0). Pin a commit instead: mordecai sync --sha ${main} --runtime PATH (${main} is the current main of github.com/Cabeda/mordecai)\n`);
+  assert.equal(run.err(), "mordecai sync: No Mordecai release accepts workflow_call yet (newest: v1.22.0). Pin a commit instead: mordecai sync --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH\n");
+  assert.deepEqual(asked.map((args) => args[1]), ["--tags"], "the repository's main is not looked up: the network may be why we are here");
   assert.equal(existsSync(join(dir, WORKFLOW)), false);
-
-  // When even main cannot be looked up the placeholder stays.
-  const blind = harness(dir, ["pullRequestReview"], {
-    git: (args: string[]) => (args[2] === "refs/heads/main" ? { status: 1, stdout: "", stderr: "offline" } : remote(args)),
-    fetch: callableFetch({ uncallable: CALLED_FILES }).fetch,
-  });
-  assert.equal(await realMain(["--forge", "github"], blind.io), 2);
-  assert.equal(blind.err(), "mordecai sync: No Mordecai release accepts workflow_call yet (newest: v1.22.0). Pin a commit instead: mordecai sync --sha <sha> --runtime PATH\n");
 });
 
 // ---- K2: without --runtime the file is fetched; a pin nobody could check is an error ----
@@ -307,7 +312,7 @@ test("--sha without --runtime fetches each called file of that commit and writes
   const run = harness(dir, ["pullRequestReview", "dailyReview"], { fetch });
   assert.equal(await realMain(["--forge", "github", "--sha", NEW_SHA], run.io), 0, run.err());
   assert.deepEqual(urls, [rawUrl(NEW_SHA, "factory-reviewer.yml"), rawUrl(NEW_SHA, "factory-daily.yml")]);
-  assert.equal(run.err(), `note: --sha ${NEW_SHA} was not verified locally; pass --runtime PATH to check it\n`);
+  assert.equal(run.err(), `verified ${NEW_SHA} accepts workflow_call (raw.githubusercontent.com)\n`);
   assert.equal(existsSync(join(dir, WORKFLOW)), true);
 });
 
@@ -335,9 +340,9 @@ test("a pin that cannot be fetched is `could not verify`, with the reason, and w
   }
 
   const skipped = scratch(context);
-  const run = harness(skipped, ["pullRequestReview"], { fetch: noFetch });
+  const run = harness(skipped, ["pullRequestReview"], { fetch: noFetch(context) });
   assert.equal(await realMain(["--forge", "github", "--sha", NEW_SHA, "--no-verify-pin"], run.io), 0, run.err());
-  assert.equal(run.err(), `note: --sha ${NEW_SHA} was not verified locally; pass --runtime PATH to check it\nnote: ${NEW_SHA} was not checked for workflow_call (--no-verify-pin)\n`);
+  assert.equal(run.err(), `note: ${NEW_SHA} was not checked for workflow_call (--no-verify-pin)\n`, "--no-verify-pin is the only way to skip the check, and the only thing said");
   assert.equal(existsSync(join(skipped, WORKFLOW)), true);
 });
 
@@ -365,6 +370,191 @@ test("the callable check applies to --dry-run and --check too, so --check fails 
   assert.equal(await realMain(["--forge", "github", "--check"], ok.io), 0, ok.err());
 });
 
+
+// ---- the search for a release, and what a failed lookup may never turn into ----
+
+/** `git ls-remote --tags` for these releases (peeled); every other remote call fails as it does offline. */
+function tagsGit(tags: Record<string, string>) {
+  return (args: string[]) => (args[0] === "ls-remote" && args[1] === "--tags"
+    ? { status: 0, stdout: Object.entries(tags).map(([tag, sha]) => `${sha}\trefs/tags/${tag}\n`).join(""), stderr: "" }
+    : { status: 1, stdout: "", stderr: "offline" });
+}
+
+const callableText = "on:\n  workflow_call:\n";
+const reply = (status: number, body = "") => ({ ok: status >= 200 && status < 300, status, text: async () => body });
+
+test("when the newest release cannot be looked up, an older callable release is not pinned in its place", async (context) => {
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  const urls: string[] = [];
+  const fetch = async (url: string) => {
+    urls.push(url);
+    if (url.includes(`/${b}/`)) throw new TypeError("fetch failed", { cause: new Error("ETIMEDOUT") });
+    return reply(200, callableText);
+  };
+  const dir = scratch(context);
+  const run = harness(dir, ["pullRequestReview"], { git: tagsGit({ "v1.22.0": b, "v1.21.0": a }), fetch });
+  assert.equal(await realMain(["--forge", "github"], run.io), 2, run.err());
+  assert.equal(run.err(), `mordecai sync: could not verify that v1.22.0 (${b}) accepts workflow_call (${rawUrl(b, "factory-reviewer.yml")}: ETIMEDOUT); pass --runtime PATH, or --no-verify-pin to skip\n`);
+  assert.deepEqual(urls, [rawUrl(b, "factory-reviewer.yml")], "the search stopped at the release it could not read");
+  assert.equal(existsSync(join(dir, WORKFLOW)), false, "nothing was written");
+});
+
+test("when every lookup is rejected the answer is `could not verify`, never `no release accepts workflow_call yet`", async (context) => {
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  const failing = callableFetch({ fail: "ECONNRESET" });
+  const dir = scratch(context);
+  const run = harness(dir, ["pullRequestReview"], { git: tagsGit({ "v1.22.0": b, "v1.21.0": a }), fetch: failing.fetch });
+  assert.equal(await realMain(["--forge", "github"], run.io), 2, run.err());
+  assert.match(run.err(), /could not verify that v1\.22\.0 /);
+  assert.match(run.err(), /ECONNRESET/, "the reason in the error's cause is shown, not just `fetch failed`");
+  assert.doesNotMatch(run.err(), /accepts workflow_call yet/);
+  assert.equal(failing.urls.length, 1);
+  assert.equal(existsSync(join(dir, WORKFLOW)), false);
+});
+
+test("--no-verify-pin with no pin yet pins the newest release even when none accepts workflow_call, and says it was not checked", async (context) => {
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  const dir = scratch(context);
+  const run = harness(dir, ["pullRequestReview"], { git: tagsGit({ "v1.22.0": b, "v1.21.0": a }), fetch: noFetch(context) });
+  assert.equal(await realMain(["--forge", "github", "--no-verify-pin"], run.io), 0, run.err());
+  assert.equal(run.err(), `pinning v1.22.0 (newest release)\nnote: v1.22.0 (${b}) was not checked for workflow_call (--no-verify-pin)\n`);
+  assert.match(readFileSync(join(dir, WORKFLOW), "utf8"), new RegExp(`@${b} # v1\\.22\\.0`));
+});
+
+test("the search looks through the newest five releases only: a callable sixth one is not found", async (context) => {
+  const shas = ["1", "2", "3", "4", "5", "6"].map((digit) => digit.repeat(40));
+  const tags = Object.fromEntries(shas.map((sha, index) => [`v1.${22 - index}.0`, sha]));
+  const urls: string[] = [];
+  const fetch = async (url: string) => {
+    urls.push(url);
+    return reply(200, url.includes(`/${shas[5]}/`) ? callableText : "on:\n  push:\n");
+  };
+  const dir = scratch(context);
+  const run = harness(dir, ["pullRequestReview"], { git: tagsGit(tags), fetch });
+  assert.equal(await realMain(["--forge", "github"], run.io), 2, run.err());
+  assert.match(run.err(), /^mordecai sync: No Mordecai release accepts workflow_call yet \(newest: v1\.22\.0\)\. Pin a commit instead: mordecai sync --sha /);
+  assert.deepEqual(urls, shas.slice(0, 5).map((sha) => rawUrl(sha, "factory-reviewer.yml")), "five looked at, the sixth never");
+  assert.equal(existsSync(join(dir, WORKFLOW)), false);
+
+  // The fifth is found.
+  const fifth = harness(scratch(context), ["pullRequestReview"], {
+    git: tagsGit(tags), fetch: async (url: string) => reply(200, url.includes(`/${shas[4]}/`) ? callableText : "on:\n  push:\n"),
+  });
+  assert.equal(await realMain(["--forge", "github"], fifth.io), 0, fifth.err());
+  assert.equal(fifth.err(), "pinning v1.18.0 (newest release that accepts workflow_call; v1.22.0 does not)\n");
+});
+
+test("only a 404 means the file is missing: any other status is `could not verify`, and the search stops at the first file", async (context) => {
+  const both = ["pullRequestReview", "dailyReview"];
+  for (const status of [401, 403, 429, 500, 502, 503]) {
+    const { fetch, urls } = callableFetch({ status });
+    const run = harness(scratch(context), both, { fetch });
+    assert.equal(await realMain(["--forge", "github", "--sha", NEW_SHA], run.io), 2, `${status}: ${run.err()}`);
+    assert.equal(run.err(), `mordecai sync: could not verify that ${NEW_SHA} accepts workflow_call (HTTP ${status} for ${rawUrl(NEW_SHA, "factory-reviewer.yml")}); pass --runtime PATH, or --no-verify-pin to skip\n`, String(status));
+    assert.deepEqual(urls, [rawUrl(NEW_SHA, "factory-reviewer.yml")], `${status}: one URL, no second file`);
+  }
+  // A 404 is an answer: both files are asked about, both are missing.
+  const missing = callableFetch({ status: 404 });
+  const run = harness(scratch(context), both, { fetch: missing.fetch });
+  assert.equal(await realMain(["--forge", "github", "--sha", NEW_SHA], run.io), 2);
+  assert.ok(run.err().includes(refusal(NEW_SHA, "factory-reviewer.yml, factory-daily.yml")), run.err());
+  assert.equal(missing.urls.length, 2);
+
+  // A status in the search for a release stops it there too: the older release is not pinned instead.
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  const urls: string[] = [];
+  const throttled = harness(scratch(context), ["pullRequestReview"], {
+    git: tagsGit({ "v1.22.0": b, "v1.21.0": a }),
+    fetch: async (url: string) => { urls.push(url); return url.includes(`/${b}/`) ? reply(429) : reply(200, callableText); },
+  });
+  assert.equal(await realMain(["--forge", "github"], throttled.io), 2);
+  assert.match(throttled.err(), /could not verify that v1\.22\.0 .*HTTP 429/);
+  assert.deepEqual(urls, [rawUrl(b, "factory-reviewer.yml")]);
+});
+
+test("a --runtime commit that lacks a caller file altogether predates callable workflows, and the error names the file", async (context) => {
+  const checkout = scratch(context);
+  git(checkout, "init", "--quiet");
+  writeCallableWorkflows(checkout, { except: ["factory-reviewer.yml"] });
+  assert.equal(existsSync(join(checkout, ".github/workflows/factory-reviewer.yml")), false);
+  writeFileSync(join(checkout, "f"), "x");
+  git(checkout, "add", "-A");
+  git(checkout, "commit", "--quiet", "-m", "no reviewer");
+  const sha = git(checkout, "rev-parse", "HEAD");
+  const dir = scratch(context);
+  const run = harness(dir, ["pullRequestReview"]);
+  assert.equal(await realMain(["--forge", "github", "--sha", sha, "--runtime", checkout], run.io), 2, run.err());
+  assert.equal(run.err(), refusal(sha, "factory-reviewer.yml"));
+  assert.equal(existsSync(join(dir, WORKFLOW)), false);
+});
+
+test("without a release or a checkout HEAD to name, every `pin a commit` message gives the same command, and a failed lookup gives it too", async (context) => {
+  const command = "mordecai sync --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH";
+  const offline = harness(scratch(context), ["pullRequestReview"], { git: () => ({ status: 1, stdout: "", stderr: "offline" }) });
+  assert.equal(await realMain(["--forge", "github"], offline.io), 2);
+  assert.equal(offline.err(), `mordecai sync: could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline; pin a commit instead: ${command}\n`);
+  assert.doesNotMatch(offline.err(), /--upgrade TAG|--runtime-ref/);
+
+  const none = harness(scratch(context), ["pullRequestReview"], { git: () => ({ status: 0, stdout: "", stderr: "" }) });
+  assert.equal(await realMain(["--forge", "github"], none.io), 2);
+  assert.equal(none.err(), `mordecai sync: no vX.Y.Z release tag was found in Cabeda/mordecai; pin a commit instead: ${command}\n`);
+
+  // --no-verify-pin does not look for a callable release, but it still needs the newest one: the same advice when that fails.
+  const unchecked = harness(scratch(context), ["pullRequestReview"], { git: () => ({ status: 1, stdout: "", stderr: "offline" }) });
+  assert.equal(await realMain(["--forge", "github", "--no-verify-pin"], unchecked.io), 2);
+  assert.equal(unchecked.err(), `mordecai sync: could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline; pin a commit instead: ${command}\n`);
+
+  // With a checkout, the command names its HEAD, even when the lookup of the releases fails.
+  const checkout = runtime(context);
+  for (const tag of ["v1.0.0", "v1.1.0", "v1.2.0", "v2.0.0"]) git(checkout.dir, "tag", "-d", tag);
+  const head = git(checkout.dir, "rev-parse", "HEAD");
+  const withHead = harness(scratch(context), ["pullRequestReview"], { git: localGit });
+  assert.equal(await realMain(["--forge", "github", "--runtime", checkout.dir], withHead.io), 2);
+  assert.equal(withHead.err(), `mordecai sync: could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline; pin a commit instead: mordecai sync --sha ${head} --runtime PATH\n`);
+});
+
+const harnessWithFetch = (cwd: string) => harness(cwd, ["pullRequestReview"], { fetch: callableFetch().fetch });
+
+test("a downgrade is refused in the same words for --sha and --upgrade, naming the tags or `untagged`", async (context) => {
+  const checkout = scratch(context);
+  git(checkout, "init", "--quiet");
+  const commit = (name: string, tag?: string) => {
+    writeCallableWorkflows(checkout);
+    writeFileSync(join(checkout, "f"), name);
+    git(checkout, "add", "-A");
+    git(checkout, "commit", "--quiet", "-m", name);
+    if (tag) git(checkout, "tag", tag);
+    return git(checkout, "rev-parse", "HEAD");
+  };
+  const oldUntagged = commit("old");
+  const oldTagged = commit("older tagged", "v1.0.0");
+  const newTagged = commit("new tagged", "v2.0.0");
+  const newUntagged = commit("new untagged");
+  const pin = async (sha: string, ...more: string[]) => {
+    const run = harness(dir, ["pullRequestReview"]);
+    const code = await realMain(["--forge", "github", "--sha", sha, "--runtime", checkout, ...more], run.io);
+    return { code, err: run.err() };
+  };
+  const dir = scratch(context);
+  assert.equal((await pin(newTagged)).code, 0);
+  assert.equal((await pin(oldUntagged)).err, `mordecai sync: --sha ${oldUntagged} (untagged) is older than the current pin ${newTagged} (v2.0.0); pass --allow-downgrade to move back\n`);
+  assert.equal((await pin(oldTagged)).err, `mordecai sync: --sha ${oldTagged} (v1.0.0) is older than the current pin ${newTagged} (v2.0.0); pass --allow-downgrade to move back\n`);
+  // The current pin is untagged: the message says so.
+  assert.equal((await pin(newUntagged, "--allow-downgrade")).code, 0);
+  assert.equal((await pin(oldTagged)).err, `mordecai sync: --sha ${oldTagged} (v1.0.0) is older than the current pin ${newUntagged} (untagged); pass --allow-downgrade to move back\n`);
+  // A file that records no tag still gets the release the checkout knows for its commit.
+  const bare = scratch(context);
+  const noTag = harnessWithFetch(bare);
+  assert.equal(await realMain(["--forge", "github", "--sha", newTagged], noTag.io), 0, noTag.err());
+  assert.ok(!readFileSync(join(bare, WORKFLOW), "utf8").includes("# v2.0.0"), "pinned without a runtime: no tag comment");
+  const known = harness(bare, ["pullRequestReview"]);
+  assert.equal(await realMain(["--forge", "github", "--sha", oldTagged, "--runtime", checkout], known.io), 2);
+  assert.equal(known.err(), `mordecai sync: --sha ${oldTagged} (v1.0.0) is older than the current pin ${newTagged} (v2.0.0); pass --allow-downgrade to move back\n`);
+  const upgrade = harness(dir, ["pullRequestReview"]);
+  assert.equal(await realMain(["--forge", "github", "--upgrade", "v1.0.0", "--runtime", checkout], upgrade.io), 2);
+  assert.equal(upgrade.err(), `mordecai sync: --upgrade v1.0.0 (${oldTagged}) is older than the current pin ${newUntagged} (untagged); pass --allow-downgrade to move back\n`);
+});
+
 // ---- K3: only a real trigger counts ----
 
 test("a workflow_call that is only a comment, a job or a string is not a trigger; the inline forms are", async (context) => {
@@ -378,6 +568,13 @@ test("a workflow_call that is only a comment, a job or a string is not a trigger
   assert.equal(accepts("on:\n  - push\n  - workflow_call\n"), true);
   assert.equal(accepts("on: { push: {}, workflow_call: {} }\n"), true);
   assert.equal(accepts('"on":\n  workflow_call:\n'), true);
+  assert.equal(accepts('on:\n  "workflow_call":\n'), true, "a double-quoted key");
+  assert.equal(accepts("on:\n  'workflow_call':\n"), true, "a single-quoted key");
+  assert.equal(accepts("'on':\n  'workflow_call':\n"), true);
+  assert.equal(accepts('on:\n  - "workflow_call"\n'), true);
+  assert.equal(accepts("on: ['push', 'workflow_call']\n"), true);
+  assert.equal(accepts("on: 'workflow_call'\n"), true);
+  assert.equal(accepts('on:\n  "workflow_call_not":\n'), false, "quoted, but another name");
   assert.equal(accepts("on: # what starts this\n  workflow_call:\n"), true, "a comment after on:");
   assert.equal(accepts("on: [push, # a comment\n  workflow_call]\n"), true, "a comment inside a flow list");
   assert.equal(accepts("on: # what starts this\n  push:\n"), false);
@@ -451,7 +648,7 @@ test("--upgrade TAG --sha SHA: with --runtime the tag must be that commit; witho
   const bare = scratch(context);
   const noted = harness(bare, ["pullRequestReview"], { fetch: callableFetch().fetch });
   assert.equal(await realMain(["--forge", "github", "--upgrade", "v2.0.0", "--sha", NEW_SHA], noted.io), 0, noted.err());
-  assert.equal(noted.err(), `note: --sha ${NEW_SHA} was not verified locally; pass --runtime PATH to check it\nnote: v2.0.0 was not checked against --sha ${NEW_SHA}, so the file names no tag; pass --runtime PATH to check it\n`);
+  assert.equal(noted.err(), `note: v2.0.0 was not checked against --sha ${NEW_SHA}, so the file names no tag; pass --runtime PATH to check it\nverified ${NEW_SHA} accepts workflow_call (raw.githubusercontent.com)\n`);
   const line = readFileSync(join(bare, WORKFLOW), "utf8").split("\n").find((text) => text.includes("factory-reviewer.yml@"))!;
   assert.ok(line.endsWith(`@${NEW_SHA}`), line);
 });
@@ -459,7 +656,7 @@ test("--upgrade TAG --sha SHA: with --runtime the tag must be that commit; witho
 test("a tag the --runtime checkout lacks is an error and the remote is never asked; without --runtime the error says the lookup went to github.com", async (context) => {
   const checkout = runtime(context);
   const calls: string[][] = [];
-  const spy = (args: string[], options: object = {}) => { calls.push(args); return realGit(args, options); };
+  const spy = (args: string[], options: object = {}) => { calls.push(args); return localGit(args, options); };
   const dir = scratch(context);
   const local = harness(dir, ["pullRequestReview"], { git: spy });
   assert.equal(await realMain(["--forge", "github", "--upgrade", "v9.9.9", "--runtime", checkout.dir], local.io), 2);
@@ -483,7 +680,7 @@ test("--sha to a commit older than the current pin is refused without --allow-do
 
   const refused = harness(dir, modulesOn);
   assert.equal(await realMain(["--forge", "github", "--sha", checkout.noReview, "--runtime", checkout.dir], refused.io), 2);
-  assert.equal(refused.err(), `mordecai sync: --sha ${checkout.noReview} is older than the current pin ${checkout.callable}; pass --allow-downgrade to move back\n`);
+  assert.equal(refused.err(), `mordecai sync: --sha ${checkout.noReview} (v1.1.0) is older than the current pin ${checkout.callable} (v2.0.0); pass --allow-downgrade to move back\n`);
   assert.equal(readFileSync(join(dir, WORKFLOW), "utf8"), before, "nothing was written");
 
   const allowed = harness(dir, modulesOn);
@@ -497,7 +694,7 @@ test("--sha to a commit older than the current pin is refused without --allow-do
   // Without a checkout nothing can tell, and --sha says nothing more than it already did.
   const blind = harness(dir, modulesOn, { fetch: callableFetch().fetch });
   assert.equal(await realMain(["--forge", "github", "--sha", NEW_SHA], blind.io), 0, blind.err());
-  assert.equal(blind.err(), `note: --sha ${NEW_SHA} was not verified locally; pass --runtime PATH to check it\n`);
+  assert.equal(blind.err(), `verified ${NEW_SHA} accepts workflow_call (raw.githubusercontent.com)\n`);
 
   assert.doesNotThrow(() => realParse(["--sha", NEW_SHA, "--allow-downgrade"]));
   assert.doesNotThrow(() => realParse(["--upgrade", "v1.0.0", "--allow-downgrade"]));
