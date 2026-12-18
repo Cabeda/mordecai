@@ -56,7 +56,7 @@ Tutorial: [Deliver your first issue](docs/tutorials/deliver-your-first-issue.md)
 | `delivery` | Implements issues you offer, repairs red checks, and asks for your decision when it reaches a limit. | Merge. With `merge: manual` (the default) a maintainer merges every pull request. With `merge: twoWayDoors`, Mordecai merges only changes that are green, reviewed on the exact head, and touch no one-way door. |
 | `operations` | Probes one health URL and reports, or restarts the named apps once. | Roll back, scale, or migrate. |
 
-Run `mordecai explain` at any time. It prints what will run, when, with which identity, what it can publish, and who merges. It needs no credentials. Plain `mordecai explain` lists each module's background passes, one per line, as `<cron>  <job id> (<purpose>)`. `mordecai explain --module NAME` also adds a table of every resolved value of that module, with its source.
+Run `mordecai explain` at any time. It prints what will run, when, with which identity, what it can publish, and who merges. It needs no credentials. Plain `mordecai explain` lists each fixed background pass, one per line, as `<cron>  <job id> (<purpose>)`: the 30-minute pull request review pass and the delivery jobs. `mordecai explain --module NAME` also adds a table of every resolved value of that module, with its source.
 
 ## Existing installs
 

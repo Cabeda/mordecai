@@ -51,7 +51,7 @@ factory.yaml exists; init keeps it unchanged. It is the legacy shape: convert it
 
 Convert the file first; see [Add a daily review](add-a-daily-review.md#1-enable-the-module).
 
-Every config error, usage error and `gh` sign-in failure exits 2. A mistyped flag prints `Did you mean --<flag>?`.
+Usage errors, a `gh` sign-in failure and a `factory.yaml` that cannot be loaded exit 2. A legacy-shaped `factory.yaml` makes `init` exit 1. A mistyped flag prints `Did you mean --<flag>?`.
 
 ## 2. Connect and set up
 

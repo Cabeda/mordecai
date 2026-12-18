@@ -20,7 +20,7 @@ modules:
 A legacy `factory.yaml` has no `version` key. With a `modules:` key it fails with:
 
 ```text
-modules: requires version: 1 at the top of factory.yaml; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file.
+factory.yaml: modules: requires a version: 1 line in factory.yaml; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file.
 ```
 
 Convert the file first. Run that command with the pin from [Pin a commit](review-your-first-pull-request.md#pin-a-commit), then apply the plan. It converts `factory.yaml` to version 1 and writes the generated workflow. See [Convert factory.yaml to version 1](../how-to/migrate-from-copied-workflows.md#convert-factoryyaml-to-version-1).

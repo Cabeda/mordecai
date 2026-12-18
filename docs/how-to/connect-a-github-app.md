@@ -23,6 +23,8 @@ Until a release includes modular adoption, `init` needs the `--sha` and `--runti
 
 It warns when the installation grants more than the modules need. Lower the permissions in the App settings when you can.
 
+If the key file cannot be read, `init` stops with `Cannot read the App private key at <path>: it must be the .pem file GitHub generated for the App`. If GitHub cannot be reached to check the installation, it stops with `Could not reach api.github.com to check the App installation: <cause>`.
+
 Re-running `init` on a repository that already has an App configured (`FACTORY_APP_ID`, `FACTORY_APP_SLUG` and the `FACTORY_APP_KEY` secret) reuses it.
 
 ## Create an App
