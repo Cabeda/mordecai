@@ -544,7 +544,7 @@ export function equivalenceReport(legacy, converted) {
     const [was, now] = [legacy.limits?.[key], converted.limits?.[key]];
     if (key === "riskLabels") compare("limits.riskLabels", was ?? [], now ?? []);
     else if (was !== undefined) compare(`limits.${key}`, was, now);
-    else if (converted.modules.delivery.enabled && now !== undefined) compare(`limits.${key}`, was, now, defaults);
+    else if (now !== undefined) compare(`limits.${key}`, was, now, defaults);
   }
 
   compare("experts.lenses", legacy.experts?.lenses ?? [], converted.experts.lenses);

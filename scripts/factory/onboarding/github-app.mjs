@@ -68,25 +68,43 @@ export function verifyRegistration(params, expected) {
   return code;
 }
 
+/** The private key could not sign: it is not the PEM GitHub generated for the App. */
+export class AppKeyError extends Error {}
+
+/** api.github.com could not be reached (no answer at all, as opposed to an HTTP error). */
+export class GitHubUnreachableError extends Error {}
+
 export function appJwt(id, pem, now = Math.floor(Date.now() / 1000)) {
   if (!/^\d+$/.test(String(id))) throw new Error("Use the numeric GitHub App ID");
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const head = encode({ alg: "RS256", typ: "JWT" });
   const body = encode({ iat: now - 60, exp: now + 540, iss: String(id) });
   const payload = `${head}.${body}`;
-  return `${payload}.${createSign("RSA-SHA256").update(payload).sign(pem).toString("base64url")}`;
+  let signature;
+  try {
+    signature = createSign("RSA-SHA256").update(payload).sign(pem).toString("base64url");
+  } catch (error) {
+    throw new AppKeyError(error instanceof Error ? error.message : String(error), { cause: error });
+  }
+  return `${payload}.${signature}`;
 }
 
 export async function appApi(path, token, method = "GET") {
-  const response = await fetch(`https://api.github.com/${path}`, {
-    redirect: "error", method,
-    headers: {
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    signal: AbortSignal.timeout(15_000),
-  });
+  let response;
+  try {
+    response = await fetch(`https://api.github.com/${path}`, {
+      redirect: "error", method,
+      headers: {
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    const cause = error?.cause?.code ?? error?.cause?.message ?? error?.message ?? String(error);
+    throw new GitHubUnreachableError(`Could not reach api.github.com to check the App installation: ${cause}`, { cause: error });
+  }
   if (!response.ok) throw new Error(`GitHub App API returned HTTP ${response.status}`);
   return response.json();
 }

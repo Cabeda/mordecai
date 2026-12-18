@@ -142,7 +142,8 @@ describe("mordecai explain", () => {
   });
   it("lists delivery's background passes one per line, `<cron>  <job id> (<purpose>)`, with a purpose for every delivery job", () => {
     const lines = render(FULL).split("\n");
-    const start = lines.findIndex((line) => line.startsWith("  Background   "));
+    const delivery = lines.findIndex((line) => line.startsWith("delivery "));
+    const start = delivery + lines.slice(delivery).findIndex((line) => line.startsWith("  Background   "));
     const passes = (MODULE_WORKFLOWS.delivery as any[]).flatMap((definition) =>
       (definition.on.schedule ?? []).map((item: { cron: string }) => `${item.cron}  ${definition.job} (${(JOB_PURPOSES as Record<string, string>)[definition.job]})`));
     assert.equal(passes.length, 6);
@@ -261,11 +262,13 @@ describe("mordecai explain custom experts", () => {
 });
 
 describe("mordecai explain wording", () => {
-  it("never names the variable when the identity is not set yet", () => {
+  it("tells a version 1 file with no FACTORY_APP_SLUG where the login comes from, and what it is until then", () => {
     for (const text of [render(REVIEW_ONLY), explain(loadConfig(REVIEW_ONLY, {}), { release: RELEASE, json: true })]) {
-      assert.match(text, /not set yet \(mordecai init configures it; until then mordecai-factory\[bot\]\)/);
-      assert.doesNotMatch(text, /FACTORY_APP_SLUG/);
+      assert.ok(text.replace(/\s+/g, " ").includes("not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>; mordecai init sets it on a new install; until then mordecai-factory[bot])"), text);
+      assert.doesNotMatch(text, /not set yet/);
     }
+    // A slug that is set is the login.
+    assert.doesNotMatch(explain(loadConfig(REVIEW_ONLY, { FACTORY_APP_SLUG: "acme-bot" }), { release: RELEASE }), /not set/);
   });
   it("tells a legacy file to switch to version 1 before enabling a module", () => {
     const legacy = render(LEGACY_WITHOUT_OPERATIONS).replace(/\s+/g, " ");
@@ -379,7 +382,7 @@ describe("mordecai explain CLI", () => {
       encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: "./bad1.yaml" }),
     });
     assert.equal(result.status, 2);
-    assert.match(result.stderr, /^Cannot read \.\/bad1\.yaml: Unsupported factory config version: 9/);
+    assert.match(result.stderr, /^\.\/bad1\.yaml: Unsupported factory config version: 9/);
     const missing = run([], join(ROOT, "tests/fixtures/explain/missing.yaml"));
     assert.equal(missing.status, 2);
     assert.match(missing.stderr, /^Cannot read .*tests\/fixtures\/explain\/missing\.yaml: ENOENT/);

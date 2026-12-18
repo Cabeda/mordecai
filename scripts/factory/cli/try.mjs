@@ -21,6 +21,7 @@ import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { normalizeConfig } from "../modules.mjs";
 import * as enrollment from "../onboarding/enrollment.mjs";
 import { GITHUB_WORKFLOW_PATH } from "../sync/generate.mjs";
+import { pinnedRelease } from "./explain.mjs";
 import { parseErrorMessage } from "./flags.mjs";
 import { ADOPTION_BRANCH, DetectionError, INIT_MODULES, ValueError, detectRepository } from "./init.mjs";
 
@@ -135,8 +136,11 @@ async function dispatch({ repo, job, inputs, io }) {
 /** The module `mordecai try` runs by default: one the maintainer chose, not one another module implies. */
 const defaultModule = (modules) => INIT_MODULES.find((name) => modules[name].enabled && !modules[name].impliedBy) ?? INIT_MODULES.find((name) => modules[name].enabled);
 
-/** The command that starts adoption again, as it must be typed: the first module factory.yaml enables (else pullRequestReview). */
-function initCommand(repo, raw) {
+/**
+ * The command that starts adoption again, as it must be typed: the first module factory.yaml enables (else pullRequestReview),
+ * and the commit the local mordecai.yml pins when there is one (`pin`).
+ */
+function initCommand(repo, raw, pin) {
   let module;
   try {
     const parsed = raw === null ? undefined : parseSimpleYaml(raw);
@@ -144,7 +148,7 @@ function initCommand(repo, raw) {
   } catch {
     // An unreadable factory.yaml names no module; the default stands.
   }
-  return `mordecai init --module ${module ?? "pullRequestReview"} --repo ${repo} --sha <commit> --runtime PATH`;
+  return `mordecai init --module ${module ?? "pullRequestReview"} --repo ${repo} --sha ${pin ?? "<commit>"} --runtime PATH`;
 }
 
 /** @returns {Promise<number>} exit code */
@@ -164,7 +168,7 @@ export async function main(argv, io = {}) {
       const open = JSON.parse(enrollment.gh(["pr", "list", "--repo", repo, "--state", "open", "--head", ADOPTION_BRANCH, "--json", "url"]));
       err(open.length
         ? `The adoption pull request is not merged yet: ${open[0].url}\nMerge it, then run \`mordecai try\` again.\n`
-        : `${GITHUB_WORKFLOW_PATH} is not on ${branch}. Run \`${initCommand(repo, enrollment.fileContent(repo, "factory.yaml", branch))}\`, merge its pull request, then run \`mordecai try\`.\n`);
+        : `${GITHUB_WORKFLOW_PATH} is not on ${branch}. Run \`${initCommand(repo, enrollment.fileContent(repo, "factory.yaml", branch), pinnedRelease(io.cwd ?? process.cwd())?.sha)}\`, merge its pull request, then run \`mordecai try\`.\n`);
       return 1;
     }
     const raw = enrollment.fileContent(repo, "factory.yaml", branch);
@@ -182,7 +186,7 @@ export async function main(argv, io = {}) {
     const vars = enrollment.variables(repo);
     const missing = ["FACTORY_APP_ID", "FACTORY_APP_SLUG", "FACTORY_MODEL", "FACTORY_RUNTIME_SHA"].filter((name) => !vars[name]);
     if (missing.length) {
-      err(`${repo} is missing ${missing.join(", ")}. Run \`${initCommand(repo, raw)}\` again.\n`);
+      err(`${repo} is missing ${missing.join(", ")}. Run \`${initCommand(repo, raw, pinnedRelease(io.cwd ?? process.cwd())?.sha)}\` again.\n`);
       return 1;
     }
 

@@ -16,17 +16,24 @@ export function distance(a, b) {
 }
 
 /**
- * The line that names the declared flag closest to `unknown` (edit distance at most 2), or "" when none is near.
+ * The line that names the declared flag `unknown` most likely meant, or "" when none is near.
+ * A flag that differs from a declared one only in letter case is that flag, and the line says flags are case-sensitive.
+ * Otherwise the nearest declared flag within edit distance 2 wins (the first declared one on a tie).
  * `unknown` and `declared` are spelled with their leading dashes (`--dry-ru`); a value (`--flag=value`) is ignored.
  * @param {string} unknown
  * @param {Iterable<string>} declared
  */
 export function didYouMean(unknown, declared) {
-  const flag = String(unknown).split("=")[0].toLowerCase();
-  if (!flag.startsWith("--")) return "";
-  const near = [...new Set(declared)]
-    .map((name) => ({ name, d: distance(flag, name) }))
-    .filter(({ d }) => d <= 2 && d > 0)
+  const typed = String(unknown).split("=")[0];
+  if (!typed.startsWith("--")) return "";
+  const names = [...new Set(declared)];
+  if (names.includes(typed)) return "";
+  const lower = typed.toLowerCase();
+  const sameLetters = names.find((name) => name.toLowerCase() === lower);
+  if (sameLetters) return `Did you mean ${sameLetters}? Flags are case-sensitive.`;
+  const near = names
+    .map((name) => ({ name, d: distance(lower, name.toLowerCase()) }))
+    .filter(({ d }) => d <= 2)
     .sort((a, b) => a.d - b.d)[0];
   return near ? `Did you mean ${near.name}?` : "";
 }

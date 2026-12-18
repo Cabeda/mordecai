@@ -88,7 +88,7 @@ export async function planMigration({ cwd, generated, modules, readUpstream, com
     const upstream = await readUpstream(file);
     const owner = owners.get(file)?.module ?? null;
     const covered = owner !== null && modules[owner]?.enabled === true;
-    const base = { file, path: `${WORKFLOWS_DIR}/${file}`, module: owner };
+    const base = { file, path: `${WORKFLOWS_DIR}/${file}`, module: owner, covered };
     if (upstream === null) {
       items.push({ ...base, status: "unknown", action: "keep", reason: `not present in Mordecai at ${compared}` });
     } else if (upstream === local) {
@@ -212,21 +212,27 @@ export function renderPlan(plan, { notes = [] } = {}) {
 }
 
 /**
- * What `--migrate --apply` prints besides the lines of what it did: the notes before them (the pins), and after them
- * what the plan block said that the maintainer still has to act on (conversion notes, copies that were kept). Not the plan itself.
+ * What `--migrate --apply` prints besides the lines of what it did, after them: what the plan block said that the
+ * maintainer still has to act on (conversion notes, the upgrade, copies that were kept and the ones that would run twice).
+ * Not the plan itself, and not its header lines (the pins): `before` is always empty.
+ * @param {{ upgrade?: { from: string, to: string } | null }} [options] `upgrade`: the pin moves from one ref to another
  */
-export function renderApplied(plan, { notes = [] } = {}) {
-  const before = [...plan.notes, ...notes];
+export function renderApplied(plan, { upgrade = null } = {}) {
   const after = [];
   const configuration = plan.configuration;
   if (configuration?.warnings.length > 0) after.push("", "Conversion notes:", ...configuration.warnings.map((warning) => `  - ${warning}`));
   if (configuration?.acceptedDefaults.length > 0) {
     after.push("", `Release defaults the converted ${configuration.path} adds, because the legacy file omits them (accepted with --accept-defaults):`, ...configuration.acceptedDefaults.map((line) => `  - ${line}`));
   }
+  if (upgrade) after.push("", `Note: this also upgraded the pin from ${upgrade.from} to ${upgrade.to}.`);
   if (plan.needsDecision.length > 0) {
     after.push("", "Kept, needs your decision:", ...plan.needsDecision.map((item) => `  keep      ${item.path}  (${item.reason})`));
+    // A kept copy of an enabled module runs next to the job that replaces it.
+    for (const item of plan.needsDecision.filter((entry) => entry.covered)) {
+      after.push(`warning: ${item.path} would run ${item.module} twice next to mordecai.yml. Choose one: move the copy's change into factory.yaml and delete the copy (git rm ${item.file}), or disable the module.`);
+    }
   }
-  return { before, after };
+  return { before: [], after };
 }
 
 /** Write the caller and delete identical copies. Returns what it did. */

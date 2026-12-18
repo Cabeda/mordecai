@@ -544,7 +544,11 @@ test("the plain conversion warns about nothing when the legacy file is already m
   const report = equivalenceReport(loadFrom(minimal, {}), normalizeConfig(parseSimpleYaml(yaml)));
   // A role whose identity declares no login resolves none; the converted file acts as the release's bot.
   assert.deepEqual(report.differences, ['roles.reviewer.login: legacy none, converted "mordecai-factory[bot]"']);
+  // The limits are filled in with the release's values whether or not delivery is enabled (this file enables only pullRequestReview).
   assert.deepEqual(report.defaults, [
+    "limits.concurrentChanges: legacy none, converted 1",
+    "limits.attemptsPerTask: legacy none, converted 3",
+    "limits.issuesPerDay: legacy none, converted 2",
     "runtime.opencode: legacy none, converted \"2.4.5\"",
     "runtime.browser: legacy none, converted \"0.45.0\"",
     'runtime.modelChain: legacy none, converted ["opencode-go/muse-ember-1.1-free","opencode-go/deepseek-v4.1-flash"]',
@@ -1142,11 +1146,11 @@ test("--migrate --apply prints the lines of what it did, the notes and the git s
   const lines = apply.out.split("\n");
   assert.ok(lines.includes("converted factory.yaml to version 1"), apply.out);
   assert.ok(lines.includes("wrote .github/workflows/mordecai.yml"), apply.out);
-  assert.ok(lines.some((line) => line.startsWith("Copies compared against ")), "the pin note stays");
+  assert.doesNotMatch(apply.out, /Copies compared against|Caller pins|Applying this also upgrades/, "the plan's header lines are not repeated by a write");
   assert.ok(lines.includes("Conversion notes:") && lines.some((line) => /^ {2}- identities\.master\.login convocados-master\[bot\] is dropped/.test(line)), "the conversion notes stay");
   assert.ok(lines.includes("Review `git status`, then commit. Nothing was committed."), apply.out);
   assert.ok(lines.some((line) => line.startsWith("Set the repository variable so the bot login stays convocados-master[bot]")));
-  assert.ok(lines.indexOf("converted factory.yaml to version 1") > lines.findIndex((line) => line.startsWith("Copies compared against ")), "notes first, then the actions");
+  assert.equal(lines[0], "converted factory.yaml to version 1", "the actions come first");
   // A blocked plan with --apply still says why.
   const blocked = scratch(context);
   writeFileSync(join(blocked, "factory.yaml"), read("examples/dotfiles.factory.yaml"));

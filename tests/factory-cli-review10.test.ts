@@ -190,7 +190,8 @@ test("a factory.yaml that cannot be loaded is exit 2 in explain and in sync, wha
     writeFileSync(join(dir, "factory.yaml"), text);
     const explain = spawn(CLI, dir, ["explain"]);
     assert.equal(explain.status, 2, `explain, ${what}: ${explain.stderr}`);
-    assert.match(explain.stderr, /^Cannot read factory\.yaml: /, what);
+    assert.match(explain.stderr, /^factory\.yaml: \S/, what);
+    assert.doesNotMatch(explain.stderr, /Cannot read/, `${what}: a file that was read and is invalid is not an unreadable one`);
     const sync = spawn(CLI, dir, ["sync", "--check", "--forge", "github", "--sha", SHA, "--no-verify-pin"]);
     assert.equal(sync.status, 2, `sync, ${what}: ${sync.stderr}`);
     assert.doesNotMatch(sync.stderr, /Usage:/, what);
@@ -224,7 +225,7 @@ test("a real init refuses a legacy factory.yaml in the working directory with th
   assert.equal(await init(["--repo", REPO, "--module", "pullRequestReview", "--sha", SHA, "--no-verify-pin"], { ...base, ...real.io }), 1, real.stderr());
   assert.equal(real.stderr(), "factory.yaml exists; init keeps it unchanged. It is the legacy shape: convert it with `mordecai sync --migrate` first.\n");
   assert.ok(dry.stderr().endsWith(real.stderr()), `${dry.stderr()} vs ${real.stderr()}`);
-  assert.deepEqual(world.calls().filter((call) => call[0] === "auth"), [["auth", "status"]], "only the dry run asked whether gh is signed in");
+  assert.deepEqual(world.calls().filter((call) => call[0] === "auth"), [], "neither run asked whether gh is signed in: the file's shape is judged first");
 
   // A version 1 file in the working directory is not refused: the sign-in probe is next.
   writeFileSync(join(cwd, "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\n");

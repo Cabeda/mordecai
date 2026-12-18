@@ -1305,5 +1305,5 @@ test("explainPlan loads the planned file under the App's slug: the login explain
   const text = await explainPlan(plan, {}, { id: 42, slug: "acme-bot" });
   assert.match(text, /^ {2}Identity {5}acme-bot\[bot\] \(GitHub App 42\)$/m);
   assert.doesNotMatch(await explainPlan(plan, {}, {}), /acme-bot/);
-  assert.match(await explainPlan(plan, {}, {}), /^ {2}Identity {5}not set yet /m);
+  assert.match(await explainPlan(plan, {}, {}), /^ {2}Identity {5}not set \(set FACTORY_APP_SLUG/m);
 });

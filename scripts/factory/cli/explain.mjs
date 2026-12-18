@@ -18,7 +18,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { env } from "node:process";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { configFileWarnings, customExpertWarnings, findConfig, loadConfig, missingInstructionFiles, NOTHING_TO_RUN, NoConfigError } from "../config.mjs";
+import { configFileWarnings, configLoadMessage, customExpertWarnings, findConfig, loadConfig, missingInstructionFiles, NOTHING_TO_RUN, NoConfigError } from "../config.mjs";
 import { MODULE_NAMES, legacyScopeWarnings, rolesEnabledByOverrides } from "../modules.mjs";
 import { BUILTIN_EXPERTS } from "../release-defaults.mjs";
 import { GITHUB_WORKFLOW_PATH, MODULE_WORKFLOWS } from "../sync/generate.mjs";
@@ -167,7 +167,7 @@ export function backgroundPasses(name, forge = "github") {
   if (forge === "gitlab") return [];
   return (MODULE_WORKFLOWS[name] ?? []).flatMap((definition) =>
     (definition.on?.schedule ?? []).filter((item) => item.cron).map((item) => ({
-      cron: item.cron, job: definition.job, purpose: JOB_PURPOSES[definition.job] ?? definition.job,
+      cron: item.cron, job: definition.job, purpose: JOB_PURPOSES[definition.job] ?? (name === "delivery" ? definition.job : "catches missed events"),
     })));
 }
 
@@ -210,7 +210,7 @@ function modelOf(config, legacy) {
   return { model: chain[0] ?? null, source: sourceLabel(source, path) };
 }
 
-function identityOf(config, { appId, appSlug }, legacy) {
+function identityOf(config, { appId, appSlug, forge }, legacy) {
   const login = config.identities?.[config.identity]?.login;
   const fromEnv = config.sources?.["identities.master.login"] === "env";
   let slug = null;
@@ -218,7 +218,12 @@ function identityOf(config, { appId, appSlug }, legacy) {
   else if (legacy || fromEnv) slug = login ? login.replace(/\[bot\]$/, "") : null;
   return {
     login: slug ? `${slug}[bot]` : null,
-    text: slug ? `${slug}[bot]` : `not set yet (mordecai init configures it; until then ${login ?? "mordecai-factory[bot]"})`,
+    text: slug
+      ? `${slug}[bot]`
+      : legacy || forge === "gitlab"
+        ? `not set yet (mordecai init configures it; until then ${login ?? "mordecai-factory[bot]"})`
+        // A version 1 file has no identity key: the login is the GitHub variable FACTORY_APP_SLUG, or the release default (GitLab has no App).
+        : `not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>; mordecai init sets it on a new install; until then ${login ?? "mordecai-factory[bot]"})`,
     appId: appId ? String(appId) : null,
   };
 }
@@ -280,6 +285,7 @@ function moduleData(name, config, ctx, legacy) {
       runsOn: `${request} opened, updated, reopened or marked ready, from branches in this repository (forks are skipped)${
         schedules.length ? `; also ${scheduleText}, to catch missed events` : ""
       }`,
+      backgroundPasses: backgroundPasses(name, forge),
       schedules: schedules.map(({ cron, timezone }) => ({ cron, timezone })),
       identity,
       model,
@@ -298,6 +304,7 @@ function moduleData(name, config, ctx, legacy) {
       schedules: schedules.map(({ cron, timezone }) => ({ cron, timezone })),
       schedule: view.schedule,
       timezone: view.timezone,
+      backgroundPasses: backgroundPasses(name, forge),
       identity,
       model,
       experts,
@@ -454,15 +461,26 @@ function renderModule(name, data) {
   return lines;
 }
 
-function renderTable(name, rows) {
+/**
+ * The value as the table shows it. dailyReview.experts is the list that runs: a custom expert is validated, never
+ * executed, so a name that is only custom carries `(custom, not run)` (a custom file named like a built-in leaves the built-in running).
+ */
+function tableValue(entry, config) {
+  if (entry.path !== "modules.dailyReview.experts" || !Array.isArray(entry.value)) return valueText(entry.value);
+  const custom = config.customExperts ?? {};
+  return entry.value.map((expert) => (Object.hasOwn(custom, expert) && !BUILTIN_EXPERTS.includes(expert) ? `${expert} (custom, not run)` : expert)).join(", ") || "none";
+}
+
+function renderTable(name, rows, config) {
+  const texts = rows.map((entry) => tableValue(entry, config));
   const width = Math.max(...rows.map((entry) => entry.path.length), 4);
-  const valueWidth = Math.max(...rows.map((entry) => valueText(entry.value).length), 5);
+  const valueWidth = Math.max(...texts.map((text) => text.length), 5);
   const line = (a, b, c) => `  ${a.padEnd(width)}  ${b.padEnd(valueWidth)}  ${c}`.trimEnd();
   return [
     "",
     `Resolved values for ${name}`,
     line("Path", "Value", "Source"),
-    ...rows.map((entry) => line(entry.path, valueText(entry.value), entry.source)),
+    ...rows.map((entry, index) => line(entry.path, texts[index], entry.source)),
   ];
 }
 
@@ -502,7 +520,7 @@ export function explain(config, options = {}) {
       lines.push(...row(role, `enabled by overrides (${list(Object.entries(permissions).map(([scope, level]) => `${scope}:${level}`))})`));
     }
   }
-  if (selected) lines.push(...renderTable(selected, resolvedValues(selected, config, legacy)));
+  if (selected) lines.push(...renderTable(selected, resolvedValues(selected, config, legacy), config));
   return `${lines.join("\n")}\n`;
 }
 
@@ -616,7 +634,7 @@ export async function main(argv = []) {
       process.stderr.write(`${error.message}\n`);
       return EX_NO_CONFIG;
     }
-    process.stderr.write(`Cannot read ${configPath ?? "factory.yaml"}: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(`${configLoadMessage(configPath ?? "factory.yaml", error)}\n`);
     return EX_NO_CONFIG;
   }
   const missing = missingInstructionFiles(config, cwd);

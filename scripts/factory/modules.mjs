@@ -559,7 +559,8 @@ function compile(raw, defaults) {
       listOf(nonEmptyLine("an app name", { max: 63, forbid: /[^A-Za-z0-9._-]/ }))),
     recovery: field(ops.map, "recovery", ops.at, issues, sources, base.operations.recovery, oneOf(ENUMS.recovery)),
   };
-  if (operations.enabled && operations.url === null) {
+  // A url that is present but invalid already has its own message; "required" is for an absent key only.
+  if (operations.enabled && operations.url === null && !(ops.map && Object.hasOwn(ops.map, "url"))) {
     issues.add("modules.operations.url", "required when operations is enabled (the public health URL)");
   }
 

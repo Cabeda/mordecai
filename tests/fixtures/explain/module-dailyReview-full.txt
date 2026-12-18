@@ -3,14 +3,17 @@ Mordecai v1.6.0 · factory.yaml v1
 pullRequestReview  enabled
   Runs on      pull requests opened, updated, reopened or marked ready, from branches in this
                repository (forks are skipped); also every 30 minutes, to catch missed events
-  Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
+  Background   */30 * * * *  pull-request-review (catches missed events)
+  Identity     not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>;
+               mordecai init sets it on a new install; until then mordecai-factory[bot])
   Model        opencode-go/muse-ember-1.1-free (release default)
   Skills       .agents/skills/api-compatibility
   Publishes    one review comment and a "Factory Review" check per head
   Merges       never. Merges stay with maintainers.
 dailyReview        enabled
   Runs on      Monday to Friday at 08:00 (Europe/Lisbon), or on demand
-  Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
+  Identity     not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>;
+               mordecai init sets it on a new install; until then mordecai-factory[bot])
   Model        opencode-go/muse-ember-1.1-free (release default)
   Experts      architecture, security, qa
                architecture: custom override of the built-in (not executed yet; the built-in runs)
@@ -28,7 +31,8 @@ delivery           enabled
                7,37 * * * *  delivery-merge (merge)
                23,53 * * * *  delivery-automerge (auto-merge)
                13,43 * * * *  delivery-sweep (sweep)
-  Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
+  Identity     not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>;
+               mordecai init sets it on a new install; until then mordecai-factory[bot])
   Model        opencode-go/muse-ember-1.1-free (release default)
   Publishes    Changes on factory/* branches
   Merges       never. Merges stay with maintainers.
@@ -36,14 +40,15 @@ delivery           enabled
                database
 operations         enabled
   Runs on      health URL https://app.example.com/api/health every 5 minutes
-  Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
+  Identity     not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>;
+               mordecai init sets it on a new install; until then mordecai-factory[bot])
   Recovery     report
   Publishes    health reports; apps are never restarted
 
 Resolved values for dailyReview
-  Path                          Value                             Source
-  modules.dailyReview.enabled   true                              factory.yaml
-  modules.dailyReview.schedule  0 8 * * 1-5                       factory.yaml
-  modules.dailyReview.timezone  Europe/Lisbon                     factory.yaml
-  modules.dailyReview.experts   ["architecture","security","qa"]  factory.yaml
-  modules.dailyReview.publish   issue                             factory.yaml
+  Path                          Value                       Source
+  modules.dailyReview.enabled   true                        factory.yaml
+  modules.dailyReview.schedule  0 8 * * 1-5                 factory.yaml
+  modules.dailyReview.timezone  Europe/Lisbon               factory.yaml
+  modules.dailyReview.experts   architecture, security, qa  factory.yaml
+  modules.dailyReview.publish   issue                       factory.yaml

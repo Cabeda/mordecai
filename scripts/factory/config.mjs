@@ -40,6 +40,16 @@ const CONFIG_NAMES = ["factory.yaml", "factory.yml", "factory.json"];
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 /** No factory.yaml where a CLI command looked. Never falls back to the CLI's own checkout. */
+/**
+ * How a failure to load a config file is told: a file the system could not read says so (`Cannot read <path>: ENOENT ...`);
+ * a file that was read and is not valid is named by its path alone (`<path>: <message>`).
+ */
+export function configLoadMessage(path, error) {
+  const message = error instanceof Error ? error.message : String(error);
+  const unreadable = typeof error?.code === "string" && /^E[A-Z0-9]+$/.test(error.code);
+  return unreadable ? `Cannot read ${path}: ${message}` : `${path}: ${message}`;
+}
+
 export class NoConfigError extends Error {
   constructor(cwd) {
     super(`No factory.yaml in ${cwd}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` (PATH is a local clone of Cabeda/mordecai; see docs/tutorials/review-your-first-pull-request.md#pin-a-commit) to start, or set FACTORY_CONFIG.`);
@@ -178,8 +188,12 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
   if (present(sourceEnv.FACTORY_APP_SLUG)) {
     const slug = String(sourceEnv.FACTORY_APP_SLUG).trim();
     if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) throw new Error("Invalid FACTORY_APP_SLUG");
-    config.identities[config.identity].login = `${slug}[bot]`;
-    mark("identities.master.login");
+    // A legacy file that names no identity has no login to replace; the converter refuses it (see convertConfiguration).
+    const account = config.identities?.[config.identity];
+    if (account) {
+      account.login = `${slug}[bot]`;
+      mark("identities.master.login");
+    }
   }
 
   if (present(sourceEnv.FACTORY_OWNER)) {

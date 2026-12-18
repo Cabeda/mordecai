@@ -3,7 +3,9 @@ Mordecai v1.6.0 · factory.yaml v1
 pullRequestReview  enabled
   Runs on      pull requests opened, updated, reopened or marked ready, from branches in this
                repository (forks are skipped); also every 30 minutes, to catch missed events
-  Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
+  Background   */30 * * * *  pull-request-review (catches missed events)
+  Identity     not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>;
+               mordecai init sets it on a new install; until then mordecai-factory[bot])
   Model        opencode-go/muse-ember-1.1-free (release default)
   Publishes    one review comment and a "Factory Review" check per head
   Merges       never. Merges stay with maintainers.

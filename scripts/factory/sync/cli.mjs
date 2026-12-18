@@ -28,7 +28,7 @@ import {
   gitlabScheduleCommands,
   gitlabSchedules,
 } from "./generate.mjs";
-import { applyFactoryEnvOverrides, configFileWarnings, customExpertWarnings, findConfig, legacyConfigFrom, loadConfig, missingInstructionFiles } from "../config.mjs";
+import { applyFactoryEnvOverrides, configFileWarnings, configLoadMessage, customExpertWarnings, findConfig, legacyConfigFrom, loadConfig, missingInstructionFiles } from "../config.mjs";
 import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { normalizeConfig } from "../modules.mjs";
 import { RELEASE_DEFAULTS } from "../release-defaults.mjs";
@@ -182,6 +182,11 @@ function convertConfiguration({ file, text, raw, env, acceptDefaults }) {
   const config = applyFactoryEnvOverrides(normalizeConfig(parseSimpleYaml(converted.yaml)), env);
   const login = loginRefusal(raw, config);
   if (login !== null) return refused([login]);
+  // FACTORY_APP_SLUG replaces the login of the identity the file names; a file that declares none has nothing to replace.
+  const identity = typeof raw?.identity === "string" ? raw.identity : "master";
+  if (String(env.FACTORY_APP_SLUG ?? "").trim() !== "" && !(raw?.identities && typeof raw.identities === "object" && identity in raw.identities)) {
+    return refused([`identities.${identity} is not declared; version 1 takes the login from FACTORY_APP_SLUG. Declare the identity the file names, then run again`]);
+  }
   const legacy = legacyConfigFrom(raw, env);
   const { differences, defaults } = equivalenceReport(legacy, config);
   const warnings = [...converted.warnings];
@@ -215,7 +220,7 @@ async function loadModules(io, cwd, err, { migrate = false, acceptDefaults = fal
       text = readFileSync(found, "utf8");
       raw = extname(found).toLowerCase() === ".json" ? JSON.parse(text) : parseSimpleYaml(text);
     } catch (error) {
-      throw new Error(`Cannot read ${found}: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(configLoadMessage(found, error));
     }
     if (["legacy", "mixed"].includes(classify(raw))) return convertConfiguration({ file: found, text, raw, env, acceptDefaults });
   }
@@ -224,7 +229,7 @@ async function loadModules(io, cwd, err, { migrate = false, acceptDefaults = fal
     try {
       return loadConfig(found, env, { convertModulesWithoutVersion: migrate });
     } catch (error) {
-      throw new Error(`Cannot read ${found}: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(configLoadMessage(found, error));
     }
   });
   const config = load(cwd, { migrate });
@@ -274,8 +279,9 @@ const listOf = (names) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} 
 
 /**
  * The refusal for copied workflows of enabled modules. Where a source for the compared commit is at hand
- * (`io.migrateSource`, or --runtime with the commit the file or --sha pins), a copy that differs from it is a modified
- * copy: `--migrate` would keep it, so the message says what to do with it instead. Anywhere else a copy is not known to differ.
+ * (`io.migrateSource`, or --runtime with the commit the file or --sha pins), a copy that differs from it is named as
+ * differing from the pin. A plain sync has no --from, so it never says "modified copy": the copy may be an older release's.
+ * Anywhere else a copy is not known to differ.
  */
 async function duplicateMessage({ copies, cwd, options, io, existing, repository }) {
   const sha = options.sha ?? existing.sha;
@@ -300,7 +306,8 @@ async function duplicateMessage({ copies, cwd, options, io, existing, repository
   const lead = `Found copied Mordecai workflows (${copies.duplicates.join(", ")}). Writing mordecai.yml next to them would run ${twice} twice.`;
   if (modified.length === 0) return `${lead} Run \`mordecai sync --migrate\` to replace them, or pass --force.`;
   return [lead,
-    ...modified.map((file) => `${file} is a modified copy of the ${copies.owners.get(file)} workflow; move your change into factory.yaml, then delete the copy (git rm ${file}), or disable the module.`),
+    // No --from is known in a plain sync: a copy that differs from the pin may be an older release's copy as well as an edited one.
+    ...modified.map((file) => `${file} differs from the pinned commit ${sha}; if it came from a release, run mordecai sync --migrate --from TAG. If you changed it, move your change into factory.yaml, then delete the copy (git rm ${file}), or disable the module.`),
     ...(rest.length > 0 ? [`Run \`mordecai sync --migrate\` to replace ${rest.join(", ")}.`] : []),
     "Or pass --force."].join(" ");
 }
@@ -470,9 +477,8 @@ async function migrate({ options, io, cwd, out, git, modules, pin, conversion, g
   const notes = options.from
     ? [`Caller pins ${pin.sha} (${pin.tag ?? "untagged"}); copies were taken from ${named}`]
     : [`Copies compared against ${sha} (${fromTag ?? "untagged"}); pass --from to name the release they came from`];
-  if (sha !== pin.sha) {
-    notes.push(`Applying this also upgrades from ${fromTag ?? sha.slice(0, 12)} to ${pin.tag ?? pin.sha.slice(0, 12)}.`);
-  }
+  const upgrade = sha !== pin.sha ? { from: fromTag ?? sha.slice(0, 12), to: pin.tag ?? pin.sha.slice(0, 12) } : null;
+  if (upgrade) notes.push(`Applying this also upgrades from ${upgrade.from} to ${upgrade.to}.`);
   const source =
     io.migrateSource ??
     createGitSource({ runtime: options.runtime, repository, sha, run: io.run });
@@ -488,8 +494,8 @@ async function migrate({ options, io, cwd, out, git, modules, pin, conversion, g
     if (plan.blocked) throw new Error(`nothing was changed. ${plan.blocked}`);
     if (plan.nothing) return 0;
     if (options.apply) {
-      const applied = renderApplied(plan, { notes });
-      for (const line of applied.before) out(`${line}\n`);
+      // The plan header (the pins, the upgrade) belongs to the plan; a write says what it did, then what is left to act on.
+      const applied = renderApplied(plan, { upgrade });
       for (const line of applyPlan(plan, { cwd })) out(`${line}\n`);
       if (applied.after.length > 0) out(`${applied.after.join("\n")}\n`);
       out("Review `git status`, then commit. Nothing was committed.\n");

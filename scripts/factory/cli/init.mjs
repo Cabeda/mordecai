@@ -35,7 +35,7 @@ import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { appPermissions, normalizeConfig } from "../modules.mjs";
 import { RELEASE_DEFAULTS } from "../release-defaults.mjs";
 import * as enrollment from "../onboarding/enrollment.mjs";
-import { registerApp } from "../onboarding/github-app.mjs";
+import { AppKeyError, registerApp } from "../onboarding/github-app.mjs";
 import { DEFAULT_REPOSITORY, GITHUB_WORKFLOW_PATH } from "../sync/generate.mjs";
 import { parseErrorMessage } from "./flags.mjs";
 import { main as sync } from "../sync/cli.mjs";
@@ -43,7 +43,7 @@ import { callableFiles, choosePin, defaultFetch, releaseTagOf } from "../sync/pi
 import { defaultGit } from "../sync/release.mjs";
 
 export const INIT_MODULES = ["pullRequestReview", "dailyReview", "delivery"];
-export const ADOPTION_BRANCH = "mordecai/adopt";
+export const ADOPTION_BRANCH = enrollment.ADOPTION_BRANCH;
 
 const MODULE_CHOICES = [
   ["pullRequestReview", "review pull requests"],
@@ -493,7 +493,14 @@ async function resolveApp({ options, prompter, plan, repo, out, warn, io, curren
     appId = String(created.id);
   }
   const key = readSecretFile(keyFile, "App key");
-  const app = await verify(repo, appId, key, plan.permissions, warn);
+  let app;
+  try {
+    app = await verify(repo, appId, key, plan.permissions, warn);
+  } catch (error) {
+    // A file that cannot sign is the user's to fix (exit 2); GitHub not answering is not (exit 1).
+    if (error instanceof AppKeyError) throw new ValueError(`Cannot read the App private key at ${keyFile}: it must be the .pem file GitHub generated for the App`);
+    throw error;
+  }
   return { app, key };
 }
 
@@ -575,6 +582,21 @@ export async function main(argv, io = {}) {
     const options = parseInitArgs(argv);
     if (options.help) { out(USAGE); return 0; }
     const modules = await chooseModules(options, prompter);
+    // The shape of a factory.yaml in the working directory needs no gh and no repository: a legacy one is refused before the repository is looked up (a dry run refuses it the same way).
+    const localYaml = join(io.cwd ?? process.cwd(), "factory.yaml");
+    if (existsSync(localYaml)) {
+      let judged;
+      try {
+        judged = judgeExistingConfig(readFileSync(localYaml, "utf8"), { modules: INIT_MODULES.filter((name) => modules.includes(name)) });
+      } catch {
+        // An unreadable file is reported by the checks that follow, with gh to say what the repository has.
+      }
+      if (judged?.kind === "legacy") {
+        err(`${judged.message}\n`);
+        return 1;
+      }
+    }
+
     const repo = options.repo ?? (io.defaultRepo ?? defaultRepository)();
     const moduleConfig = normalizeConfig(parseSimpleYaml(modulesYaml(INIT_MODULES.filter((name) => modules.includes(name))))).modules;
     const planFor = (pin, extra = {}) =>
@@ -618,21 +640,6 @@ export async function main(argv, io = {}) {
       const configured = status.ready ? configuredInputs({ repo, plan }) : undefined;
       out(renderPlan(plan, adoptionBody(plan, explainText), { notes, needed: missingInputs(options, configured), unsure: configured === undefined }));
       return 0;
-    }
-
-    // The shape of a factory.yaml in the working directory needs no gh: a legacy one is refused here exactly as a dry run refuses it.
-    const localYaml = join(io.cwd ?? process.cwd(), "factory.yaml");
-    if (existsSync(localYaml)) {
-      let judged;
-      try {
-        judged = judgeExistingConfig(readFileSync(localYaml, "utf8"), { repo, modules: INIT_MODULES.filter((name) => modules.includes(name)) });
-      } catch {
-        // An unreadable file is reported by the checks that follow, with gh to say what the repository has.
-      }
-      if (judged?.kind === "legacy") {
-        err(`${judged.message}\n`);
-        return 1;
-      }
     }
 
     // gh must be signed in before anything is read: say so in the one way every command does, with nothing changed.

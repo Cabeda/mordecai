@@ -1031,7 +1031,7 @@ test("delivery always brings the review job its merge gate and repair loop dispa
 
 // ---- review round 10: the copy refusal, the usage errors and --help ----
 
-test("a locally modified duplicate is not told to run --migrate: the refusal says to move the change into factory.yaml and delete the copy", async () => {
+test("a duplicate that differs from the pin is not called a modified copy: a plain sync has no --from, so it says what it compared and how to name the release", async () => {
   const dir = scratch();
   try {
     mkdirSync(join(dir, ".github/workflows"), { recursive: true });
@@ -1045,7 +1045,7 @@ test("a locally modified duplicate is not told to run --migrate: the refusal say
     assert.equal(
       message,
       "mordecai sync: Found copied Mordecai workflows (factory-issue.yml, factory-reviewer.yml). Writing mordecai.yml next to them would run pullRequestReview and delivery twice. " +
-        "factory-reviewer.yml is a modified copy of the pullRequestReview workflow; move your change into factory.yaml, then delete the copy (git rm factory-reviewer.yml), or disable the module. " +
+        `factory-reviewer.yml differs from the pinned commit ${SHA}; if it came from a release, run mordecai sync --migrate --from TAG. If you changed it, move your change into factory.yaml, then delete the copy (git rm factory-reviewer.yml), or disable the module. ` +
         "Run `mordecai sync --migrate` to replace factory-issue.yml. Or pass --force.",
     );
     // Only modified copies: --migrate is not suggested at all.
@@ -1053,13 +1053,14 @@ test("a locally modified duplicate is not told to run --migrate: the refusal say
     const only = harnessNet(dir, ["pullRequestReview", "delivery"], { migrateSource });
     assert.equal(await main(["--forge", "github", "--sha", SHA], only.io), 2);
     assert.ok(only.err().includes(
-      "would run pullRequestReview twice. factory-reviewer.yml is a modified copy of the pullRequestReview workflow; move your change into factory.yaml, then delete the copy (git rm factory-reviewer.yml), or disable the module."), only.err());
-    assert.doesNotMatch(only.err(), /--migrate/);
+      `would run pullRequestReview twice. factory-reviewer.yml differs from the pinned commit ${SHA}; if it came from a release, run mordecai sync --migrate --from TAG. If you changed it, move your change into factory.yaml, then delete the copy (git rm factory-reviewer.yml), or disable the module.`), only.err());
+    assert.doesNotMatch(only.err(), /modified copy/, "no --from is known in a plain sync");
+    assert.doesNotMatch(only.err(), /Run `mordecai sync --migrate` to replace/, "the plain --migrate advice is for copies identical to the pin");
     assert.doesNotMatch(only.err(), /delivery/, "the refusal names only the duplicated modules");
     // The same words as a warning under --check.
     const check = harnessNet(dir, ["pullRequestReview"], { migrateSource });
     await main(["--check", "--forge", "github", "--sha", SHA], check.io);
-    assert.match(check.err(), /^warning: Found copied .*is a modified copy of the pullRequestReview workflow/m);
+    assert.match(check.err(), /^warning: Found copied .*factory-reviewer\.yml differs from the pinned commit /m);
     // A copy identical to the compared commit, or one nobody can compare, keeps the --migrate advice.
     writeFileSync(join(dir, ".github/workflows/factory-reviewer.yml"), "name: upstream\n");
     const same = harnessNet(dir, ["pullRequestReview"], { migrateSource });

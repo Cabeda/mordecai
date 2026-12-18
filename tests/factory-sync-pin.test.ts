@@ -325,7 +325,7 @@ test("a configuration sync cannot read is reported with the file it tried", asyn
   const err: string[] = [];
   const code = await main(["--forge", "github", "--sha", SHA], { cwd: dir, stdout: () => {}, stderr: (text: string) => err.push(text), git: () => ({ status: 1, stdout: "", stderr: "" }), fetch: callableFetch().fetch });
   assert.equal(code, 2);
-  assert.equal(err.join(""), `mordecai sync: Cannot read ${join(dir, "factory.yaml")}: Unsupported factory config version: 7 (this release reads version: 1, or no version for the legacy shape)\n`);
+  assert.equal(err.join(""), `mordecai sync: ${join(dir, "factory.yaml")}: Unsupported factory config version: 7 (this release reads version: 1, or no version for the legacy shape)\n`);
   assert.equal(existsSync(join(dir, WORKFLOW)), false);
 });
 

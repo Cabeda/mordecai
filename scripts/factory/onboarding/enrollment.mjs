@@ -9,7 +9,7 @@ import { BOOTSTRAP_SECRETS, DELIVERY_LABELS, FACTORY_ENVIRONMENTS, bootstrapInst
 import { applyFactoryEnvOverrides, loadConfig } from "../config.mjs";
 import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { legacyScopeWarnings } from "../modules.mjs";
-import { APP_PERMISSIONS, appApi, appJwt, installationProblems, installationWarnings, installUrl } from "./github-app.mjs";
+import { APP_PERMISSIONS, GitHubUnreachableError, appApi, appJwt, installationProblems, installationWarnings, installUrl } from "./github-app.mjs";
 
 const runtime = fileURLToPath(new URL("../../../", import.meta.url));
 const sha = /^[a-f0-9]{40}$/;
@@ -374,7 +374,11 @@ export async function enrollmentApp(repo, id, key, required = APP_PERMISSIONS, w
   if (app.id !== Number(id)) throw new Error("The private key did not resolve to the selected App");
   let installation;
   try { installation = await appApi(repoPath(repo, "installation"), jwt); }
-  catch (error) { throw new Error(`Select ${repo} on ${installUrl(app.slug)}. ${error.message}`); }
+  catch (error) {
+    // No answer at all says nothing about the installation.
+    if (error instanceof GitHubUnreachableError) throw error;
+    throw new Error(`Select ${repo} on ${installUrl(app.slug)}. ${error.message}`);
+  }
   const problems = installationProblems(app, installation, repo, required);
   if (problems.length) throw new Error(problems.join("\n"));
   for (const warning of installationWarnings(app, installation, required)) warn(warning);
@@ -494,6 +498,18 @@ function moduleDoctor(repo, branch, raw, vars, { installationPermissions } = {})
   }
 }
 
+/** The branch `mordecai init` opens its adoption pull request from. */
+export const ADOPTION_BRANCH = "mordecai/adopt";
+
+/** The open adoption pull request, or null (also when gh cannot say: the hint is best effort). */
+function openAdoptionUrl(repo) {
+  try {
+    return JSON.parse(gh(["pr", "list", "--repo", repo, "--state", "open", "--head", ADOPTION_BRANCH, "--json", "url"]))[0]?.url ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function doctor(repo, { installationPermissions } = {}) {
   if (!/^[\w-]+\/[\w.-]+$/.test(repo)) throw new Error("Specify each repository as OWNER/REPO");
   const info = api(`repos/${repo}`);
@@ -503,7 +519,12 @@ export function doctor(repo, { installationPermissions } = {}) {
   const found = bootstrapFindings(repo);
   if (found) throw new Error(bootstrapMigrationSteps(found, repo).join("\n"));
   const raw = fileContent(repo, "factory.yaml", info.default_branch);
-  const parsed = raw === null ? undefined : parseSimpleYaml(raw);
+  if (raw === null) {
+    const url = openAdoptionUrl(repo);
+    throw new Error(`factory.yaml is not on ${info.default_branch}. Merge the adoption pull request${url ? ` (${url})` : ""} or run ` +
+      `mordecai init --module <m> --repo ${repo} --sha <commit> --runtime PATH`);
+  }
+  const parsed = parseSimpleYaml(raw);
   // A legacy file keeps working; say what version 1 and the conversion would refuse in it.
   for (const message of legacyScopeWarnings(parsed)) console.warn(`warning: ${message}`);
   if (parsed?.version === 1) {

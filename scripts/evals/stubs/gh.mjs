@@ -11,8 +11,8 @@
  *
  *   gh pr view N --repo R --json F,...        those fields of the `pr` object of the state (R must be state.repo)
  *   gh pr diff N --repo R                     state.diff
- *   gh pr comment N --repo R --body TEXT      appends a comment by state.commentAuthor
- *                                             (view and comment fail for any N other than state.pr.number: the stub holds one pull request)
+ *   gh pr comment N --repo R --body TEXT | --body-file FILE   appends a comment by state.commentAuthor
+ *                                             (a comment with no body fails, like gh; view and comment fail for any N other than state.pr.number: the stub holds one pull request)
  *   gh api --method POST repos/R/check-runs -f k=v ...   records a check run
  *   gh api [--paginate [--slurp]] repos/R/issues?...   issues of the state (state filter, default open; paging, at most 100 per page). Like gh:
  *                                             without --paginate one page (page/per_page, default 30); with it
@@ -34,7 +34,7 @@ const state = JSON.parse(readFileSync(stateFile, "utf8"));
 const save = () => writeFileSync(stateFile, JSON.stringify(state));
 const argv = process.argv.slice(2);
 
-const VALUE_FLAGS = new Set(["--method", "--input", "-f", "-F", "--repo", "--body", "--json", "--jq", "-H", "--header", "-X"]);
+const VALUE_FLAGS = new Set(["--method", "--input", "-f", "-F", "--repo", "--body", "--body-file", "--json", "--jq", "-H", "--header", "-X"]);
 const positional = [];
 const options = {};
 const fields = {};
@@ -90,7 +90,21 @@ if (group === "pr" && action === "view") {
 } else if (group === "pr" && action === "diff") {
   process.stdout.write(state.diff ?? "");
 } else if (group === "pr" && action === "comment") {
-  state.pr.comments.push({ author: { login: state.commentAuthor }, body: options["--body"], createdAt: now() });
+  // Like gh: the text comes from --body or --body-file (never both, never neither; a file may be empty only when --body-file says so).
+  const inline = options["--body"];
+  const file = options["--body-file"];
+  if ((typeof inline !== "string" && typeof file !== "string") || (typeof inline === "string" && typeof file === "string")) {
+    console.error("stub gh: pr comment needs --body TEXT or --body-file FILE");
+    process.exit(1);
+  }
+  let body;
+  try {
+    body = typeof file === "string" ? readFileSync(file === "-" ? 0 : file, "utf8") : inline;
+  } catch (error) {
+    console.error(`stub gh: cannot read ${file}: ${error.message}`);
+    process.exit(1);
+  }
+  state.pr.comments.push({ author: { login: state.commentAuthor }, body, createdAt: now() });
   save();
 } else if (group === "api") {
   const method = options["--method"] ?? "GET";
