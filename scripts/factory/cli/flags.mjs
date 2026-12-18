@@ -18,6 +18,7 @@ export function distance(a, b) {
 /**
  * The line that names the declared flag `unknown` most likely meant, or "" when none is near.
  * A flag that differs from a declared one only in letter case is that flag, and the line says flags are case-sensitive.
+ * A flag that is the start of declared ones (`--key` for `--key-file`) names all of them, in declaration order.
  * Otherwise the nearest declared flag within edit distance 2 wins (the first declared one on a tie).
  * `unknown` and `declared` are spelled with their leading dashes (`--dry-ru`); a value (`--flag=value`) is ignored.
  * @param {string} unknown
@@ -31,6 +32,11 @@ export function didYouMean(unknown, declared) {
   const lower = typed.toLowerCase();
   const sameLetters = names.find((name) => name.toLowerCase() === lower);
   if (sameLetters) return `Did you mean ${sameLetters}? Flags are case-sensitive.`;
+  const prefixed = typed.length > 2 ? names.filter((name) => name.startsWith(typed)) : [];
+  if (prefixed.length > 0) {
+    const last = prefixed.length > 1 ? ` or ${prefixed.at(-1)}` : "";
+    return `Did you mean ${prefixed.length > 1 ? prefixed.slice(0, -1).join(", ") : prefixed[0]}${last}?`;
+  }
   const near = names
     .map((name) => ({ name, d: distance(lower, name.toLowerCase()) }))
     .filter(({ d }) => d <= 2)

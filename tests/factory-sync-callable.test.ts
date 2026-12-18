@@ -105,6 +105,12 @@ function harness(cwd: string, enabled: string[], extra: Record<string, unknown> 
 const refusal = (label: string, files: string, release?: string) =>
   `mordecai sync: ${label} predates callable workflows (${files} lack a workflow_call trigger). Pin a commit that has them: --sha <commit> --runtime PATH${release ? ` or --upgrade ${release}` : ""}\n`;
 
+/** With --runtime the message names the next command: the newest callable commit the checkout has, else how to fetch one. */
+const runtimeRefusal = (label: string, files: string, dir: string, newest?: { sha: string; ref: string }) =>
+  `mordecai sync: ${label} predates callable workflows (${files} lack a workflow_call trigger). ${newest
+    ? `The newest callable commit in ${dir} is ${newest.sha} (${newest.ref}); run again with --sha ${newest.sha}`
+    : `Pin a commit that has them: git -C ${dir} fetch origin feat/modular-adoption, then use git -C ${dir} rev-parse FETCH_HEAD as --sha`}\n`;
+
 /**
  * The behavior under test, against any `main`: an old pin is refused by every route that can choose one,
  * and the refused run writes nothing. Throws when the check is missing.
@@ -115,7 +121,7 @@ async function refusesOldPins(main: Main, context: Context) {
     const dir = scratch(context);
     const run = harness(dir, enabled);
     assert.equal(await main(["--forge", "github", ...argv, "--runtime", checkout.dir], run.io), 2, run.err());
-    assert.ok(run.err().includes(refusal(label, files, "v2.0.0")), run.err());
+    assert.ok(run.err().includes(runtimeRefusal(label, files, checkout.dir, { sha: checkout.callable, ref: "v2.0.0" })), run.err());
     assert.equal(existsSync(join(dir, WORKFLOW)), false, "nothing was written");
   };
   await refused(["--sha", checkout.old], ["pullRequestReview"], checkout.label(checkout.old), "factory-reviewer.yml");
@@ -163,7 +169,7 @@ test("every called workflow of the enabled modules is checked; delivery brings t
   // Delivery alone does not name the reviewer in its config, but its merge gate and repair loop run in it.
   const delivery = await sync(["delivery"], checkout.noReview);
   assert.equal(delivery.code, 2, delivery.err);
-  assert.ok(delivery.err.includes(refusal(checkout.label(checkout.noReview), "factory-reviewer.yml", "v2.0.0")), delivery.err);
+  assert.ok(delivery.err.includes(runtimeRefusal(checkout.label(checkout.noReview), "factory-reviewer.yml", checkout.dir, { sha: checkout.callable, ref: "v2.0.0" })), delivery.err);
   assert.equal(delivery.written, false);
 
   // The same commit is fine for a module that does not call the reviewer.
@@ -174,7 +180,7 @@ test("every called workflow of the enabled modules is checked; delivery brings t
   // The daily review's own file is checked when that module is on.
   const missingDaily = await sync(["pullRequestReview", "dailyReview"], checkout.noDaily);
   assert.equal(missingDaily.code, 2, missingDaily.err);
-  assert.ok(missingDaily.err.includes(refusal(checkout.label(checkout.noDaily), "factory-daily.yml", "v2.0.0")), missingDaily.err);
+  assert.ok(missingDaily.err.includes(runtimeRefusal(checkout.label(checkout.noDaily), "factory-daily.yml", checkout.dir, { sha: checkout.callable, ref: "v2.0.0" })), missingDaily.err);
   assert.equal(missingDaily.written, false);
   const reviewOnly = await sync(["pullRequestReview"], checkout.noDaily);
   assert.equal(reviewOnly.code, 0, reviewOnly.err);
@@ -484,7 +490,7 @@ test("a --runtime commit that lacks a caller file altogether predates callable w
   const dir = scratch(context);
   const run = harness(dir, ["pullRequestReview"]);
   assert.equal(await realMain(["--forge", "github", "--sha", sha, "--runtime", checkout], run.io), 2, run.err());
-  assert.equal(run.err(), refusal(sha, "factory-reviewer.yml"));
+  assert.equal(run.err(), runtimeRefusal(sha, "factory-reviewer.yml", checkout));
   assert.equal(existsSync(join(dir, WORKFLOW)), false);
 });
 
@@ -612,7 +618,7 @@ test("a --runtime checkout is judged by the same trigger test", async (context) 
   const sha = git(checkout, "rev-parse", "HEAD");
   const run = harness(dir, ["pullRequestReview"]);
   assert.equal(await realMain(["--forge", "github", "--sha", sha, "--runtime", checkout], run.io), 2, run.err());
-  assert.ok(run.err().includes(refusal(sha, "factory-reviewer.yml")), run.err());
+  assert.equal(run.err(), runtimeRefusal(sha, "factory-reviewer.yml", checkout));
 });
 
 test("the test fixture adds workflow_call to every shape of on: it can, and throws on one it cannot", () => {
@@ -931,7 +937,7 @@ async function uncallableBeatsDowngrade(main: Main, context: Context) {
   const before = readFileSync(join(dir, WORKFLOW), "utf8");
   const run = harness(dir, ["pullRequestReview"]);
   assert.equal(await main(["--forge", "github", "--upgrade", "v1.0.0", "--runtime", checkout.dir], run.io), 2);
-  assert.ok(run.err().includes(refusal(checkout.label(checkout.old), "factory-reviewer.yml", "v2.0.0")), run.err());
+  assert.ok(run.err().includes(runtimeRefusal(checkout.label(checkout.old), "factory-reviewer.yml", checkout.dir, { sha: checkout.callable, ref: "v2.0.0" })), run.err());
   assert.doesNotMatch(run.err(), /is older than the current pin/);
   assert.equal(readFileSync(join(dir, WORKFLOW), "utf8"), before);
   // A callable but older tag still gets the downgrade refusal, after the callable check passed.

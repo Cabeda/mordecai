@@ -38,6 +38,8 @@ import { applyPlan, createGitSource, planMigration, renderApplied, renderPlan } 
 import { TAG, callableFiles, choosePin, defaultFetch, releaseTagOf, resolveTag } from "./pin.mjs";
 import { COMMIT as SHA, defaultGit } from "./release.mjs";
 
+const GITHUB_WORKFLOW_DIR = ".github/workflows";
+
 const USAGE = `Usage: mordecai sync [options]
 
   --check                   exit 1 and print the diff when the generated file is out of date
@@ -85,6 +87,9 @@ class UsageError extends Error {}
 /** A flag with a value that cannot be used (a bad --sha, tag or forge): the message alone says what to fix. */
 class ValueError extends Error {}
 
+/** Flags that are each fine and cannot be used together: the message names them, then points at --help instead of printing the usage block. */
+class CombinationError extends ValueError {}
+
 export function parseArgs(argv) {
   /** @type {Record<string, any>} */
   const options = { ci: [], release: [] };
@@ -125,7 +130,7 @@ export function parseArgs(argv) {
   if (options.from && !options.migrate) throw new UsageError("--from only applies with --migrate");
   if (options.allowDowngrade && options.upgrade === undefined && options.sha === undefined) throw new UsageError("--allow-downgrade only applies with --upgrade or --sha");
   if (options.check && options.migrate) throw new UsageError("--check cannot be combined with --migrate");
-  if (options.upgrade !== undefined && options.migrate) throw new UsageError("--upgrade cannot be combined with --migrate");
+  if (options.upgrade !== undefined && options.migrate) throw new CombinationError("--upgrade cannot be combined with --migrate");
   return options;
 }
 
@@ -307,7 +312,7 @@ async function duplicateMessage({ copies, cwd, options, io, existing, repository
   if (modified.length === 0) return `${lead} Run \`mordecai sync --migrate\` to replace them, or pass --force.`;
   return [lead,
     // No --from is known in a plain sync: a copy that differs from the pin may be an older release's copy as well as an edited one.
-    ...modified.map((file) => `${file} differs from the pinned commit ${sha}; if it came from a release, run mordecai sync --migrate --from TAG. If you changed it, move your change into factory.yaml, then delete the copy (git rm ${file}), or disable the module.`),
+    ...modified.map((file) => `${file} differs from the pinned commit ${sha}; if it came from a release, run mordecai sync --migrate --from TAG. If you changed it, move your change into factory.yaml, then delete the copy (git rm ${GITHUB_WORKFLOW_DIR}/${file}), or disable the module.`),
     ...(rest.length > 0 ? [`Run \`mordecai sync --migrate\` to replace ${rest.join(", ")}.`] : []),
     "Or pass --force."].join(" ");
 }
@@ -329,7 +334,7 @@ export async function main(argv, io = {}) {
       return 0;
     }
     const forge = options.forge ?? detectForge(git, cwd);
-    if (options.migrate && forge !== "github") throw new UsageError("--migrate only applies to GitHub workflows");
+    if (options.migrate && forge !== "github") throw new CombinationError("--migrate only applies to GitHub workflows");
     const { modules, conversion } = await loadModules(io, cwd, err, { migrate: options.migrate === true, acceptDefaults: options.acceptDefaults === true });
     const path = forge === "github" ? GITHUB_WORKFLOW_PATH : GITLAB_CI_PATH;
     const file = join(cwd, path);
@@ -414,7 +419,8 @@ export async function main(argv, io = {}) {
       if (duplicates.length > 0 && !options.force) code = 1;
       if (diff) {
         out(diff);
-        err(`${path} is out of date. Run \`mordecai sync\` and commit the result.\n`);
+        // The fix repeats the check's own pin and checkout: a bare `mordecai sync` would pick the pin again.
+        err(`${path} is out of date. Run \`mordecai sync --sha ${pin.sha}${options.runtime ? ` --runtime ${options.runtime}` : ""}\` and commit the result.\n`);
         code = 1;
       } else {
         out(`${path} is up to date.\n`);
@@ -441,6 +447,7 @@ export async function main(argv, io = {}) {
   } catch (error) {
     err(`mordecai sync: ${error instanceof Error ? error.message : String(error)}\n`);
     if (error instanceof UsageError) err(`\n${USAGE}`);
+    else if (error instanceof CombinationError) err("Run mordecai sync --help for options.\n");
     return 2;
   }
 }

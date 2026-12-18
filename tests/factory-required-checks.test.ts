@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -90,7 +90,28 @@ test("a factory Change needs the configured checks too, and without them behaves
 
 // ---- the runners: the configured list reaches the predicate ----
 
-function world(context: { after: (fn: () => void) => void }, yaml: string, state: Record<string, unknown>) {
+/**
+ * What the fake gh serves for `prs`: one repository, a commit for each branch the runners name, `compare` for every
+ * base...head pair (`behind[number]` commits behind, else 0) and the check runs of each head (`checkRuns`, a list).
+ * The fake answers only for these, so a runner that swaps base and head, or asks about another number or repository, fails.
+ */
+function githubState(raw: Record<string, any>) {
+  const { behind = {}, checkRuns, ...rest } = raw;
+  const sha = (name: string) => createHash("sha1").update(name).digest("hex");
+  const refs: Record<string, string> = {};
+  const compare: Record<string, number> = {};
+  const runs: Record<string, unknown> = {};
+  for (const pr of raw.prs as Array<{ number: number; baseRefName: string; headRefName: string }>) {
+    refs[pr.baseRefName] = sha(`base:${pr.baseRefName}`);
+    refs[pr.headRefName] = sha(`head:${pr.headRefName}`);
+    compare[`${refs[pr.baseRefName]}...${refs[pr.headRefName]}`] = behind[pr.number] ?? 0;
+    if (checkRuns !== undefined) runs[refs[pr.headRefName]] = checkRuns;
+  }
+  return { ...rest, repo: "o/r", refs, compare, checkRuns: runs };
+}
+
+function world(context: { after: (fn: () => void) => void }, yaml: string, rawState: Record<string, unknown>) {
+  const state = githubState(rawState);
   const dir = mkdtempSync(join(tmpdir(), "mordecai-required-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin");
@@ -257,8 +278,8 @@ test("the fake gh projects pr list onto --json, filters by --state and rejects u
     { number: 2, headRefName: "factory/2", headRefOid: HEAD, labels: [], mergeable: "MERGEABLE", state: "CLOSED" },
     { number: 3, headRefName: "factory/3", headRefOid: HEAD, labels: [], mergeable: "MERGEABLE", state: "MERGED" },
   ];
-  writeFileSync(join(dir, "state.json"), JSON.stringify({ prs }));
-  const list = (...args: string[]) => spawnSync(process.execPath, [STUB, "pr", "list", ...args], { encoding: "utf8", env: cleanEnv({ FAKE_MERGE_GH: join(dir, "state.json") }) });
+  writeFileSync(join(dir, "state.json"), JSON.stringify({ repo: "o/r", prs }));
+  const list = (...args: string[]) => spawnSync(process.execPath, [STUB, "pr", "list", "--repo", "o/r", ...args], { encoding: "utf8", env: cleanEnv({ FAKE_MERGE_GH: join(dir, "state.json") }) });
 
   const open = list("--json", "number,headRefOid");
   assert.equal(open.status, 0, open.stderr);
@@ -276,8 +297,8 @@ test("the fake gh honours pr list --limit, --head and --base, and refuses a flag
   const dir = mkdtempSync(join(tmpdir(), "mordecai-fake-gh-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const pr = (number: number, headRefName: string, baseRefName = "main") => ({ number, headRefName, baseRefName, headRefOid: HEAD, labels: [], mergeable: "MERGEABLE" });
-  writeFileSync(join(dir, "state.json"), JSON.stringify({ prs: [pr(1, "a"), pr(2, "b"), pr(3, "a", "develop"), pr(4, "c")] }));
-  const list = (...args: string[]) => spawnSync(process.execPath, [STUB, "pr", "list", "--json", "number", ...args], { encoding: "utf8", env: cleanEnv({ FAKE_MERGE_GH: join(dir, "state.json") }) });
+  writeFileSync(join(dir, "state.json"), JSON.stringify({ repo: "o/r", prs: [pr(1, "a"), pr(2, "b"), pr(3, "a", "develop"), pr(4, "c")] }));
+  const list = (...args: string[]) => spawnSync(process.execPath, [STUB, "pr", "list", "--repo", "o/r", "--json", "number", ...args], { encoding: "utf8", env: cleanEnv({ FAKE_MERGE_GH: join(dir, "state.json") }) });
   const numbers = (...args: string[]) => {
     const result = list(...args);
     assert.equal(result.status, 0, result.stderr);
@@ -287,7 +308,10 @@ test("the fake gh honours pr list --limit, --head and --base, and refuses a flag
   assert.deepEqual(numbers("--head", "a"), [1, 3]);
   assert.deepEqual(numbers("--base", "develop"), [3]);
   assert.deepEqual(numbers("--head", "a", "--limit", "1"), [1], "filters first, then the limit");
-  assert.deepEqual(numbers("--repo", "o/r"), [1, 2, 3, 4]);
+  assert.deepEqual(numbers(), [1, 2, 3, 4]);
+  const elsewhere = spawnSync(process.execPath, [STUB, "pr", "list", "--repo", "other/repo", "--json", "number"], { encoding: "utf8", env: cleanEnv({ FAKE_MERGE_GH: join(dir, "state.json") }) });
+  assert.equal(elsewhere.status, 1, "a list of another repository is refused");
+  assert.equal(elsewhere.stdout, "");
   for (const args of [["--author", "x"], ["--label", "y"], ["--search", "z"], ["--limit", "0"], ["--limit", "many"], ["--head"]]) {
     const refused = list(...args);
     assert.equal(refused.status, 1, args.join(" "));
@@ -333,4 +357,53 @@ test("a closed pull request in the fixture is ignored by the runners; the runner
   for (const [number, why] of [[60, "is a draft"], [61, "has conflicts"], [62, "is labelled needs-human"], [63, "base is develop, not main"], [64, "author is someone-else"]]) {
     assert.match(held, new RegExp(`#${number} \\(dependabot/npm/x${number}\\) — not eligible: .*${why}`), `#${number}: ${why}\n${held}`);
   }
+});
+
+// ---- the fake gh answers for the pairs, numbers and commits it was given, nothing else ----
+
+test("factory-merge-run does not merge a Change whose base is two commits ahead, and asks base...head", (context) => {
+  const signature = createHmac("sha256", KEY).update(signedMessage(HEAD, "approve")).digest("hex");
+  const prs = [{ number: 33, author: { login: "app/acme-bot" }, baseRefName: "main", headRefName: "factory/21-x", headRefOid: HEAD, isDraft: false, mergeable: "MERGEABLE", labels: [] }];
+  const detail = {
+    files: [{ path: "README.md" }], reviews: [],
+    comments: [{ author: { login: "app/acme-bot" }, createdAt: "2026-01-03T12:00:00Z", body: `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${HEAD}:${signature} -->` }],
+  };
+  const rollup = green([...REQUIRED_CHECKS, "Factory Review"]);
+  const current = world(context, yamlWith([]), { prs, detail, rollup })("scripts/factory/factory-merge-run.ts");
+  assert.match(current.stdout, /would merge #33/, current.stderr);
+
+  const run = world(context, yamlWith([]), { prs, detail, rollup, behind: { 33: 2 } });
+  const behind = run("scripts/factory/factory-merge-run.ts");
+  assert.equal(behind.status, 0, behind.stderr);
+  assert.doesNotMatch(behind.stdout, /would merge/);
+  assert.match(behind.stdout, /not eligible: is 2 commit\(s\) behind base/, behind.stdout);
+  assert.match(behind.stdout, /would update #33 onto main/);
+  assert.ok(run.calls().some((call) => call[0] === "api" && call[1] === "repos/o/r/compare/main...factory/21-x"), "the base is the left side");
+});
+
+test("the fake gh refuses a compare pair, a pull request number, a repository or a commit it was not given", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "mordecai-fake-gh-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [base, head] = ["a".repeat(40), "b".repeat(40)];
+  writeFileSync(join(dir, "state.json"), JSON.stringify({
+    repo: "o/r", prs: [{ number: 7 }], refs: { main: base, "factory/x": head }, compare: { [`${base}...${head}`]: 2 },
+    checkRuns: { [head]: [{ name: "CI", conclusion: "success" }] }, rollup: [], detail: { files: [], comments: [], reviews: [] },
+  }));
+  const gh = (...args: string[]) => spawnSync(process.execPath, [STUB, ...args], { encoding: "utf8", env: cleanEnv({ FAKE_MERGE_GH: join(dir, "state.json") }) });
+  const compare = (pair: string, repo = "o/r") => gh("api", `repos/${repo}/compare/${pair}`, "--jq", ".behind_by");
+  assert.equal(compare("main...factory/x").stdout, "2\n");
+  assert.equal(compare(`${base}...${head}`).stdout, "2\n", "a SHA names itself");
+  for (const refused of [compare("factory/x...main"), compare("main...nope"), compare("main...factory/x", "other/repo")]) {
+    assert.equal(refused.status, 1);
+    assert.equal(refused.stdout, "");
+  }
+  const checks = (ref: string) => gh("api", `repos/o/r/commits/${ref}/check-runs?per_page=100`);
+  assert.equal(JSON.parse(checks("factory/x").stdout).check_runs[0].name, "CI");
+  assert.equal(checks("main").status, 1, "another commit has no check runs in the fixture");
+  const view = (number: string, repo = "o/r", fields = "statusCheckRollup") => gh("pr", "view", number, "--repo", repo, "--json", fields);
+  assert.equal(view("7").status, 0);
+  assert.equal(view("8").status, 1, "a number that is not a pull request");
+  assert.equal(view("7", "other/repo").status, 1);
+  assert.equal(view("7", "o/r", "files,comments,reviews").status, 0);
+  assert.equal(view("8", "o/r", "files,comments,reviews").status, 1);
 });

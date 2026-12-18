@@ -211,6 +211,9 @@ function plan(legacy) {
   } catch (error) {
     refuse("autonomy.triageMode", error instanceof Error ? error.message : String(error));
   }
+  for (const key of ["promoteIssues", "mergeTwoWayDoors", "resolveConflicts"]) {
+    if (autonomy[key] !== undefined && typeof autonomy[key] !== "boolean") refuse(`autonomy.${key}`, "expected true or false");
+  }
   const merge = autonomy.mergeTwoWayDoors === true ? "twoWayDoors" : "manual";
   const conflicts = autonomy.resolveConflicts === true ? "resolve" : "manual";
   if (!state.delivery) {
@@ -537,8 +540,8 @@ export function equivalenceReport(legacy, converted) {
 
   compare("autonomy.triageMode", triageMode(legacy), triageMode(converted));
   compare("autonomy.promoteIssues", legacy.autonomy?.promoteIssues === true, converted.autonomy.promoteIssues);
-  compare("autonomy.mergeTwoWayDoors", legacy.autonomy?.mergeTwoWayDoors === true, converted.autonomy.mergeTwoWayDoors);
-  compare("autonomy.resolveConflicts", legacy.autonomy?.resolveConflicts === true, converted.autonomy.resolveConflicts);
+  compare("autonomy.mergeTwoWayDoors", Boolean(legacy.autonomy?.mergeTwoWayDoors), converted.autonomy.mergeTwoWayDoors);
+  compare("autonomy.resolveConflicts", Boolean(legacy.autonomy?.resolveConflicts), converted.autonomy.resolveConflicts);
 
   for (const key of V1_KEYS.limits) {
     const [was, now] = [legacy.limits?.[key], converted.limits?.[key]];

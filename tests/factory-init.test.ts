@@ -203,7 +203,7 @@ test("init never overwrites a legacy factory.yaml and writes nothing", async (co
   const f = files(context);
   const run = offline();
   assert.equal(await init(reviewArgs(f), run.io), 1);
-  assert.equal(run.stderr(), "factory.yaml exists; init keeps it unchanged. It is the legacy shape: convert it with `mordecai sync --migrate` first.\n");
+  assert.equal(run.stderr(), "factory.yaml on main is the legacy shape: init keeps it unchanged; convert it with `mordecai sync --migrate` first.\n");
   for (const write of [["secret", "set"], ["variable", "set"], ["pr", "create"], ["repo", "clone"]]) {
     assert.deepEqual(world.called(...write), [], `${write.join(" ")} must not run`);
   }
@@ -707,7 +707,8 @@ test("init --sha with --runtime checks the commit in the checkout; the pull requ
   // The old commit does not accept workflow_call.
   const refused = offline({ git: remoteGit({}), fetch: noFetch(context) });
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", old, "--runtime", checkout], refused.io), 2);
-  assert.equal(refused.stderr(), REFUSED(old));
+  // With --runtime the message names the next command: the newest callable commit the checkout has.
+  assert.equal(refused.stderr(), `mordecai init: ${old} predates callable workflows (factory-reviewer.yml lack a workflow_call trigger). The newest callable commit in ${checkout} is ${tip} (${run("branch", "--show-current")}); run again with --sha ${tip}\n`);
 
   // A tag in the checkout names the commit and the body says both.
   run("tag", "v3.0.0");
@@ -773,7 +774,7 @@ test("a dry run finds factory.yaml in the working tree even when gh is signed ou
   // A dry run behaves like the real run: exit 1 with the convert message, no plan body.
   const legacy = offline({ cwd });
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], legacy.io), 1, legacy.stderr());
-  assert.ok(legacy.stderr().endsWith("factory.yaml exists; init keeps it unchanged. It is the legacy shape: convert it with `mordecai sync --migrate` first.\n"), legacy.stderr());
+  assert.ok(legacy.stderr().endsWith("factory.yaml in the working tree is the legacy shape: init keeps it unchanged; convert it with `mordecai sync --migrate` first.\n"), legacy.stderr());
   assert.doesNotMatch(legacy.stderr(), /Usage:/);
   assert.equal(legacy.stdout(), "", "no plan, no pull request body");
 
@@ -784,7 +785,8 @@ test("a dry run finds factory.yaml in the working tree even when gh is signed ou
   const f = files(context);
   const real = offline();
   assert.equal(await init(reviewArgs(f), real.io), 1);
-  assert.ok(legacy.stderr().endsWith(real.stderr()), `${legacy.stderr()} vs ${real.stderr()}`);
+  // The same words, each naming where the file was found.
+  assert.equal(legacy.stderr().replace("in the working tree", "on main"), real.stderr());
 });
 
 test("a dry run refuses a factory.yaml that lacks a chosen module before printing any plan, and gives the lines to add", async (context) => {
@@ -988,13 +990,21 @@ test("a dry run lists the inputs a real run would still need, and only the missi
     return run.stdout().split("\n").filter((line) => line.startsWith("Inputs still needed"));
   };
   const line = (text: string) => [`Inputs still needed for a real run: ${text}`];
+  // Files the command line names are looked for: one that is there is no longer needed, one that is not is still needed.
+  const [key, model] = [join(world.dir, "k.pem"), join(world.dir, "m.key")];
+  writeFileSync(key, "key");
+  writeFileSync(model, "model");
+  const missing = join(world.dir, "absent.pem");
   assert.deepEqual(await needed(), line("--app-id ID --key-file PATH (or --create-app), --model-key-file PATH"));
   assert.deepEqual(await needed("--app-id", "42"), line("--key-file PATH, --model-key-file PATH"));
-  assert.deepEqual(await needed("--key-file", "k.pem"), line("--app-id ID (or --create-app), --model-key-file PATH"));
+  assert.deepEqual(await needed("--key-file", key), line("--app-id ID (or --create-app), --model-key-file PATH"));
   assert.deepEqual(await needed("--create-app"), line("--key-file PATH, --model-key-file PATH"));
-  assert.deepEqual(await needed("--create-app", "--key-file", "k.pem"), line("--model-key-file PATH"));
-  assert.deepEqual(await needed("--app-id", "42", "--key-file", "k.pem"), line("--model-key-file PATH"));
-  assert.deepEqual(await needed("--app-id", "42", "--key-file", "k.pem", "--model-key-file", "m.key"), [], "nothing missing, nothing said");
+  assert.deepEqual(await needed("--create-app", "--key-file", missing), line("--model-key-file PATH"), "--create-app writes the key file itself");
+  assert.deepEqual(await needed("--app-id", "42", "--key-file", key), line("--model-key-file PATH"));
+  assert.deepEqual(await needed("--app-id", "42", "--key-file", key, "--model-key-file", model), [], "nothing missing, nothing said");
+  assert.deepEqual(await needed("--app-id", "42", "--key-file", missing, "--model-key-file", model), line(`--key-file PATH (${missing} does not exist)`));
+  assert.deepEqual(await needed("--app-id", "42", "--key-file", key, "--model-key-file", missing), line(`--model-key-file PATH (${missing} does not exist)`));
+  assert.deepEqual(await needed("--key-file", missing), line(`--app-id ID (or --create-app), --key-file PATH (${missing} does not exist), --model-key-file PATH`));
 });
 
 test("a dry run leaves out the inputs the repository already has, and says `(if not already configured)` when gh cannot tell", async (context) => {
@@ -1015,7 +1025,9 @@ test("a dry run leaves out the inputs the repository already has, and says `(if 
   const model = createWorld({ secrets: { "factory-model": ["OPENCODE_API_KEY"] }, environments: { "factory-publish": { custom: true, policies: [] }, "factory-model": { custom: true, policies: [] } } });
   context.after(() => model.cleanup());
   assert.deepEqual(await needed(), ["Inputs still needed for a real run: --app-id ID --key-file PATH (or --create-app)"]);
-  assert.deepEqual(await needed("--app-id", "42", "--key-file", "k.pem"), [], "nothing missing, nothing said");
+  const key = join(model.dir, "k.pem");
+  writeFileSync(key, "key");
+  assert.deepEqual(await needed("--app-id", "42", "--key-file", key), [], "nothing missing, nothing said");
   model.cleanup();
 
   // A key secret without the ID variable (or the other way round) is not an App.
@@ -1189,31 +1201,31 @@ test("the fake gh filters `pr list` by --head and --state, `run list` by --workf
 
   // pull requests: open by default, --state all, --head
   assert.deepEqual(numbers(gh(["pr", "list", "--repo", REPO, "--json", "number"]).json()), [1]);
-  assert.deepEqual(numbers(gh(["pr", "list", "--state", "all", "--json", "number"]).json()), [1, 2, 3]);
-  assert.deepEqual(numbers(gh(["pr", "list", "--state", "merged", "--json", "number"]).json()), [3]);
-  assert.deepEqual(numbers(gh(["pr", "list", "--state", "all", "--head", "feature/a", "--json", "number"]).json()), [1, 3]);
-  assert.deepEqual(numbers(gh(["pr", "list", "--state", "open", "--head", "feature/b", "--json", "number"]).json()), []);
-  assert.deepEqual(numbers(gh(["pr", "list", "--state", "all", "--limit", "2", "--json", "number"]).json()), [1, 2]);
-  assert.deepEqual(gh(["pr", "list", "--json", "number,url"]).json(), [{ number: 1, url: "u/1" }], "only the fields asked for");
+  assert.deepEqual(numbers(gh(["pr", "list", "--repo", REPO, "--state", "all", "--json", "number"]).json()), [1, 2, 3]);
+  assert.deepEqual(numbers(gh(["pr", "list", "--repo", REPO, "--state", "merged", "--json", "number"]).json()), [3]);
+  assert.deepEqual(numbers(gh(["pr", "list", "--repo", REPO, "--state", "all", "--head", "feature/a", "--json", "number"]).json()), [1, 3]);
+  assert.deepEqual(numbers(gh(["pr", "list", "--repo", REPO, "--state", "open", "--head", "feature/b", "--json", "number"]).json()), []);
+  assert.deepEqual(numbers(gh(["pr", "list", "--repo", REPO, "--state", "all", "--limit", "2", "--json", "number"]).json()), [1, 2]);
+  assert.deepEqual(gh(["pr", "list", "--repo", REPO, "--json", "number,url"]).json(), [{ number: 1, url: "u/1" }], "only the fields asked for");
   // the adoption pull request is a pull request on mordecai/adopt
   world.update((state) => { state.adoptionPr = "https://github.invalid/acme/widgets/pull/9"; });
-  assert.deepEqual(gh(["pr", "list", "--state", "open", "--head", "mordecai/adopt", "--json", "url"]).json(), [{ url: "https://github.invalid/acme/widgets/pull/9" }]);
-  assert.deepEqual(gh(["pr", "list", "--state", "open", "--head", "other", "--json", "url"]).json(), []);
+  assert.deepEqual(gh(["pr", "list", "--repo", REPO, "--state", "open", "--head", "mordecai/adopt", "--json", "url"]).json(), [{ url: "https://github.invalid/acme/widgets/pull/9" }]);
+  assert.deepEqual(gh(["pr", "list", "--repo", REPO, "--state", "open", "--head", "other", "--json", "url"]).json(), []);
 
   // issues
-  assert.deepEqual(numbers(gh(["issue", "list", "--json", "number"]).json()), [1, 2]);
-  assert.deepEqual(numbers(gh(["issue", "list", "--state", "open", "--label", "ready-for-agent", "--json", "number"]).json()), [2]);
-  assert.deepEqual(numbers(gh(["issue", "list", "--state", "all", "--label", "bug", "--limit", "2", "--json", "number"]).json()), [1, 2]);
-  assert.deepEqual(numbers(gh(["issue", "list", "--state", "closed", "--label", "bug", "--json", "number"]).json()), [3]);
+  assert.deepEqual(numbers(gh(["issue", "list", "--repo", REPO, "--json", "number"]).json()), [1, 2]);
+  assert.deepEqual(numbers(gh(["issue", "list", "--repo", REPO, "--state", "open", "--label", "ready-for-agent", "--json", "number"]).json()), [2]);
+  assert.deepEqual(numbers(gh(["issue", "list", "--repo", REPO, "--state", "all", "--label", "bug", "--limit", "2", "--json", "number"]).json()), [1, 2]);
+  assert.deepEqual(numbers(gh(["issue", "list", "--repo", REPO, "--state", "closed", "--label", "bug", "--json", "number"]).json()), [3]);
 
   // runs: newest first, filtered by workflow and event
-  assert.deepEqual(numbers(gh(["run", "list", "--json", "databaseId"]).json()), [2, 3, 1]);
-  assert.deepEqual(numbers(gh(["run", "list", "--workflow", "mordecai.yml", "--json", "databaseId"]).json()), [2, 1]);
-  assert.deepEqual(numbers(gh(["run", "list", "--workflow", "mordecai.yml", "--event", "workflow_dispatch", "--json", "databaseId"]).json()), [1]);
-  assert.deepEqual(numbers(gh(["run", "list", "--limit", "1", "--json", "databaseId"]).json()), [2]);
+  assert.deepEqual(numbers(gh(["run", "list", "--repo", REPO, "--json", "databaseId"]).json()), [2, 3, 1]);
+  assert.deepEqual(numbers(gh(["run", "list", "--repo", REPO, "--workflow", "mordecai.yml", "--json", "databaseId"]).json()), [2, 1]);
+  assert.deepEqual(numbers(gh(["run", "list", "--repo", REPO, "--workflow", "mordecai.yml", "--event", "workflow_dispatch", "--json", "databaseId"]).json()), [1]);
+  assert.deepEqual(numbers(gh(["run", "list", "--repo", REPO, "--limit", "1", "--json", "databaseId"]).json()), [2]);
   // `workflow run` starts a workflow_dispatch run of that workflow, stamped from the clock
   assert.equal(gh(["workflow", "run", "mordecai.yml", "--repo", REPO, "-f", "job=daily-review"]).status, 0);
-  const started = gh(["run", "list", "--event", "workflow_dispatch", "--workflow", "mordecai.yml", "--limit", "1", "--json", "databaseId,createdAt,displayTitle,event"]).json();
+  const started = gh(["run", "list", "--repo", REPO, "--event", "workflow_dispatch", "--workflow", "mordecai.yml", "--limit", "1", "--json", "databaseId,createdAt,displayTitle,event"]).json();
   assert.deepEqual(started, [{ databaseId: 103, createdAt: CLOCK, displayTitle: "mordecai daily-review", event: "workflow_dispatch" }]);
 
   // A flag the fake does not model exits 1, naming it, instead of being ignored.
@@ -1229,13 +1241,13 @@ test("the fake gh filters `pr list` by --head and --state, `run list` by --workf
   const PR_FIELDS = "number,title,url,headRefName,baseRefName,isDraft,isCrossRepository,state";
   const RUN_FIELDS = "databaseId,url,createdAt,displayTitle,event,workflowName,status,conclusion";
   const ISSUE_FIELDS = "number,title,url,labels,state";
-  assert.deepEqual(Object.keys(gh(["pr", "list", "--json", PR_FIELDS]).json()[0]).sort(), PR_FIELDS.split(",").sort(), "every pull request field is modelled");
-  assert.deepEqual(Object.keys(gh(["run", "list", "--json", RUN_FIELDS]).json()[0]).sort(), RUN_FIELDS.split(",").sort(), "every run field is modelled");
-  assert.deepEqual(Object.keys(gh(["issue", "list", "--json", ISSUE_FIELDS]).json()[0]).sort(), ISSUE_FIELDS.split(",").sort(), "every issue field is modelled");
+  assert.deepEqual(Object.keys(gh(["pr", "list", "--repo", REPO, "--json", PR_FIELDS]).json()[0]).sort(), PR_FIELDS.split(",").sort(), "every pull request field is modelled");
+  assert.deepEqual(Object.keys(gh(["run", "list", "--repo", REPO, "--json", RUN_FIELDS]).json()[0]).sort(), RUN_FIELDS.split(",").sort(), "every run field is modelled");
+  assert.deepEqual(Object.keys(gh(["issue", "list", "--repo", REPO, "--json", ISSUE_FIELDS]).json()[0]).sort(), ISSUE_FIELDS.split(",").sort(), "every issue field is modelled");
   for (const [args, field] of [
-    [["pr", "list", "--json", "number,labels"], "labels"], [["pr", "list", "--json", "workflow"], "workflow"],
-    [["run", "list", "--json", "workflow"], "workflow"], [["run", "list", "--json", "headBranch"], "headBranch"], [["run", "list", "--json", "state"], "state"],
-    [["issue", "list", "--json", "number,headRefName"], "headRefName"], [["issue", "list", "--json", "isDraft"], "isDraft"],
+    [["pr", "list", "--repo", REPO, "--json", "number,labels"], "labels"], [["pr", "list", "--repo", REPO, "--json", "workflow"], "workflow"],
+    [["run", "list", "--repo", REPO, "--json", "workflow"], "workflow"], [["run", "list", "--repo", REPO, "--json", "headBranch"], "headBranch"], [["run", "list", "--repo", REPO, "--json", "state"], "state"],
+    [["issue", "list", "--repo", REPO, "--json", "number,headRefName"], "headRefName"], [["issue", "list", "--repo", REPO, "--json", "isDraft"], "isDraft"],
   ] as [string[], string][]) {
     const result = gh(args);
     assert.equal(result.status, 1, `${args.join(" ")}: ${result.stdout}`);
@@ -1243,15 +1255,15 @@ test("the fake gh filters `pr list` by --head and --state, `run list` by --workf
     assert.equal(result.stdout, "");
   }
   // --state is checked per command: merged is a pull request state only; a run list has none.
-  assert.equal(gh(["issue", "list", "--state", "merged", "--json", "number"]).status, 1);
-  assert.equal(gh(["pr", "list", "--state", "merged", "--json", "number"]).status, 0);
-  assert.equal(gh(["run", "list", "--state", "all", "--json", "databaseId"]).status, 1);
+  assert.equal(gh(["issue", "list", "--repo", REPO, "--state", "merged", "--json", "number"]).status, 1);
+  assert.equal(gh(["pr", "list", "--repo", REPO, "--state", "merged", "--json", "number"]).status, 0);
+  assert.equal(gh(["run", "list", "--repo", REPO, "--state", "all", "--json", "databaseId"]).status, 1);
   // `state` prints as gh does: OPEN, CLOSED, MERGED.
-  assert.deepEqual(gh(["pr", "list", "--state", "all", "--json", "number,state"]).json(), [
+  assert.deepEqual(gh(["pr", "list", "--repo", REPO, "--state", "all", "--json", "number,state"]).json(), [
     { number: 1, state: "OPEN" }, { number: 2, state: "CLOSED" }, { number: 3, state: "MERGED" }, { number: 9, state: "OPEN" }, // 9: the adoption pull request above
   ]);
-  assert.deepEqual(gh(["issue", "list", "--state", "all", "--json", "number,state"]).json().map((issue: any) => issue.state), ["OPEN", "OPEN", "CLOSED"]);
-  assert.deepEqual(gh(["run", "list", "--workflow", "ci.yml", "--json", "databaseId,workflowName,status"]).json(), [{ databaseId: 3, workflowName: "ci.yml", status: "completed" }]);
+  assert.deepEqual(gh(["issue", "list", "--repo", REPO, "--state", "all", "--json", "number,state"]).json().map((issue: any) => issue.state), ["OPEN", "OPEN", "CLOSED"]);
+  assert.deepEqual(gh(["run", "list", "--repo", REPO, "--workflow", "ci.yml", "--json", "databaseId,workflowName,status"]).json(), [{ databaseId: 3, workflowName: "ci.yml", status: "completed" }]);
 });
 
 test("try reports the run its dispatch started, and never another one: not a newer push run, not another job's dispatch", async (context) => {
@@ -1268,7 +1280,7 @@ test("try reports the run its dispatch started, and never another one: not a new
   context.after(() => world.cleanup());
   const run = capture();
   assert.equal(await tryIt(["--repo", REPO, "--pr", "5", "--yes"], { ...tryIo({ attempts: 2 }), ...run.io }), 0, run.stderr());
-  assert.match(run.stdout(), /^Dispatched the review of #5; follow it under Actions > mordecai\.yml\.$/m);
+  assert.match(run.stdout(), /^Dispatched the review of #5; follow it at https:\/\/github\.com\/acme\/widgets\/actions\/workflows\/mordecai\.yml$/m);
   assert.doesNotMatch(run.stdout(), /actions\/runs/, "no run URL: none of the listed runs is the one this dispatch started");
   // It asked for dispatch runs of the generated workflow only.
   const lists = world.called("run", "list");

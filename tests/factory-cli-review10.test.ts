@@ -223,7 +223,7 @@ test("a real init refuses a legacy factory.yaml in the working directory with th
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", SHA, "--no-verify-pin"], { ...base, ...dry.io }), 1, dry.stderr());
   const real = capture();
   assert.equal(await init(["--repo", REPO, "--module", "pullRequestReview", "--sha", SHA, "--no-verify-pin"], { ...base, ...real.io }), 1, real.stderr());
-  assert.equal(real.stderr(), "factory.yaml exists; init keeps it unchanged. It is the legacy shape: convert it with `mordecai sync --migrate` first.\n");
+  assert.equal(real.stderr(), "factory.yaml in the working tree is the legacy shape: init keeps it unchanged; convert it with `mordecai sync --migrate` first.\n");
   assert.ok(dry.stderr().endsWith(real.stderr()), `${dry.stderr()} vs ${real.stderr()}`);
   assert.deepEqual(world.calls().filter((call) => call[0] === "auth"), [], "neither run asked whether gh is signed in: the file's shape is judged first");
 

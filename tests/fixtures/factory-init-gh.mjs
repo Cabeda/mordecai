@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // A stateful `gh` stand-in for init, try and doctor tests. State lives in the
 // JSON file named by FAKE_GH_STATE; every call's argv is appended to
-// FAKE_GH_LOG. It never touches the network: `repo clone` clones the local
+// FAKE_GH_LOG. A list command asks about `--repo` (else GH_REPO) and fails for any repository but state.repo; a secret set
+// for an undeclared environment is a 404 and a label created twice a 422. It never touches the network: `repo clone` clones the local
 // bare repository named by state.remote. Secret values arrive on stdin and are
 // kept only in state.secretValues, so tests can prove they never reach argv.
 //
@@ -65,6 +66,9 @@ function listFlags(allowed) {
     (given[name] ??= []).push(argv[at + 1]);
     at += 1;
   }
+  // gh reads --repo, else GH_REPO, else the checkout; the fake has only the one repository, so anything else is another repository's list.
+  const target = given["--repo"]?.[0] ?? process.env.GH_REPO;
+  if (target !== repo) fail(`fake gh: \`gh ${command} ${sub}\` was asked about ${JSON.stringify(target)}, not ${repo}`);
   return given;
 }
 
@@ -120,6 +124,9 @@ function printList(items, given, fields, limit = 30) {
 // state.signedOut: every call fails the way gh does with no account. `gh auth status` has its own wording.
 if (state.signedOut && argv[0] === "auth" && argv[1] === "status") fail("You are not logged into any GitHub hosts. To log in, run: gh auth login");
 if (state.signedOut) fail("To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.");
+
+// state.failing: subcommands ("pr list") that fail the way a gh with no access to them does.
+if (state.failing?.includes(`${command} ${sub}`)) fail(`gh: ${command} ${sub} failed (HTTP 403)`);
 
 if (command === "auth" && sub === "status") {
   print("github.com\n  Logged in to github.com account owner (keyring)");
@@ -193,7 +200,9 @@ if (command === "auth" && sub === "status") {
     wrap(state.rulesets ?? []);
   } else if (path === `repos/${repo}/labels`) {
     if (method === "POST") {
-      state.labels.push(JSON.parse(stdin()).name);
+      const { name } = JSON.parse(stdin());
+      if (state.labels.includes(name)) fail(`gh: Validation Failed (HTTP 422): name already exists (label ${name})`);
+      state.labels.push(name);
       save();
       print({});
     } else wrap(state.labels.map((name) => ({ name })));
@@ -217,6 +226,8 @@ if (command === "auth" && sub === "status") {
 } else if (command === "secret" && sub === "set") {
   const env = flag("--env") ?? "repo";
   const app = flag("--app") ?? "actions";
+  // GitHub has no secret store for an environment that does not exist.
+  if (flag("--env") && !state.environments[env]) notFound();
   state.secrets[env] = [...(state.secrets[env] ?? []), app === "actions" ? argv[2] : { name: argv[2], app }];
   state.secretValues = { ...state.secretValues, [`${env}/${argv[2]}`]: stdin() };
   touch(`secret/${env}/${argv[2]}`);

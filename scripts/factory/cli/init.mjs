@@ -80,6 +80,9 @@ export class DetectionError extends UsageError {}
 /** A flag whose value cannot be used (a bad module, repository, App ID, tag or SHA): one line saying what to fix, no usage block. */
 export class ValueError extends DetectionError {}
 
+/** A key file that is missing, empty or unusable: one line saying which, then a pointer to --help (no usage block). */
+export class InputFileError extends ValueError {}
+
 const INIT_OPTIONS = {
   module: { type: "string", multiple: true }, repo: { type: "string" },
   "app-id": { type: "string" }, "key-file": { type: "string" }, "create-app": { type: "boolean" },
@@ -164,11 +167,12 @@ const KEPT = "factory.yaml exists; init keeps it unchanged.";
  * (it does not enable a chosen module; stop, with the lines to add) or `keep`. Throws when it cannot be parsed.
  * `hasWorkflow`: whether the repository already has the generated workflow (a boolean, or a function asked only when it
  * matters), so the owner who adds a module is told to run `mordecai sync`; without the workflow `mordecai init` creates it.
+ * `source`: where the text came from ("in the working tree", "on main"); a legacy file's message names it.
  */
-export function judgeExistingConfig(text, plan, { hasWorkflow = false } = {}) {
+export function judgeExistingConfig(text, plan, { hasWorkflow = false, source = "in the working tree" } = {}) {
   const existing = parseSimpleYaml(text);
   if (existing?.version !== 1) {
-    return { kind: "legacy", message: `${KEPT} It is the legacy shape: convert it with \`mordecai sync --migrate\` first.` };
+    return { kind: "legacy", message: `factory.yaml ${source} is the legacy shape: init keeps it unchanged; convert it with \`mordecai sync --migrate\` first.` };
   }
   const enabled = (name) => existing.modules && Object.hasOwn(existing.modules, name) && existing.modules[name] !== null;
   const absent = plan.modules.filter((name) => !enabled(name));
@@ -252,8 +256,10 @@ export function adoptionBody(plan, explainText, checks, { configured = false } =
  * `--model-key-file PATH`. Empty when the command line already has them all.
  * `configured`: what the repository already has ({ app, model }), when gh could say; those inputs are not needed again.
  */
-export function missingInputs(options, configured = {}) {
+export function missingInputs(options, configured = {}, { exists = undefined } = {}) {
   const inputs = [];
+  // With `exists`, a key file the command line names but that is not there is still needed (--create-app writes the file itself).
+  const absent = (path) => path !== undefined && exists !== undefined && !exists(path);
   if (configured.app !== true) {
     const app = [];
     if (options.appId === undefined && !options.createApp) app.push("--app-id ID");
@@ -261,8 +267,12 @@ export function missingInputs(options, configured = {}) {
     const text = app.join(" ");
     if (options.appId === undefined && !options.createApp) inputs.push(`${text} (or --create-app)`);
     else if (text) inputs.push(text);
+    if (!options.createApp && absent(options.keyFile)) inputs.push(`--key-file PATH (${options.keyFile} does not exist)`);
   }
-  if (configured.model !== true && options.modelKeyFile === undefined) inputs.push("--model-key-file PATH");
+  if (configured.model !== true) {
+    if (options.modelKeyFile === undefined) inputs.push("--model-key-file PATH");
+    else if (absent(options.modelKeyFile)) inputs.push(`--model-key-file PATH (${options.modelKeyFile} does not exist)`);
+  }
   return inputs;
 }
 
@@ -376,9 +386,9 @@ function defaultRepository() {
 }
 
 function readSecretFile(path, what) {
-  if (!existsSync(path)) throw new UsageError(`${what} file not found: ${path}`);
+  if (!existsSync(path)) throw new InputFileError(`${what} file not found: ${path}`);
   const value = readFileSync(path, "utf8");
-  if (!value.trim()) throw new UsageError(`${what} file is empty: ${path}`);
+  if (!value.trim()) throw new InputFileError(`${what} file is empty: ${path}`);
   return value;
 }
 
@@ -498,7 +508,7 @@ async function resolveApp({ options, prompter, plan, repo, out, warn, io, curren
     app = await verify(repo, appId, key, plan.permissions, warn);
   } catch (error) {
     // A file that cannot sign is the user's to fix (exit 2); GitHub not answering is not (exit 1).
-    if (error instanceof AppKeyError) throw new ValueError(`Cannot read the App private key at ${keyFile}: it must be the .pem file GitHub generated for the App`);
+    if (error instanceof AppKeyError) throw new InputFileError(`Cannot read the App private key at ${keyFile}: it must be the .pem file GitHub generated for the App`);
     throw error;
   }
   return { app, key };
@@ -539,13 +549,13 @@ function existingForPreview({ repo, plan, io, ready, notes }) {
   const texts = [];
   const cwd = io.cwd ?? process.cwd();
   const local = join(cwd, "factory.yaml");
-  if (existsSync(local)) texts.push(readFileSync(local, "utf8"));
+  if (existsSync(local)) texts.push({ text: readFileSync(local, "utf8"), source: "in the working tree" });
   let branch;
   if (ready) {
     try {
       branch = enrollment.api(`repos/${repo}`).default_branch;
       const remote = enrollment.fileContent(repo, "factory.yaml", branch);
-      if (remote !== null) texts.push(remote);
+      if (remote !== null) texts.push({ text: remote, source: `on ${branch}` });
     } catch {
       // The preview is still useful without it.
     }
@@ -560,9 +570,9 @@ function existingForPreview({ repo, plan, io, ready, notes }) {
     }
   };
   let judged;
-  for (const text of texts) {
+  for (const { text, source } of texts) {
     try {
-      const next = judgeExistingConfig(text, plan, { hasWorkflow });
+      const next = judgeExistingConfig(text, plan, { hasWorkflow, source });
       // The most blocking answer wins: legacy, then missing modules, then keep.
       if (!judged || ["keep", "missing", "legacy"].indexOf(next.kind) > ["keep", "missing", "legacy"].indexOf(judged.kind)) judged = next;
     } catch (error) {
@@ -583,11 +593,14 @@ export async function main(argv, io = {}) {
     if (options.help) { out(USAGE); return 0; }
     const modules = await chooseModules(options, prompter);
     // The shape of a factory.yaml in the working directory needs no gh and no repository: a legacy one is refused before the repository is looked up (a dry run refuses it the same way).
-    const localYaml = join(io.cwd ?? process.cwd(), "factory.yaml");
+    // A file that does not enable a chosen module is refused here too, for the same reason.
+    const cwd = io.cwd ?? process.cwd();
+    const localYaml = join(cwd, "factory.yaml");
     if (existsSync(localYaml)) {
       let judged;
       try {
-        judged = judgeExistingConfig(readFileSync(localYaml, "utf8"), { modules: INIT_MODULES.filter((name) => modules.includes(name)) });
+        judged = judgeExistingConfig(readFileSync(localYaml, "utf8"), { modules: INIT_MODULES.filter((name) => modules.includes(name)) },
+          { hasWorkflow: () => existsSync(join(cwd, GITHUB_WORKFLOW_PATH)) });
       } catch {
         // An unreadable file is reported by the checks that follow, with gh to say what the repository has.
       }
@@ -595,6 +608,7 @@ export async function main(argv, io = {}) {
         err(`${judged.message}\n`);
         return 1;
       }
+      if (judged?.kind === "missing") throw new DetectionError(judged.message);
     }
 
     const repo = options.repo ?? (io.defaultRepo ?? defaultRepository)();
@@ -638,7 +652,7 @@ export async function main(argv, io = {}) {
       const explainText = await explainPlan(plan, io);
       // gh knows what is set up already; without it every input is listed, with that caveat.
       const configured = status.ready ? configuredInputs({ repo, plan }) : undefined;
-      out(renderPlan(plan, adoptionBody(plan, explainText), { notes, needed: missingInputs(options, configured), unsure: configured === undefined }));
+      out(renderPlan(plan, adoptionBody(plan, explainText), { notes, needed: missingInputs(options, configured, { exists: existsSync }), unsure: configured === undefined }));
       return 0;
     }
 
@@ -657,7 +671,7 @@ export async function main(argv, io = {}) {
     let kept;
     if (existingYaml !== null) {
       const existing = judgeExistingConfig(existingYaml, { repo, modules: INIT_MODULES.filter((name) => modules.includes(name)) },
-        { hasWorkflow: () => enrollment.fileContent(repo, GITHUB_WORKFLOW_PATH, branch) !== null });
+        { hasWorkflow: () => enrollment.fileContent(repo, GITHUB_WORKFLOW_PATH, branch) !== null, source: `on ${branch}` });
       if (existing.kind === "missing") throw new DetectionError(existing.message);
       if (existing.kind !== "keep") {
         err(`${existing.message}\n`);
@@ -753,6 +767,7 @@ export async function main(argv, io = {}) {
   } catch (error) {
     err(`mordecai init: ${error instanceof Error ? error.message : String(error)}\n`);
     if (error instanceof UsageError && !(error instanceof DetectionError)) err(`\n${USAGE}`);
+    else if (error instanceof InputFileError) err("Run mordecai init --help for options.\n");
     return error instanceof UsageError || error instanceof enrollment.GhAuthError ? 2 : 1;
   } finally {
     prompter.close();

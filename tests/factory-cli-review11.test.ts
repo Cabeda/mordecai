@@ -237,7 +237,7 @@ test("init names the App key file when it cannot sign (exit 2), and says GitHub 
 
   const bad = initIo(cwd);
   assert.equal(await init(initArgs(files.bad, files.model), bad.io), 2, bad.stderr());
-  assert.ok(bad.stderr().endsWith(`mordecai init: Cannot read the App private key at ${files.bad}: it must be the .pem file GitHub generated for the App\n`), bad.stderr());
+  assert.ok(bad.stderr().endsWith(`mordecai init: Cannot read the App private key at ${files.bad}: it must be the .pem file GitHub generated for the App\nRun mordecai init --help for options.\n`), bad.stderr());
   assert.doesNotMatch(bad.stderr(), /Usage:/);
   assert.equal(calls, 0, "a key that cannot sign never reaches the network");
 
@@ -325,7 +325,7 @@ test("init refuses a legacy factory.yaml in the working directory before it dete
   for (const dryRun of [[], ["--dry-run"]]) {
     const run = initIo(cwd, { defaultRepo: () => { throw new Error("the repository must not be looked up first"); }, ghStatus: () => { throw new Error("gh must not be asked first"); } });
     assert.equal(await init(["--module", "pullRequestReview", ...dryRun], run.io), 1, run.stderr());
-    assert.equal(run.stderr(), "factory.yaml exists; init keeps it unchanged. It is the legacy shape: convert it with `mordecai sync --migrate` first.\n");
+    assert.equal(run.stderr(), "factory.yaml in the working tree is the legacy shape: init keeps it unchanged; convert it with `mordecai sync --migrate` first.\n");
   }
   // A version 1 file goes on to the repository lookup.
   writeFileSync(join(cwd, "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\n");
@@ -386,7 +386,7 @@ test("didYouMean: a flag that differs only in case says flags are case-sensitive
   assert.equal(didYouMean("--Dry-Run=x", declared), "Did you mean --dry-run? Flags are case-sensitive.");
   assert.equal(didYouMean("--jsn=1", declared), "Did you mean --json?");
   assert.equal(didYouMean("--json=1", declared), "", "a declared flag with a value is not a mistake");
-  assert.equal(didYouMean("--dry-ru", declared), "Did you mean --dry-run?", "one edit from --dry-run, two from --dry-runs");
+  assert.equal(didYouMean("--dry-rn", declared), "Did you mean --dry-run?", "one edit from --dry-run, two from --dry-runs");
   assert.equal(didYouMean("--dry-runss", declared), "Did you mean --dry-runs?", "the nearest, not the first declared");
   assert.equal(didYouMean("--modle", ["--module", "--model"]), "Did you mean --module?", "a tie keeps the first declared");
   assert.equal(didYouMean("--nothing-alike", declared), "");

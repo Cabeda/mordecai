@@ -148,6 +148,37 @@ async function searchReleases({ git, fetch, runtime, repository, files, pin, exc
   return { newest: releases[0].tag };
 }
 
+/** How many refs, newest first, `newestCallable` looks through. */
+const REF_CANDIDATES = 30;
+
+/** The branch that carries callable workflows until it is merged: what to fetch when the checkout has no callable commit. */
+const CALLABLE_BRANCH = "feat/modular-adoption";
+
+/**
+ * The newest commit of the `--runtime` checkout, among its tags and branches by date, that accepts workflow_call for every
+ * file in `files`: { sha, ref }, or null when none does. `except`: a commit already known not to.
+ */
+async function newestCallable({ git, fetch, runtime, repository, files, except }) {
+  const listed = git(["-C", runtime, "for-each-ref", "--sort=-creatordate", "--format=%(refname)%09%(objectname)%09%(*objectname)", "refs/tags", "refs/heads", "refs/remotes"]);
+  if (listed.status !== 0) return null;
+  const candidates = [];
+  for (const line of listed.stdout.split("\n")) {
+    const [full, object, peeled] = line.split("\t");
+    const sha = (peeled || object || "").trim();
+    if (!full || !SHA.test(sha) || sha === except) continue;
+    const ref = full.replace(/^refs\/(?:tags|heads|remotes)\//, "");
+    const known = candidates.find((candidate) => candidate.sha === sha);
+    // One commit under several names is one candidate, named by its release tag when it has one.
+    if (!known) candidates.push({ sha, ref, tagged: full.startsWith("refs/tags/") });
+    else if (!known.tagged && full.startsWith("refs/tags/")) Object.assign(known, { ref, tagged: true });
+  }
+  for (const candidate of candidates.slice(0, REF_CANDIDATES)) {
+    const result = await checkCallable({ git, fetch, runtime, repository, sha: candidate.sha, files });
+    if (!result.unverified && result.missing.length === 0) return candidate;
+  }
+  return null;
+}
+
 /**
  * The command that works when no release can be used: pin a commit. The commit is this checkout's HEAD when
  * `--runtime` is given, otherwise a description of the one to use (no lookup is made: the network may be why we are here).
@@ -267,6 +298,19 @@ export async function choosePin({ options, existing = {}, files, git, fetch, err
       const result = await checkCallable({ ...lookup, sha });
       if (result.unverified) throw new PinError(unverifiedMessage(labelOf(pin), result.unverified));
       if (result.missing.length > 0) {
+        const predates = `${labelOf(pin)} predates callable workflows (${result.missing.join(", ")} lack a workflow_call trigger).`;
+        if (runtime) {
+          // The next step is a command that works: the newest callable commit the checkout has, else how to get one.
+          let found = null;
+          try {
+            found = await newestCallable({ ...lookup, except: sha });
+          } catch {
+            // Advice only: fall back to the fetch.
+          }
+          throw new PinError(found
+            ? `${predates} The newest callable commit in ${runtime} is ${found.sha} (${found.ref}); run again with --sha ${found.sha}`
+            : `${predates} Pin a commit that has them: git -C ${runtime} fetch origin ${CALLABLE_BRANCH}, then use git -C ${runtime} rev-parse FETCH_HEAD as --sha`);
+        }
         let release = "";
         try {
           const search = await searchReleases({ ...lookup, pin: pinCommand, except: sha });
@@ -274,7 +318,7 @@ export async function choosePin({ options, existing = {}, files, git, fetch, err
         } catch {
           // Advice only: no release to name when the lookup fails.
         }
-        throw new PinError(`${labelOf(pin)} predates callable workflows (${result.missing.join(", ")} lack a workflow_call trigger). Pin a commit that has them: --sha <commit> --runtime PATH${release}`);
+        throw new PinError(`${predates} Pin a commit that has them: --sha <commit> --runtime PATH${release}`);
       }
       if (announce) err(`verified ${labelOf(pin)} accepts workflow_call (raw.githubusercontent.com)\n`);
     }

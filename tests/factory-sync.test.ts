@@ -1045,7 +1045,7 @@ test("a duplicate that differs from the pin is not called a modified copy: a pla
     assert.equal(
       message,
       "mordecai sync: Found copied Mordecai workflows (factory-issue.yml, factory-reviewer.yml). Writing mordecai.yml next to them would run pullRequestReview and delivery twice. " +
-        `factory-reviewer.yml differs from the pinned commit ${SHA}; if it came from a release, run mordecai sync --migrate --from TAG. If you changed it, move your change into factory.yaml, then delete the copy (git rm factory-reviewer.yml), or disable the module. ` +
+        `factory-reviewer.yml differs from the pinned commit ${SHA}; if it came from a release, run mordecai sync --migrate --from TAG. If you changed it, move your change into factory.yaml, then delete the copy (git rm .github/workflows/factory-reviewer.yml), or disable the module. ` +
         "Run `mordecai sync --migrate` to replace factory-issue.yml. Or pass --force.",
     );
     // Only modified copies: --migrate is not suggested at all.
@@ -1053,7 +1053,7 @@ test("a duplicate that differs from the pin is not called a modified copy: a pla
     const only = harnessNet(dir, ["pullRequestReview", "delivery"], { migrateSource });
     assert.equal(await main(["--forge", "github", "--sha", SHA], only.io), 2);
     assert.ok(only.err().includes(
-      `would run pullRequestReview twice. factory-reviewer.yml differs from the pinned commit ${SHA}; if it came from a release, run mordecai sync --migrate --from TAG. If you changed it, move your change into factory.yaml, then delete the copy (git rm factory-reviewer.yml), or disable the module.`), only.err());
+      `would run pullRequestReview twice. factory-reviewer.yml differs from the pinned commit ${SHA}; if it came from a release, run mordecai sync --migrate --from TAG. If you changed it, move your change into factory.yaml, then delete the copy (git rm .github/workflows/factory-reviewer.yml), or disable the module.`), only.err());
     assert.doesNotMatch(only.err(), /modified copy/, "no --from is known in a plain sync");
     assert.doesNotMatch(only.err(), /Run `mordecai sync --migrate` to replace/, "the plain --migrate advice is for copies identical to the pin");
     assert.doesNotMatch(only.err(), /delivery/, "the refusal names only the duplicated modules");

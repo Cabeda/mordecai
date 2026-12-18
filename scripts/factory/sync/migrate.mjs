@@ -155,6 +155,12 @@ export async function planMigration({ cwd, generated, modules, readUpstream, com
   };
 }
 
+/** A kept copy of an enabled module runs next to the job that replaces it: one warning per copy, the same in the plan and after a write. */
+function twiceWarnings(plan) {
+  return plan.needsDecision.filter((item) => item.covered).map((item) =>
+    `warning: ${item.path} would run ${item.module} twice next to mordecai.yml. Choose one: move the copy's change into factory.yaml and delete the copy (git rm ${item.path}), or disable the module.`);
+}
+
 export function renderPlan(plan, { notes = [] } = {}) {
   // Nothing to do: say so, and only what was left alone. No pin notes, no upgrade, no apply.
   if (plan.nothing) {
@@ -167,6 +173,7 @@ export function renderPlan(plan, { notes = [] } = {}) {
     if (plan.needsDecision.length > 0) {
       lines.push("", "Kept, needs your decision:");
       for (const item of plan.needsDecision) lines.push(`  keep      ${item.path}  (${item.reason})`);
+      lines.push(...twiceWarnings(plan));
     }
     return `${lines.join("\n")}\n`;
   }
@@ -207,6 +214,7 @@ export function renderPlan(plan, { notes = [] } = {}) {
   if (plan.needsDecision.length > 0) {
     lines.push("", "Kept, needs your decision:");
     for (const item of plan.needsDecision) lines.push(`  keep      ${item.path}  (${item.reason})`);
+    lines.push(...twiceWarnings(plan));
   }
   return `${lines.join("\n")}\n`;
 }
@@ -227,10 +235,7 @@ export function renderApplied(plan, { upgrade = null } = {}) {
   if (upgrade) after.push("", `Note: this also upgraded the pin from ${upgrade.from} to ${upgrade.to}.`);
   if (plan.needsDecision.length > 0) {
     after.push("", "Kept, needs your decision:", ...plan.needsDecision.map((item) => `  keep      ${item.path}  (${item.reason})`));
-    // A kept copy of an enabled module runs next to the job that replaces it.
-    for (const item of plan.needsDecision.filter((entry) => entry.covered)) {
-      after.push(`warning: ${item.path} would run ${item.module} twice next to mordecai.yml. Choose one: move the copy's change into factory.yaml and delete the copy (git rm ${item.file}), or disable the module.`);
-    }
+    after.push(...twiceWarnings(plan));
   }
   return { before: [], after };
 }

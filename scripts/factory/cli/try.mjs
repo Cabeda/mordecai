@@ -26,6 +26,8 @@ import { parseErrorMessage } from "./flags.mjs";
 import { ADOPTION_BRANCH, DetectionError, INIT_MODULES, ValueError, detectRepository } from "./init.mjs";
 
 const WORKFLOW_FILE = GITHUB_WORKFLOW_PATH.split("/").at(-1);
+/** Where the runs of the generated workflow are listed, for a dispatch whose run could not be found. */
+const workflowUrl = (repo) => `https://github.com/${repo}/actions/workflows/${WORKFLOW_FILE}`;
 const JOBS = { pullRequestReview: "pull-request-review", dailyReview: "daily-review" };
 
 const USAGE = `Usage: mordecai try [options]
@@ -183,6 +185,10 @@ export async function main(argv, io = {}) {
       err(`${module ?? "No module"} is not enabled in factory.yaml. Enabled: ${INIT_MODULES.filter((name) => modules[name].enabled).join(", ") || "none"}\n`);
       return 1;
     }
+    // --issue names a delivery pilot; a module that reviews pull requests or runs on a schedule has none.
+    if (options.issue !== undefined && module !== "delivery") {
+      throw new ValueError(`--issue is for delivery; ${module} ${module === "pullRequestReview" ? "reviews pull requests (use --pr N)" : "takes no issue"}`);
+    }
     const vars = enrollment.variables(repo);
     const missing = ["FACTORY_APP_ID", "FACTORY_APP_SLUG", "FACTORY_MODEL", "FACTORY_RUNTIME_SHA"].filter((name) => !vars[name]);
     if (missing.length) {
@@ -201,7 +207,7 @@ export async function main(argv, io = {}) {
       const pr = await choose({ items: prs, wanted: options.pr, noun: "pull request", prompter, flag: "--pr" });
       if (!await resume({ repo, vars, options, prompter, out, err })) return 1;
       const url = await dispatch({ repo, job: JOBS[module], inputs: [["pr", pr.number]], io });
-      out(url ? `Started the review of #${pr.number}: ${url}\n` : `Dispatched the review of #${pr.number}; follow it under Actions > ${WORKFLOW_FILE}.\n`);
+      out(url ? `Started the review of #${pr.number}: ${url}\n` : `Dispatched the review of #${pr.number}; follow it at ${workflowUrl(repo)}\n`);
       out(`The review comment will appear on ${pr.url} when the run finishes.\n`);
       return 0;
     }
@@ -209,7 +215,7 @@ export async function main(argv, io = {}) {
     if (module === "dailyReview") {
       if (!await resume({ repo, vars, options, prompter, out, err })) return 1;
       const url = await dispatch({ repo, job: JOBS[module], inputs: [["publish", "preview"]], io });
-      out(url ? `Started the daily review in preview mode: ${url}\n` : `Dispatched the daily review in preview mode; follow it under Actions > ${WORKFLOW_FILE}.\n`);
+      out(url ? `Started the daily review in preview mode: ${url}\n` : `Dispatched the daily review in preview mode; follow it at ${workflowUrl(repo)}\n`);
       out("Preview writes nothing to GitHub: the report appears in the run summary.\n");
       return 0;
     }
