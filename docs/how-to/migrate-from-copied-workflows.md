@@ -68,10 +68,10 @@ Each copy gets one of these outcomes. The reason text in brackets is printed exa
 - **Identical, no module replaces it: keep.** This covers `factory-setup.yml`, which `mordecai setup` dispatches, and `factory-fix.yml`, which no module owns. The reason is `no module replaces this workflow`.
 - **Modified: keep.** Only you know whether the change should survive. The generated caller runs the upstream workflow, so a kept copy and the caller can both run. Either move your change into configuration, or keep the copy and disable its module. The reason is `locally modified (+N -M lines against the --from ref)`.
 
-  `--migrate` never removes a modified copy. Plain `mordecai sync` says `<file> is a modified copy of the <module> workflow; move your change into factory.yaml, then delete the copy (git rm <file>), or disable the module`. To finish the move by hand: put your change in `factory.yaml`, run `git rm <file>`, and commit the result. Or disable the module instead.
+  `--migrate` never removes a modified copy. Plain `mordecai sync` says `<file> is a modified copy of the <module> workflow; move your change into factory.yaml, then delete the copy (git rm .github/workflows/<file>), or disable the module`. To finish the move by hand: put your change in `factory.yaml`, run `git rm .github/workflows/<file>`, and commit the result. Or disable the module instead.
 - **Not present at the ref: keep.** The file does not exist at `--from`, so the plan cannot compare it. The reason is `not present in Mordecai at the --from ref`.
 
-Kept copies are listed under `Kept, needs your decision:`. Deleted copies are listed as `delete`. If there are no copies, the plan says `No copied factory-*.yml workflows found.`
+Kept copies are listed under `Kept, needs your decision:`. Deleted copies are listed as `delete`. The plan also shows `warning: <file> would run <module> twice next to mordecai.yml.` for each kept copy of an enabled module. If there are no copies, the plan says `No copied factory-*.yml workflows found.`
 
 A re-run after `--apply` prints `Nothing to migrate.` when no copies remain. When kept copies remain, it prints `Nothing to delete; <n> kept copies still run alongside mordecai.yml` instead.
 
@@ -128,7 +128,8 @@ gh variable set FACTORY_APP_SLUG --body <slug>
 The plan refuses the conversion in these cases:
 
 - The legacy file declares no login: `identities.master.login is not declared; ...`
-- The login is the example placeholder: `identities.master.login is the example placeholder your-app[bot]; replace it with your App's login first`
+- The login is the example placeholder: `identities.master.login is the example placeholder your-app[bot]; replace it with your App's login first`. Setting `FACTORY_APP_SLUG` to another value does not clear this refusal. Edit the login line first.
+- `FACTORY_APP_SLUG` is unset and the file declares a login: `identities.master.login is convocados-master[bot]; version 1 takes the login from FACTORY_APP_SLUG. Run again with FACTORY_APP_SLUG=convocados-master (and set the repository variable: gh variable set FACTORY_APP_SLUG --body convocados-master)`
 - `FACTORY_APP_SLUG` differs from the declared login: `FACTORY_APP_SLUG=<value> does not match identities.<id>.login <login>.`
 
 The conversion then checks that the converted file behaves the same as the legacy one. It compares which roles are enabled, each role's bot login, the model chain, `promoteIssues`, and the other legacy settings: roles, autonomy, limits, experts, workspace, operations, owner, required checks and runtime.
@@ -139,6 +140,8 @@ Runtime settings the legacy file omits take the release defaults. These are `run
 blocked   factory.yaml (legacy → version 1; differs: <keys>)
 ```
 
+The line ends `; pass --accept-defaults` when every difference is a release default.
+
 `--apply` refuses to write, and the plan exits 2.
 
 The plan also prints conversion notes. There is one note for each kept latent grant, and one for each legacy value that differs from a release default, such as `dailyReview.publish: issue` for a legacy file with `experts.lenses`. Each note is a decision you can change in `factory.yaml`.
@@ -148,6 +151,7 @@ Some legacy settings cannot be converted at all. The plan refuses them with thes
 - a lens that is not built in
 - a non-default `orchestratorPrompt`
 - a feedback key
+- a non-boolean autonomy flag, for example `autonomy.mergeTwoWayDoors: "yes"`: `autonomy.<key>: expected true or false`
 - an identity on a role. The plan prints the role and the identity, for example `roles.orchestrator.identity: version 1 has one bot login for every role (FACTORY_APP_SLUG); orchestrator uses the identity "other"`.
 - more than one identity in the file
 - an identity other than `master`. The plan prints `identity <name>: version 1 has one GitHub App identity (master); convert by hand or keep the legacy file`.
@@ -166,5 +170,6 @@ A legacy file with a stray `modules:` block is converted when the block agrees w
 - Pass `--ci-workflow NAME` and `--release-workflow NAME` if your CI and release workflows are not called `CI` and `Release`. The delivery heartbeat and the operations module follow those workflows.
 - The reusable workflows are one-way doors in Mordecai itself (`.github/` is in [one-way paths](../reference/one-way-paths.md)). In your repository, changing `mordecai.yml` is also a workflow change. Review it like one.
 - A repository set up with `scripts/bootstrap.sh` keeps repository-level secrets and a `Factory` ruleset. `mordecai doctor` rejects that layout and prints the steps to move to `mordecai init`. Run `mordecai init` before you delete the repository-level secrets.
-- Converting `factory.yaml` to `version: 1` happens in the same plan. The v1 file does not carry an identity. The bot login comes from the `FACTORY_APP_SLUG` repository variable, which `init` and `enroll` set. Until it is set, `mordecai explain` prints the identity as `not set yet (mordecai init configures it; until then mordecai-factory[bot])`. For a version 1 file without `FACTORY_APP_SLUG`, run `gh variable set FACTORY_APP_SLUG --body <slug>` to set it./convocados.factory.yaml`](../../examples/v1/convocados.factory.yaml) matches the legacy Convocados policy only when `FACTORY_APP_SLUG=convocados-master` is set. See [factory.yaml reference](../reference/factory-yaml.md#legacy-shape).
+- Converting `factory.yaml` to `version: 1` happens in the same plan. The v1 file does not carry an identity. The bot login comes from the `FACTORY_APP_SLUG` repository variable, which `init` and `enroll` set. Until it is set, `mordecai explain` prints the identity as `not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>; mordecai init sets it on a new install; until then mordecai-factory[bot])`. `not set yet` is only for GitLab and legacy files. For a version 1 file without `FACTORY_APP_SLUG`, run `gh variable set FACTORY_APP_SLUG --body <slug>` to set it.
+- [`examples/v1/convocados.factory.yaml`](../../examples/v1/convocados.factory.yaml) matches the legacy Convocados policy only when `FACTORY_APP_SLUG=convocados-master` is set. See [factory.yaml reference](../reference/factory-yaml.md#legacy-shape).
 - [`examples/convocados.factory.yaml`](../../examples/convocados.factory.yaml) is the current legacy example on `main`. It is not a release policy. Compare it with your own `factory.yaml` rather than copying it.

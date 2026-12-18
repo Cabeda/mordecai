@@ -33,7 +33,7 @@ Tutorial: [Review your first pull request](docs/tutorials/review-your-first-pull
 
 ### Review the codebase daily
 
-1. Add `dailyReview: {}` under `modules` in `factory.yaml`. The file needs `version: 1` at the top. Without it, `sync` refuses with `modules: requires a version: 1 line`. A file with only a `modules:` key gets it from `mordecai sync --migrate --from TAG --sha <commit> --runtime PATH --apply`. A legacy file converts first with `mordecai sync --migrate --sha <commit> --runtime PATH`; see [Existing installs](#existing-installs).
+1. Add `dailyReview: {}` under `modules` in `factory.yaml`. The file needs a top-level `version: 1` line. It may appear anywhere in the file; the first line is recommended. Without it, `sync` refuses with `modules: requires a version: 1 line`. A file with only a `modules:` key gets it from `mordecai sync --migrate --from TAG --sha <commit> --runtime PATH --apply`. A legacy file converts first with `mordecai sync --migrate --sha <commit> --runtime PATH`; see [Existing installs](#existing-installs).
 2. `mordecai sync --sha <commit> --runtime PATH` regenerates the workflow. Run `mordecai sync --dry-run` first to see the diff. Commit both files in a pull request.
 3. `mordecai try --module dailyReview` runs the review once in preview mode. Nothing is written to GitHub.
 
