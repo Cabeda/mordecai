@@ -56,8 +56,7 @@ export interface DeliveryPlan {
 }
 
 /** A slice body must not close its parent: drop closing-keyword lines, say so. */
-export function sliceBody(body: string, issue: number): string {
-  // One definition of "closing keyword" (the check module's), applied per
+export function sliceBody(body: string, issue: number): string {  // One definition of "closing keyword" (the check module's), applied per
   // line: any line carrying a canonical form (Closes/Fixed/Resolved: ...)
   // goes, so no variant can close the parent when the slice merges.
   const stripped = body.split("\n").filter((line) => !CLOSING_KEYWORD.test(line)).join("\n").trimEnd();
@@ -79,6 +78,17 @@ export function deliveryPlan(
   // and those must never open a Change. Without the label, only an
   // explicit review opens a Change, as before.
   return { push: true, openChange: status === "review" || (sliceShip && explicitBlocked && status === "blocked") };
+}
+
+/**
+ * A red Gate 1 preserves the branch but opens no Change, so the Fixer (which
+ * only works on Changes) never sees it. A draft Change fixes that: drafts stay
+ * out of admission, review and merge, and the Fix loop repairs any factory
+ * branch whose checks are red. Only a Gate failure qualifies: an owner decision
+ * is not repaired by a machine.
+ */
+export function opensRepairDraft(gateFailed: boolean, hasBody: boolean, existingChange: string): boolean {
+  return gateFailed && hasBody && existingChange.length === 0;
 }
 
 /**
@@ -303,7 +313,23 @@ function main(): number {
   }
 
   if (!plan.openChange) {
-    return blocked(preservedNote(branch, agentOutcome), blockKind(read(dir, "status"), agentOutcome, read(dir, "owner-question.json")));
+    const kind = blockKind(read(dir, "status"), agentOutcome, read(dir, "owner-question.json"));
+    if (opensRepairDraft(existsSync(path.join(dir, "validation-failed")), existsSync(bodyFile), openChange(branch))) {
+      try {
+        gh([
+          "pr", "create", "--draft", "--repo", repo, "--base", "main", "--head", branch,
+          "--title", handoff.title || `factory: repair ${branch}`,
+          "--body-file", bodyFile,
+        ]);
+        return blocked(
+          `${preservedNote(branch, agentOutcome)} Opened as a **draft Change** so the Fix loop can repair the red Gate; it stays out of review and merge until you mark it ready.`,
+          kind,
+        );
+      } catch {
+        // A draft is a courtesy; the blocked report must still land.
+      }
+    }
+    return blocked(preservedNote(branch, agentOutcome), kind);
   }
   if (!existsSync(bodyFile)) {
     return blocked(

@@ -25,6 +25,7 @@ if (resource === "api") {
     if (state.record) {
       const bodyAt = process.argv.indexOf("--body-file");
       state.createdBody = bodyAt >= 0 ? readFileSync(process.argv[bodyAt + 1], "utf8") : null;
+      state.createdDraft = process.argv.includes("--draft");
     }
     save();
     console.log(state.pull.url);

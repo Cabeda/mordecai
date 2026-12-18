@@ -177,11 +177,13 @@ test("a no-issue labelled blocked slice opens a Change with a stripped body; unl
   assert.equal(unlabelled.state().pull, undefined);
 
   // A Bind-downgraded handoff (validation-failed marker) is not a green
-  // slice, even on a no-issue Issue: preserved, no Change.
+  // slice, even on a no-issue Issue: it opens a *draft* for the Fixer, never
+  // a reviewable Change.
   const downgraded = sliceFixture(context, ["ready-for-agent", "no-issue"], true);
   const downgradedRun = downgraded.deploy();
   assert.equal(downgradedRun.status, 0, downgradedRun.stderr);
-  assert.equal(downgraded.state().pull, undefined);
+  assert.equal(downgraded.state().pull?.number, 33);
+  assert.equal(downgraded.state().createdDraft, true);
 });
 
 test("delivery with no handoff evidence releases this run's lease instead of blocking", (context) => {
