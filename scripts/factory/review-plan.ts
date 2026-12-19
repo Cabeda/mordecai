@@ -23,6 +23,54 @@ export const LENS_MIN_FILES = 4;
 export const LENS_MIN_DIFF_BYTES = 32_768;
 const MAX_PLAN_BYTES = 32_768;
 const MAX_PRIOR_BODY = 6_000;
+const MAX_LEDGER_ENTRIES = 20;
+const MAX_LEDGER_TITLE = 160;
+
+export interface PriorLedgerEntry {
+  id: string;
+  kind: "blocker" | "follow-up";
+  title: string;
+}
+
+/**
+ * Stable ids for the findings in a prior review body, so the next review can
+ * answer them one by one instead of re-deriving them from prose. Recognises
+ * the current explicit form (`### B1. ...`, `- F1: ...`) and the legacy
+ * numbered forms older reviews used (`### 1. ...`, `## Blocker 1 — ...`,
+ * `Follow-up: ...`). Bare entries get the next free id in their sequence.
+ */
+export function extractFindingsLedger(body: string): PriorLedgerEntry[] {
+  const entries: PriorLedgerEntry[] = [];
+  const seen = new Set<string>();
+  const nextId = (prefix: "B" | "F", explicit?: string): string => {
+    if (explicit) return `${prefix}${explicit}`;
+    let n = 1;
+    while (seen.has(`${prefix}${n}`)) n += 1;
+    return `${prefix}${n}`;
+  };
+  const add = (prefix: "B" | "F", kind: PriorLedgerEntry["kind"], explicit: string | undefined, raw: string) => {
+    const title = raw.replace(/[*`_]/g, "").replace(/\s+/g, " ").trim().slice(0, MAX_LEDGER_TITLE);
+    if (!title || entries.length >= MAX_LEDGER_ENTRIES) return;
+    const id = nextId(prefix, explicit);
+    if (seen.has(id)) return;
+    seen.add(id);
+    entries.push({ id, kind, title });
+  };
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    let match = /^###\s+(B\d+)[.:)\s]\s*(.+)$/.exec(trimmed);
+    if (match) { add("B", "blocker", match[1].slice(1), match[2]); continue; }
+    match = /^###\s+(\d+)[.)]\s+(.+)$/.exec(trimmed);
+    if (match) { add("B", "blocker", match[1], match[2]); continue; }
+    match = /^#{2,3}\s+Blocker\s+(\d+)\s*[—:–-]\s*(.+)$/.exec(trimmed);
+    if (match) { add("B", "blocker", match[1], match[2]); continue; }
+    match = /^Follow-up:\s*(?:F(\d+)[.:\s-]+)?(.+)$/.exec(trimmed);
+    if (match) { add("F", "follow-up", match[1], match[2]); continue; }
+    match = /^[-*]\s+(F\d+)[.:]\s*(.+)$/.exec(trimmed);
+    if (match) { add("F", "follow-up", match[1].slice(1), match[2]); continue; }
+  }
+  return entries;
+}
 
 export interface ReviewPlanInput {
   number: number;
@@ -68,6 +116,12 @@ export function buildReviewPlan(
     || Buffer.byteLength(diff, "utf8") >= LENS_MIN_DIFF_BYTES
   );
   const prior = latestSignedVerdict(reviewEntries(pr as never), { verify: null });
+  // Same patch-id on a different head: a merge-only push. The workflow
+  // skips the agent and the publisher re-issues the verdict check.
+  const carryOver = Boolean(
+    patchId && prior?.patchId && prior.patchId === patchId
+    && prior.head !== pr.headRefOid,
+  );
   const plan: Record<string, unknown> = {
     head: pr.headRefOid,
     base: pr.baseRefOid,
@@ -88,16 +142,17 @@ export function buildReviewPlan(
       verdict: prior.verdict,
       body: prior.body.slice(0, MAX_PRIOR_BODY),
     } : null,
+    // Structured ids the next review answers one by one instead of
+    // re-deriving them from the prior body.
+    priorLedger: prior ? extractFindingsLedger(prior.body) : [],
+    // A real new head after a signed verdict is a verification pass: answer
+    // the ledger and judge new blockers against the delta only.
+    verificationMode: Boolean(prior && prior.head !== pr.headRefOid && !carryOver),
     checks: (pr.statusCheckRollup ?? []).slice(0, 50).map((check) => ({
       name: check.name ?? check.context ?? "check",
       conclusion: (check.conclusion ?? check.state ?? null)?.toLowerCase() ?? null,
     })),
-    // Same patch-id on a different head: a merge-only push. The workflow
-    // skips the agent and the publisher re-issues the verdict check.
-    carryOver: Boolean(
-      patchId && prior?.patchId && prior.patchId === patchId
-      && prior.head !== pr.headRefOid,
-    ),
+    carryOver,
   };
   while (JSON.stringify(plan).length > MAX_PLAN_BYTES && prior) {
     const body = (plan.priorReview as { body: string }).body;
