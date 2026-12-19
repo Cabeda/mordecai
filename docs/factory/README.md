@@ -212,6 +212,11 @@ Three conditions, all required:
 The merge uses `--match-head-commit`, so a push between the decision and the merge cannot land
 untested code.
 
+The merge runner gives eligible Changes priority over stale branches. A pass
+that merges nothing can refresh one otherwise eligible stale branch. While an
+up-to-date, approved Change has required checks running, the next refresh waits.
+Each refreshed head still has to satisfy the merge gate.
+
 **Single-App cutover requires owner setup.** Delivery creates Changes with the configured
 installation token. GitHub refuses a formal review by that same App. The dependent
 [review publisher PR #2086](https://github.com/Cabeda/Convocados/pull/2086) supplies the signed,
