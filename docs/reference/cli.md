@@ -151,6 +151,10 @@ What `explain` says about each module:
 - A `version: 1` file with `FACTORY_APP_SLUG` unset reads `not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>; mordecai init sets it on a new install; until then mordecai-factory[bot])`. With it set, the identity is `<slug>[bot]`. On GitLab it reads `not set yet (mordecai init configures it; until then ...)`.
 - With `merge: { scope: twoWayDoors }`, a merge waits for the built-in required checks plus `delivery.checks.required`.
 
+## Release matching
+
+A released CLI only works on a repository pinned to the same release. Its defaults and schema come from its own copy, while the workflow runs the pinned commit, so a different pair would disagree. When it sees another pin, `sync`, `init` and `explain` refuse and name the fix: run the CLI of the pinned release (`npx mordecai@<pinned tag>` or a checkout of it), or move the pin to the CLI's release with `mordecai sync --upgrade <cli tag>`. A default pin (`init` or `sync` without a pin already in the file) chooses the released CLI's own tag for the same reason. An untagged source checkout has no release of its own and pins the newest callable release or the commit you pass with `--sha`.
+
 ## `mordecai sync`
 
 Regenerate the forge caller from `factory.yaml`, print the diff, and write the file. On GitHub the file is `.github/workflows/mordecai.yml`. On GitLab it is `.gitlab/mordecai.yml`.

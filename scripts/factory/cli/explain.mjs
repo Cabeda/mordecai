@@ -28,7 +28,7 @@ import { canonicalRepository } from "../repository.mjs";
 import { GITHUB_WORKFLOW_PATH, MODULE_WORKFLOWS } from "../sync/generate.mjs";
 import { readExisting } from "../sync/cli.mjs";
 import { didYouMean } from "./flags.mjs";
-import { describeRelease } from "../sync/release.mjs";
+import { cliRelease, describeRelease, releaseMismatch } from "../sync/release.mjs";
 import { REQUIRED_CHECKS } from "../automerge-eligibility.ts";
 import { DIGEST_LABEL, EXPLORED_LABEL } from "../../daily-review/labels.mjs";
 
@@ -723,27 +723,36 @@ function displayPath(file, cwd) {
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) ? rel : file;
 }
 
-/** @param {string[]} argv @returns {Promise<number>} exit code */
-export async function main(argv = []) {
+/** @param {string[]} argv @param {{ cwd?: string, stdout?: (text: string) => void, stderr?: (text: string) => void, cliRelease?: { tag?: string, sha?: string } }} [io] @returns {Promise<number>} exit code */
+export async function main(argv = [], io = {}) {
+  const out = io.stdout ?? ((text) => process.stdout.write(text));
+  const err = io.stderr ?? ((text) => process.stderr.write(text));
   const parsed = parseArgs(argv);
   if (parsed.error) {
-    process.stderr.write(`${parsed.error}\n${usage()}`);
+    err(`${parsed.error}\n${usage()}`);
     return EX_USAGE;
   }
   const options = parsed.options;
   if (options.help) {
-    process.stdout.write(usage());
+    out(usage());
     return 0;
   }
   if (options.module !== undefined && !MODULE_NAMES.includes(options.module)) {
-    process.stderr.write(`Unknown module "${options.module}". Modules: ${MODULE_NAMES.join(", ")}\n`);
+    err(`Unknown module "${options.module}". Modules: ${MODULE_NAMES.join(", ")}\n`);
     return EX_USAGE;
   }
   if (options.forge !== undefined && !["github", "gitlab"].includes(options.forge)) {
-    process.stderr.write(`Unknown forge "${options.forge}". Forges: github, gitlab\n`);
+    err(`Unknown forge "${options.forge}". Forges: github, gitlab\n`);
     return EX_USAGE;
   }
-  const cwd = process.cwd();
+  const cwd = io.cwd ?? process.cwd();
+  const cli = io.cliRelease ?? cliRelease(RUNTIME_ROOT);
+  const pinned = pinnedRelease(cwd);
+  const mismatch = releaseMismatch(cli, pinned);
+  if (mismatch) {
+    err(`${mismatch}\n`);
+    return EX_USAGE;
+  }
   let config;
   let configPath;
   try {
@@ -752,14 +761,14 @@ export async function main(argv = []) {
     config = loadConfig(found, env);
   } catch (error) {
     if (error instanceof NoConfigError) {
-      process.stderr.write(`${error.message}\n`);
+      err(`${error.message}\n`);
       return EX_NO_CONFIG;
     }
-    process.stderr.write(`${configLoadMessage(configPath ?? "factory.yaml", error)}\n`);
+    err(`${configLoadMessage(configPath ?? "factory.yaml", error)}\n`);
     return EX_NO_CONFIG;
   }
-  for (const message of [...customExpertWarnings(config), ...configFileWarnings(findConfig(undefined, env, { cwdOnly: true, cwd }))]) process.stderr.write(`warning: ${message}\n`);
-  process.stdout.write(explain(config, { ...options, release: releaseLabel(), cli: true, pinned: pinnedRelease(cwd), configPath }));
+  for (const message of [...customExpertWarnings(config), ...configFileWarnings(findConfig(undefined, env, { cwdOnly: true, cwd }))]) err(`warning: ${message}\n`);
+  out(explain(config, { ...options, release: cli.tag ?? releaseLabel(), cli: true, pinned, configPath }));
   return 0;
 }
 

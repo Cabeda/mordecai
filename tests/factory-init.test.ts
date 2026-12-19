@@ -149,6 +149,16 @@ test("init: a bad value prints one line and no usage block; a flag error prints 
   assert.equal(tried.stderr(), "mordecai try: Specify the repository as OWNER/REPO\n");
 });
 
+test("init refuses a pin from another release than the CLI's own", async (context) => {
+  const world = createWorld();
+  context.after(() => world.cleanup());
+  const f = files(context);
+  const run = offline({ cliRelease: { tag: "v2.0.0", sha: "a".repeat(40) } });
+  assert.equal(await init(reviewArgs(f), run.io), 2);
+  assert.equal(run.stderr(), "mordecai init: Mordecai CLI v2.0.0 does not match the pinned runtime v1.6.0. Run `npx mordecai@v1.6.0` (or a checkout of v1.6.0), or move the pin to v2.0.0 with `mordecai sync --upgrade v2.0.0`.\n");
+  assert.equal(world.called("pr", "create").length, 0);
+});
+
 // ---- apply ----
 
 test("init sets up review-only: environments, secrets, variables, and one adoption pull request off the default branch", async (context) => {

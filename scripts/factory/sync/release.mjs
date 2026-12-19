@@ -5,8 +5,12 @@
  *   listReleases     the vX.Y.Z tags, newest first, from a `--runtime` checkout's tags
  *                    when it has any, else from the public remote
  *   describeRelease  the release a checkout of Mordecai is (for `explain`)
+ *   cliRelease       the release this copy of the CLI runs (for matching the pin)
+ *   releaseMismatch  why a CLI release cannot generate or explain a pin, else undefined
  */
 import { spawnSync } from "node:child_process";
+import { readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { DEFAULT_REPOSITORY } from "./generate.mjs";
 
 const RELEASE_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
@@ -87,4 +91,49 @@ export function describeRelease(root, git = defaultGit) {
   const head = git(["-C", root, "rev-parse", "--short", "HEAD"], { env });
   const sha = head.stdout.trim();
   return head.status === 0 && sha ? `unreleased (${sha})` : "unreleased";
+}
+
+/**
+ * The release this Mordecai copy is, by where it is installed:
+ *   a git checkout at its root  its exact tag (if any) and HEAD commit
+ *   an installed package        the version in package.json (the release tag that published it)
+ * A copy inside another repository is not that repository: only git at `root` itself answers.
+ * @returns {{ tag?: string, sha?: string }}
+ */
+export function cliRelease(root, git = defaultGit) {
+  try {
+    const top = git(["-C", root, "rev-parse", "--show-toplevel"], { env: gitEnvironment() });
+    if (top.status === 0 && top.stdout.trim()) {
+      let same = false;
+      try { same = realpathSync(top.stdout.trim()) === realpathSync(root); } catch { /* not a path we can compare */ }
+      if (same) {
+        const head = git(["-C", root, "rev-parse", "HEAD"], { env: gitEnvironment() });
+        const sha = head.status === 0 && COMMIT.test(head.stdout.trim()) ? head.stdout.trim() : undefined;
+        const label = describeRelease(root, git);
+        return { tag: RELEASE_TAG.test(label) ? label : undefined, sha };
+      }
+    }
+  } catch { /* fall through to the package version */ }
+  try {
+    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    if (typeof manifest.version === "string" && RELEASE_TAG.test(`v${manifest.version}`)) return { tag: `v${manifest.version}` };
+  } catch { /* not an installed package */ }
+  return {};
+}
+
+/**
+ * Why this CLI release must not generate policy or explain a workflow pinned to another release: its defaults
+ * and schema come from its own copy, so the two would disagree. An untagged CLI source checkout is not a release
+ * and is left alone. A released CLI may work on untagged pins only when the pin is its own commit.
+ * @param {{ tag?: string, sha?: string }} cli
+ * @param {{ sha?: string, tag?: string } | undefined} pin
+ * @returns {string | undefined}
+ */
+export function releaseMismatch(cli, pin) {
+  if (!cli?.tag || !pin) return undefined;
+  if (pin.tag === cli.tag) return undefined;
+  if (!pin.tag && cli.sha && pin.sha === cli.sha) return undefined;
+  const pinned = pin.tag ?? `untagged commit ${pin.sha ?? "unknown"}`;
+  const matching = pin.tag ? `\`npx mordecai@${pin.tag}\` (or a checkout of ${pin.tag})` : `a checkout of ${pin.sha ?? "the pinned commit"}`;
+  return `Mordecai CLI ${cli.tag} does not match the pinned runtime ${pinned}. Run ${matching}, or move the pin to ${cli.tag} with \`mordecai sync --upgrade ${cli.tag}\`.`;
 }

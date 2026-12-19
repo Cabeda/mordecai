@@ -1,11 +1,18 @@
 {
   "name": "mordecai",
-  "version": "1.6.0",
+  "version": "2.0.0",
   "description": "Mordecai Delivery Factory CLI: GitHub App onboarding and repository enrollment",
   "type": "module",
   "bin": {
     "mordecai": "bin/mordecai.mjs"
   },
+  "files": [
+    "bin",
+    "scripts",
+    "factory-kit",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=24"
   },

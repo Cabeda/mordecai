@@ -12,6 +12,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { env as processEnv } from "node:process";
+import { fileURLToPath } from "node:url";
 import { diffStat, unifiedDiff } from "./diff.mjs";
 import {
   DEFAULT_CI_WORKFLOWS,
@@ -30,9 +31,10 @@ import {
 import { configFileWarnings, configLoadMessage, customExpertWarnings, findConfig, loadConfig } from "../config.mjs";
 import { didYouMean } from "../cli/flags.mjs";
 import { TAG, callableFiles, choosePin, defaultFetch } from "./pin.mjs";
-import { defaultGit } from "./release.mjs";
+import { cliRelease, defaultGit, releaseMismatch } from "./release.mjs";
 
 const GITHUB_WORKFLOW_DIR = ".github/workflows";
+const RUNTIME_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
 const USAGE = `Usage: mordecai sync [options]
 
@@ -231,6 +233,7 @@ export async function main(argv, io = {}) {
     const existing = readExisting(current, forge);
     // `runtime.repository` names a mirror of the runtime repository; otherwise the file's own pin, else the canonical one.
     const repository = runtimeRepository ?? existing.repository ?? DEFAULT_REPOSITORY;
+    const cli = io.cliRelease ?? cliRelease(RUNTIME_ROOT);
     let duplicates = [];
     if (forge === "github") {
       const copies = copiedWorkflows(cwd, modules);
@@ -246,11 +249,13 @@ export async function main(argv, io = {}) {
       }
     }
     const chosen = io.verifiedPin ?? await choosePin({
-      options, existing, git, err, repository,
+      options, existing, git, err, repository, cli,
       fetch: io.fetch ?? defaultFetch,
       files: forge === "github" ? callableFiles(modules) : null,
     });
     const pin = { ...existing, ...chosen };
+    const mismatch = releaseMismatch(cli, pin);
+    if (mismatch) throw new Error(mismatch);
     if (forge === "github" && modules.delivery?.enabled === true && options.ci.length === 0 && existing.ci === undefined) {
       err(`warning: assuming your CI workflow is named ${DEFAULT_CI_WORKFLOWS.map((name) => `"${name}"`).join(", ")}; pass --ci-workflow NAME if it differs (delivery's heartbeat listens for it)\n`);
     }

@@ -227,9 +227,10 @@ function refuseDowngrade({ git, runtime, existing, sha, named, silent, err }) {
  * @param {string[] | null} input.files workflow files the caller calls; null when there is nothing to check (GitLab)
  * @param {string} [input.command] the command named in advice: sync or init
  * @param {string} [input.upgradeFlag] the flag that names a release tag in that command
+ * @param {{ tag?: string, sha?: string }} [input.cli] the CLI's release: a default pin chooses it, so defaults match
  * @returns {Promise<{ sha: string, tag?: string }>}
  */
-export async function choosePin({ options, existing = {}, files, git, fetch, err, repository = DEFAULT_REPOSITORY, command = "sync", upgradeFlag = "--upgrade" }) {
+export async function choosePin({ options, existing = {}, files, git, fetch, err, repository = DEFAULT_REPOSITORY, command = "sync", upgradeFlag = "--upgrade", cli = undefined }) {
   const { runtime } = options;
   // Every message about "no release works" leads with the command that does: pin a commit.
   const pinCommand = pinInstead({ git, runtime, repository, command });
@@ -276,8 +277,13 @@ export async function choosePin({ options, existing = {}, files, git, fetch, err
     ({ sha, tag } = existing);
     verified(sha);
     if (runtime) tag = tagPointingAt(git, runtime, sha, tag);
+  } else if (cli?.tag) {
+    // A released CLI pins its own release, so its defaults and the pinned runtime's scripts are the same version.
+    sha = cli.sha ?? resolveTag(git, repository, cli.tag, runtime);
+    tag = cli.tag;
+    err(`pinning ${tag} (the release of this CLI)\n`);
   } else if (files && !options.noVerifyPin) {
-    // Never package.json: its version is not kept in step with the release tags.
+    // An untagged source checkout has no release of its own; choose the newest callable one.
     const search = await searchReleases({ ...lookup, pin: pinCommand });
     if (search.unverified) throw new PinError(unverifiedMessage(labelOf(search.release), search.unverified));
     if (!search.found) throw new PinError(`Pin a commit: ${pinCommand} (no Mordecai release accepts workflow_call yet; newest: ${search.newest})`);

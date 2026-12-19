@@ -26,6 +26,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
@@ -40,9 +41,10 @@ import { DEFAULT_REPOSITORY, GITHUB_WORKFLOW_PATH } from "../sync/generate.mjs";
 import { parseErrorMessage } from "./flags.mjs";
 import { main as sync } from "../sync/cli.mjs";
 import { callableFiles, choosePin, defaultFetch, releaseTagOf } from "../sync/pin.mjs";
-import { defaultGit } from "../sync/release.mjs";
+import { cliRelease, defaultGit, releaseMismatch } from "../sync/release.mjs";
 
 export const INIT_MODULES = ["review", "scheduledReview", "delivery"];
+const RUNTIME_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 export const ADOPTION_BRANCH = enrollment.ADOPTION_BRANCH;
 
 const MODULE_CHOICES = [
@@ -433,7 +435,7 @@ async function createAdoptionPullRequest({ repo, branch, plan, writeConfig, app,
     // The pin was chosen and checked before anything was written; sync writes exactly that one.
     const code = await sync(["--forge", "github"], {
       cwd, stdout: () => {}, stderr: (text) => { diagnostics += text; },
-      git: () => ({ status: 1, stdout: "", stderr: "offline" }), verifiedPin: plan.pin,
+      git: () => ({ status: 1, stdout: "", stderr: "offline" }), verifiedPin: plan.pin, cliRelease: io.cliRelease,
     });
     if (code !== 0) throw new Error(`mordecai sync failed: ${diagnostics.trim().split("\n")[0]}`);
     enrollment.git(cwd, ["add", "--", "factory.yaml", GITHUB_WORKFLOW_PATH]);
@@ -525,15 +527,19 @@ function reportStep(out, label, done) {
  */
 async function initPin({ options, existing = {}, moduleConfig, io, err }) {
   const git = io.git ?? defaultGit;
+  const cli = io.cliRelease ?? cliRelease(RUNTIME_ROOT);
   try {
     const { sha, tag } = await choosePin({
       options: { sha: options.sha, upgrade: options.runtimeRef, runtime: options.runtime, noVerifyPin: options.noVerifyPin },
-      existing, files: callableFiles(moduleConfig), git, fetch: io.fetch ?? defaultFetch, err,
+      existing, files: callableFiles(moduleConfig), git, fetch: io.fetch ?? defaultFetch, err, cli,
       command: "init", upgradeFlag: "--runtime-ref",
     });
     // A recorded pin keeps no tag with it: name the release it is (a --runtime checkout was asked already).
     const reused = existing.sha !== undefined && sha === existing.sha && options.sha === undefined && options.runtimeRef === undefined;
-    return { sha, tag: tag ?? (reused && !options.runtime ? releaseTagOf({ git, runtime: undefined, sha }) : undefined) };
+    const pin = { sha, tag: tag ?? (reused && !options.runtime ? releaseTagOf({ git, runtime: undefined, sha }) : undefined) };
+    const mismatch = releaseMismatch(cli, pin);
+    if (mismatch) throw new DetectionError(mismatch);
+    return pin;
   } catch (error) {
     throw new DetectionError(error instanceof Error ? error.message : String(error));
   }
