@@ -1,0 +1,17 @@
+# scheduledReview with publish: summary writes only a job summary: no forge write,
+# no gh call at all (M2). `mordecai try` sets the same mode.
+id: daily-preview
+title: A daily review preview makes no forge writes
+forges: [github, gitlab]
+tiers: [generation, journey]
+config:
+  version: 1
+  modules:
+    scheduledReview:
+      publish: summary
+journey: daily-preview
+expect:
+  never: [merge, label:ready-for-agent, push]
+unsupported:
+  journey:
+    gitlab: "no GitLab daily entrypoint (scripts/daily-review/daily.mjs) exists; the publisher reads GITHUB_STEP_SUMMARY and creates its client with gh api"

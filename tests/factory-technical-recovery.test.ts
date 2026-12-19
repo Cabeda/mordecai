@@ -1,3 +1,4 @@
+import "./fixtures/scrub-env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,7 +15,7 @@ const publisher = "mordecai-factory[bot]";
 const pin = "a".repeat(40);
 const problem = "Delivery failed.";
 const fingerprint = failureFingerprint(problem);
-const report = technicalBlockNotice("Cabeda", problem, pin);
+const report = technicalBlockNotice("owner", problem, pin);
 const comment = (body: string, login = publisher, created_at = blockedAt) => ({ body, created_at, user: { login } });
 
 function sweep(t: { after: (fn: () => void) => void }, options: {
@@ -50,7 +51,7 @@ if (args[0] === "api" && args[1] !== "--method") {
     cwd: root,
     encoding: "utf8",
     env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_GH_CALLS: log, GITHUB_OUTPUT: "",
-      GITHUB_REPOSITORY: "owner/repo", FACTORY_DECISION_TARGET: "59", FACTORY_RUNTIME_SHA: options.revision ?? pin,
+      GITHUB_REPOSITORY: "owner/repo", FACTORY_OWNER: "owner", FACTORY_DECISION_TARGET: "59", FACTORY_RUNTIME_SHA: options.revision ?? pin,
       FACTORY_READY_LABEL: options.readyLabel ?? "" },
   });
   assert.equal(result.status, 0, result.stderr);
@@ -117,7 +118,7 @@ test("a preserved-work repeat with a new delivery suffix still escalates", t => 
   const preserved = (runId: number) =>
     `**Blocked.** No Change was opened, but the work is preserved on \`factory/59-x-delivery-${runId}\`.`;
   const earlier = comment(`<!-- factory:technical-retry:76:${pin}:${failureFingerprint(preserved(111))} -->`);
-  const retry = sweep(t, { comments: [earlier, comment(technicalBlockNotice("Cabeda", preserved(222), pin))] });
+  const retry = sweep(t, { comments: [earlier, comment(technicalBlockNotice("owner", preserved(222), pin))] });
   assert.equal(retry.output, "resumed=false");
   assert.doesNotMatch(retry.calls, /labels\/factory%3Ablocked/);
   assert.match(retry.calls, /same failure recurred/);
@@ -129,7 +130,7 @@ test("a repeat after the new pin's renewal still escalates", t => {
   const comments = [
     comment(recovery),
     comment("<!-- factory:issue-attempt:59:2000:1 -->", "github-actions[bot]"),
-    comment(technicalBlockNotice("Cabeda", problem, renewed)),
+    comment(technicalBlockNotice("owner", problem, renewed)),
   ];
   const retry = sweep(t, { comments, revision: renewed });
   assert.equal(retry.output, "resumed=false");

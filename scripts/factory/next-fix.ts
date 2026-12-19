@@ -25,6 +25,7 @@ import {
   reviewEntries,
 } from "./verdict-ledger.ts";
 import { currentPatchId } from "./patch-id.ts";
+import { requireRepository } from "./repository.mjs";
 
 export const ROUND_BUDGET = loadConfig().limits.attemptsPerTask;
 const ATTEMPT = "factory: attempt <review>";
@@ -94,7 +95,7 @@ function gh<T>(args: string[]): T {
 }
 
 function main(): number {
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const repo = requireRepository();
   const raw = gh<
     Array<{ number: number; headRefName: string; headRefOid: string; comments: unknown[]; reviews: unknown[]; mergeable: string; labels: Array<{ name: string }> }>
   >([

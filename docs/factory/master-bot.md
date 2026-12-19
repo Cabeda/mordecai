@@ -1,5 +1,7 @@
 # Master bot setup
 
+> For new installs use `mordecai init`; this page documents the legacy copied-workflow install. See [Connect a GitHub App](../how-to/connect-a-github-app.md) and the [README](../../README.md).
+
 Pause the factory before merging the rollout or changing its credentials.
 
 ```sh
@@ -16,7 +18,7 @@ a role's identity needs no separate CLA allowlist entry or signature by the bot.
 1. Open https://github.com/settings/apps/new. You can also edit the existing Factory App.
 2. Choose a unique name and use the repository URL as its homepage.
 3. Disable Active under Webhook. Actions schedules and dispatches drive the Factory.
-4. Install on only this account and select only Convocados during installation.
+4. Install on only this account and select only this repository during installation.
 5. Grant repository permissions from this table. Metadata read access is automatic.
 
 | Permission | Access |
@@ -151,13 +153,13 @@ https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/re
 ## Operations and owner decisions
 
 `factory: operations` checks public health every five minutes and after a Release
-run. Recovery waits while the web or scheduler deployment job is running; Play Store
-publication can continue independently. Release also verifies public health after deploying the web image. Scheduled
+run. Recovery waits while a deployment job is running; other publication steps
+can continue independently. Release also verifies public health after deploying the web image. Scheduled
 Actions can be delayed. An external uptime service can invoke the operations
 workflow through an authenticated workflow dispatch and independently notify you.
 
 The initial recovery runbook restarts each configured Fly service once per incident.
-Set `FLY_DEPLOY_TOKEN` for the web app and `FLY_SCHEDULER_TOKEN` for the scheduler.
+Set `FLY_DEPLOY_TOKEN` for the apps and `FLY_SCHEDULER_TOKEN` for any app whose name ends in `-scheduler`.
 The incident records the attempt before restarting. Persistent health failure
 mentions the owner and applies `needs-human`. Check incident links and workflow
 logs for the failure, then supply the decision. Automatic image rollback requires

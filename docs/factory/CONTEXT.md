@@ -17,17 +17,25 @@ not the role), CI
 
 ## Issue
 A unit of work with an acceptance criterion, small enough to finish in one session. Explorers
-propose Issues labelled `factory:explored` as evidence. Cabeda or the trusted expert publisher
-may queue an Issue as `ready-for-agent` under the owner-approved promotion policy (ADR 0057).
+propose Issues labelled `factory:explored` as evidence. The owner or the trusted expert publisher
+may queue an Issue as `ready-for-agent` under the owner-approved promotion policy.
 The implementing model cannot promote its own finding.
 _Avoid_: ticket (use Issue), bug (an Issue may be a bug, a feature, or a chore)
 
 ## Fixer
 The agent that repairs an existing Change after Review findings or a red Gate, reproducing
 the defect with a test that fails first. It answers the Reviewer on the Change's own branch,
-for at most ten rounds. Past that the disagreement is Cabeda's, because two machines
-arguing is not convergence.
+for at most the Round budget (`limits.attemptsPerTask`: 3 by default in a `version: 1` install,
+10 in Mordecai's own policy). Past that the disagreement is the owner's, because
+two machines arguing is not convergence.
 _Avoid_: triager (it does the work), auto-fixer (the name hides the reproduction contract), bot
+
+## Round
+One repair cycle of the Fixer on a Change: it reads the findings or the red check, changes the
+branch, and pushes. The Round budget is `limits.attemptsPerTask` (`next-fix.ts` reads it as
+`ROUND_BUDGET`). The release default is 3. A consumer may set another value in `factory.yaml` or
+through `FACTORY_ATTEMPTS_PER_TASK`; Mordecai's own policy sets 10.
+_Avoid_: iteration, retry, loop (the loop is the whole Fixer cycle, a Round is one pass)
 
 ## Change
 A proposed modification to the repository, materialised as a pull request. The Factory's
@@ -129,6 +137,28 @@ Migrations, auth and token handling, the scheduler, workflows and deploy configu
 any edit to a coverage threshold. The Reviewer's judgement is a first opinion on these, not
 the decision.
 _Avoid_: forbidden path, protected path, stop-ship
+
+## Two-way door
+A Change whose undo is one revert. A machine may merge it, but only when `delivery.merge` is
+`twoWayDoors`, the required Checks are green, and the signed verdict is `approve` on the exact
+head. Default is `manual`: Mordecai merges nothing.
+_Avoid_: safe change, low-risk change (a risk judgement; the door is a list of paths)
+
+## One-way door
+A Change whose merge outlives a revert: the code reverts, but the data, the tokens or the
+pipeline do not. A Change that touches a path in `ONE_WAY_PATHS`
+(`scripts/factory/automerge-eligibility.ts`) is a one-way door, and only a person merges it. Changes
+to that list, to workflow execution, authority, validation, signing or runtime pins also need the
+owner's own approval in the pull request thread. The code is the source of truth; see
+[one-way paths](../reference/one-way-paths.md).
+_Avoid_: risky change, protected path (the Hard Block is a Reviewer rule, the door is a merge rule)
+
+## Module
+One capability a repository turns on in `factory.yaml` under `modules`: `review`,
+`botPullRequests`, `scheduledReview`, `triage`, `delivery`, `merge` or `operations`. A module decides which roles hold permissions, which
+workflow jobs `mordecai sync` generates, and which App permissions `mordecai init` requests. A
+module that is absent is off. A module written as `{}` takes the release defaults.
+_Avoid_: feature, plugin, add-on
 
 ## Explorer
 A read-only agent that looks for work rather than doing it. An Explorer investigates one

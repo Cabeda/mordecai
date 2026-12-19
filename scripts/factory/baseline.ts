@@ -10,7 +10,8 @@
  * records the pilot step. Repeat after each cap change to compare.
  */
 import { reportedBlockKind, type BlockKind } from "./block-report.ts";
-import { blockedLabel, loadConfig, resolveRole } from "./config.mjs";
+import { dispatchTarget } from "./dispatch.mjs";
+import { blockedLabel, legacyLogins, loadConfig, resolveRole } from "./config.mjs";
 import { execFileSync } from "node:child_process";
 
 export interface BaselinePR {
@@ -214,7 +215,7 @@ function main(args: string[]): number {
     "--json", "number,createdAt,labels",
   ]);
   const config = loadConfig();
-  const publishers = [config.owner, "github-actions[bot]", "convocarados-factory[bot]",
+  const publishers = [config.owner, "github-actions[bot]", ...legacyLogins(config),
     ...Object.keys(config.roles).map(role => resolveRole(config, role).login)];
   for (const issue of blockedIssues) {
     const events = gh<Array<Array<{ event: string; created_at: string; label?: { name: string } }>>>([
@@ -232,10 +233,12 @@ function main(args: string[]): number {
     "run", "list", "--workflow", "CI", "--limit", "100",
     "--json", "createdAt,updatedAt,status,conclusion",
   ]);
-  const reviewRuns = gh<BaselineRun[]>([
-    "run", "list", "--workflow", "factory-reviewer.yml", "--limit", "100",
-    "--json", "createdAt,updatedAt,status,conclusion",
+  const reviewTarget = dispatchTarget("factory-reviewer.yml");
+  const reviewListed = gh<Array<BaselineRun & { displayTitle?: string }>>([
+    "run", "list", "--workflow", reviewTarget.workflow, "--limit", "100",
+    "--json", reviewTarget.runName ? "createdAt,updatedAt,status,conclusion,displayTitle" : "createdAt,updatedAt,status,conclusion",
   ]);
+  const reviewRuns = reviewTarget.runName ? reviewListed.filter((r) => r.displayTitle === reviewTarget.runName) : reviewListed;
   type Ruleset = { rules?: Array<{ type: string }> };
   let mergeQueue = false;
   try {

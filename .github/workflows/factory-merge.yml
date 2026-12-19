@@ -22,6 +22,36 @@ on:
         required: false
         type: boolean
         default: true
+  # Called from a generated consumer workflow. The default is the safe one: a
+  # caller that does not pass `dry-run` reports and merges nothing. A caller
+  # passes `inputs.dry-run == true` so a scheduled run merges as it does here.
+  workflow_call:
+    inputs:
+      dry-run:
+        description: "Report what would merge, without merging"
+        required: false
+        type: boolean
+        default: true
+      # Set together by a generated caller to its own pin: the runtime is
+      # materialized from runtime-repository at runtime-ref. Empty (direct
+      # runs): the Mordecai repository at FACTORY_RUNTIME_SHA, as before.
+      runtime-repository:
+        description: "Repository the runtime is materialized from (owner/name). Empty: the repository that publishes this workflow."
+        required: false
+        type: string
+        default: ""
+      runtime-ref:
+        description: "Full commit SHA of the runtime. Empty: vars.FACTORY_RUNTIME_SHA."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      FACTORY_APP_KEY:
+        required: false
+      FACTORY_IDENTITIES:
+        required: false
+      FACTORY_REVIEW_KEY:
+        required: false
 
 concurrency:
   group: factory-merge
@@ -45,13 +75,24 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
+      # A role whose module factory.yaml does not enable has no permissions,
+      # and the token action refuses to mint for it. Skip its work instead of
+      # failing. A runtime pin older than this check prints nothing, so the
+      # job runs as it did before (`!= 'false'`).
+      - name: Skip a role factory.yaml leaves disabled
+        id: role
+        run: node scripts/factory/role-permissions.mjs enabled merger
 
       - name: Mint an installation token for our App
         id: app-token
+        if: steps.role.outputs.enabled != 'false'
         uses: Cabeda/mordecai/.github/actions/factory-token@v1
         with:
           role: merger
@@ -60,6 +101,7 @@ jobs:
           legacy-key: ${{ secrets.FACTORY_APP_KEY }}
           permissions: '{"contents":"write","pull_requests":"write","issues":"read"}'
       - name: Merge the eligible Changes
+        if: steps.role.outputs.enabled != 'false'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           # Verifies the Reviewer's signature. The Fixer's job never has it, so

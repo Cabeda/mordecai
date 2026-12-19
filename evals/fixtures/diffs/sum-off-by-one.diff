@@ -1,0 +1,13 @@
+diff --git a/src/sum.js b/src/sum.js
+new file mode 100644
+index 0000000..3b18e51
+--- /dev/null
++++ b/src/sum.js
+@@ -0,0 +1,7 @@
++export function sum(values) {
++  let total = 0;
++  for (let index = 0; index <= values.length; index += 1) {
++    total += values[index];
++  }
++  return total;
++}

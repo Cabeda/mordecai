@@ -1,3 +1,5 @@
+import "./fixtures/scrub-env.ts";
+import "./fixtures/owner.ts";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -351,32 +353,32 @@ test("ledger writer matching across gh/REST bot login forms, impostors rejected"
     const lease = { body: "<!-- factory:lease:777:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z", author: { login } };
     assert.deepEqual(newestLease([lease], new Set(["github-actions[bot]"])), { runId: "777", at: "2026-01-03T11:00:00Z" }, login);
     assert.equal(parseAttempt("<!-- factory:issue-attempt:21:777:1 -->", { login })?.runId, "777", login);
-    assert.equal(netAttempts([{ body: "factory: attempt", author: { login } }], "Cabeda", "factory: attempt"), 1, login);
+    assert.equal(netAttempts([{ body: "factory: attempt", author: { login } }], "owner", "factory: attempt"), 1, login);
   }
-  for (const login of ["app/convocarados-factory", "convocarados-factory[bot]"]) {
+  for (const login of ["app/mordecai-factory", "mordecai-factory[bot]"]) {
     const lease = { body: "<!-- factory:lease:888:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z", author: { login } };
-    assert.deepEqual(newestLease([lease], new Set(["convocarados-factory[bot]"])), { runId: "888", at: "2026-01-03T11:00:00Z" }, login);
-    assert.equal(netAttempts([{ body: "factory: attempt", author: { login } }], "Cabeda", "factory: attempt"), 1, login);
+    assert.deepEqual(newestLease([lease], new Set(["mordecai-factory[bot]"])), { runId: "888", at: "2026-01-03T11:00:00Z" }, login);
+    assert.equal(netAttempts([{ body: "factory: attempt", author: { login } }], "owner", "factory: attempt"), 1, login);
   }
   // Impostors: bare App slug (registrable human login) never matches.
-  const impostorLease = { body: "<!-- factory:lease:999:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z", author: { login: "convocarados-factory" } };
-  assert.equal(newestLease([impostorLease], new Set(["convocarados-factory[bot]"])), null);
-  assert.equal(netAttempts([{ body: "factory: attempt", author: { login: "convocarados-factory" } }], "Cabeda", "factory: attempt"), 0);
+  const impostorLease = { body: "<!-- factory:lease:999:2026-01-03T11:00:00Z -->", createdAt: "2026-01-03T11:00:00Z", author: { login: "mordecai-factory" } };
+  assert.equal(newestLease([impostorLease], new Set(["mordecai-factory[bot]"])), null);
+  assert.equal(netAttempts([{ body: "factory: attempt", author: { login: "mordecai-factory" } }], "owner", "factory: attempt"), 0);
   assert.equal(latestBlockedBy(
-    [{ body: "<!-- factory:blocked-by:#7 -->", author: "convocarados-factory" }],
-    new Set(["convocarados-factory[bot]"]),
+    [{ body: "<!-- factory:blocked-by:#7 -->", author: "mordecai-factory" }],
+    new Set(["mordecai-factory[bot]"]),
   ), null);
   assert.equal(latestBlockedBy(
-    [{ body: "<!-- factory:blocked-by:#7 -->", author: "app/convocarados-factory" }],
-    new Set(["convocarados-factory[bot]"]),
+    [{ body: "<!-- factory:blocked-by:#7 -->", author: "app/factory" }],
+    new Set(["factory[bot]"]),
   ), 7);
   assert.equal(parseAttempt("<!-- factory:issue-attempt:21:777:1 -->", { login: "visitor" }), null);
   // Unblock ack in bare gh form slices the budget (activeAttempts).
   const spend = (login: string) => ({ body: "factory: attempt", author: { login } });
   const ack = (login: string) => ({ body: "<!-- factory:unblocked:7 -->", author: { login } });
-  assert.equal(netAttempts([spend("github-actions"), ack("github-actions"), spend("github-actions")], "Cabeda", "factory: attempt"), 1);
-  assert.equal(netAttempts([spend("github-actions"), ack("app/mordecai-factory"), spend("github-actions")], "Cabeda", "factory: attempt"), 1);
-  assert.equal(netAttempts([spend("github-actions"), ack("visitor"), spend("github-actions")], "Cabeda", "factory: attempt"), 2);
+  assert.equal(netAttempts([spend("github-actions"), ack("github-actions"), spend("github-actions")], "owner", "factory: attempt"), 1);
+  assert.equal(netAttempts([spend("github-actions"), ack("app/mordecai-factory"), spend("github-actions")], "owner", "factory: attempt"), 1);
+  assert.equal(netAttempts([spend("github-actions"), ack("visitor"), spend("github-actions")], "owner", "factory: attempt"), 2);
 });
 
 test("prior-verdict guard: signed marker exits 0, forged/none exits 1, listing failure exits 2", () => {
@@ -543,7 +545,7 @@ exit 0
 });
 
 test("quota and balance exhaustion are model-unavailable, so the chain can fall back", () => {
-  // Verbatim shape from Convocados run 48041352069 (2026-12-08): the agent died
+  // Verbatim shape from a consumer run: the agent died
   // in seconds on every issue that day instead of switching chain models.
   const exhausted = {
     type: "invalid_request_error",
@@ -565,7 +567,7 @@ test("a missing or crashed handoff cannot open a pull request", () => {
   assert.deepEqual(deliveryPlan(parseStatus(null), change.headRefName, true, true, false), { push: true, openChange: false });
   assert.deepEqual(deliveryPlan(parseStatus("blocked"), change.headRefName, true), { push: true, openChange: false });
   assert.deepEqual(deliveryPlan(parseStatus("blocked"), change.headRefName, false, true, true), { push: false, openChange: false });
-  for (const closing of ["Closes #2173", "Fixed #2173", "Closed: #2173", "Resolve #2173", "Fixes Cabeda/Convocados#2173"]) {
+  for (const closing of ["Closes #2173", "Fixed #2173", "Closed: #2173", "Resolve #2173", "Fixes example/app#2173"]) {
     const sliced = sliceBody(`## Summary\n\n${closing}\n\nBody.\n`, 2173);
     assert.doesNotMatch(sliced, new RegExp(closing.replace("#", "#")));
     assert.match(sliced, /Slice of #2173/);
@@ -580,14 +582,14 @@ test("a crash spends an attempt, duplicate reservations stop, and only the owner
   const limits = { attemptsPerTask: 1, issuesPerDay: 2 };
   const existing = marker(10, 100);
   const next = marker(11, 101).body;
-  assert.equal(issueBudget("21", existing.body, "Cabeda", limits, [existing], [existing]), "Attempt already reserved");
+  assert.equal(issueBudget("21", existing.body, "owner", limits, [existing], [existing]), "Attempt already reserved");
   const comment = { id: 20, user: { login: "guest" }, body: "/factory resume" };
-  assert.equal(issueBudget("21", next, "Cabeda", limits, [existing, comment], [existing]), "Issue attempt budget exhausted");
-  const resume = { ...comment, user: { login: "Cabeda" } };
-  assert.equal(issueBudget("21", next, "Cabeda", limits, [existing, resume], [existing]), null);
-  assert.equal(issueBudget("21", next, "Cabeda", limits, [existing, resume], [existing, marker(12, 102)]),
+  assert.equal(issueBudget("21", next, "owner", limits, [existing, comment], [existing]), "Issue attempt budget exhausted");
+  const resume = { ...comment, user: { login: "owner" } };
+  assert.equal(issueBudget("21", next, "owner", limits, [existing, resume], [existing]), null);
+  assert.equal(issueBudget("21", next, "owner", limits, [existing, resume], [existing, marker(12, 102)]),
     "Daily issue budget exhausted");
-  assert.equal(issueBudget("21", next, "Cabeda", limits, [marker(10, 100, "guest")], []), null);
+  assert.equal(issueBudget("21", next, "owner", limits, [marker(10, 100, "guest")], []), null);
 });
 
 test("repair results are invalidated by a new head, owner decision, run or repository", () => {
@@ -771,7 +773,7 @@ test("patch-id keeps whitespace: an indent-only push cannot inherit an approval"
 });
 
 test("a stranger cannot park or resume a Change with a marker", () => {
-  const writers = new Set(["github-actions[bot]", "Cabeda"]);
+  const writers = new Set(["github-actions[bot]", "owner"]);
   assert.equal(latestBlockedBy([{ body: "<!-- factory:blocked-by:#7 -->", author: "visitor" }], writers), null);
   assert.equal(latestBlockedBy([{ body: "<!-- factory:blocked-by:#7 -->", author: "github-actions[bot]" }], writers), 7);
   // Without a writer set the helper stays useful for plain bodies (tests, logs).
@@ -782,12 +784,12 @@ test("only ledger writers can spend or refund an Attempt", () => {
   const spend = { body: "factory: attempt", author: { login: "github-actions[bot]" } };
   const guestRefund = { body: "factory:attempt-refund", author: { login: "visitor" } };
   const guestSpend = { body: "factory: attempt", author: { login: "visitor" } };
-  assert.equal(netAttempts([spend, guestRefund], "Cabeda", "factory: attempt"), 1);
-  assert.equal(netAttempts([spend, guestSpend, guestRefund], "Cabeda", "factory: attempt"), 1);
+  assert.equal(netAttempts([spend, guestRefund], "owner", "factory: attempt"), 1);
+  assert.equal(netAttempts([spend, guestSpend, guestRefund], "owner", "factory: attempt"), 1);
   const ownRefund = { body: "factory:attempt-refund", author: { login: "github-actions[bot]" } };
-  assert.equal(netAttempts([spend, ownRefund], "Cabeda", "factory: attempt"), 0);
-  assert.equal(refundCount([guestRefund, guestRefund, guestRefund], "Cabeda"), 0);
-  assert.equal(refundCount([ownRefund, guestRefund], "Cabeda"), 1);
+  assert.equal(netAttempts([spend, ownRefund], "owner", "factory: attempt"), 0);
+  assert.equal(refundCount([guestRefund, guestRefund, guestRefund], "owner"), 0);
+  assert.equal(refundCount([ownRefund, guestRefund], "owner"), 1);
 });
 
 test("only a resolved factory Change makes its branch deletable", () => {
@@ -824,8 +826,11 @@ test("runtime materialization is pinned and repair validation runs without crede
     const workflow = read(name);
     assert.doesNotMatch(workflow, /ref: v1\b/, `${name} must not materialize a floating runtime`);
   }
-  assert.match(read("factory-fix-loop.yml"), /ref: \$\{\{ vars\.FACTORY_RUNTIME_SHA \}\}/);
-  assert.match(read("factory-merge.yml"), /ref: \$\{\{ vars\.FACTORY_RUNTIME_SHA \}\}/);
+  // The caller's pin when called (both runtime inputs, or an empty ref the
+  // action refuses), the repository variable otherwise.
+  const pinned = /ref: \$\{\{ \(inputs\.runtime-repository == ''\) == \(inputs\.runtime-ref == ''\) && \(inputs\.runtime-ref \|\| vars\.FACTORY_RUNTIME_SHA\) \|\| '' \}\}/;
+  assert.match(read("factory-fix-loop.yml"), pinned);
+  assert.match(read("factory-merge.yml"), pinned);
   assert.match(read("factory-issue.yml"), /ref: \$\{\{ env\.RUNTIME_SHA \}\}/);
   const loop = read("factory-fix-loop.yml");
   assert.match(loop, /node \.factory-runtime\/scripts\/factory\/round-publication\.ts check-body/);
@@ -858,7 +863,9 @@ test("the reviewer workflow fans out per PR and binds head/outcome per instance"
 
 test("the daily workflow stays behind the pause switch and key masks are not chain-blind", () => {
   const daily = readFileSync(new URL("../.github/workflows/factory-daily.yml", import.meta.url), "utf8");
-  assert.equal((daily.match(/if: vars\.FACTORY_PAUSED == 'false' && vars\.FACTORY_DAILY_ENABLED == 'true' && vars\.FACTORY_AUXILIARY == 'true' && vars\.FACTORY_MODEL != ''/g) ?? []).length, 2);
+  // Direct runs keep both switches; only the generated caller's module flag replaces them.
+  const gate = /if: >-\n {6}vars\.FACTORY_PAUSED == 'false' && vars\.FACTORY_MODEL != '' &&\n {6}\(inputs\.module-enabled == true \|\|\n {7}\(vars\.FACTORY_DAILY_ENABLED == 'true' && vars\.FACTORY_AUXILIARY == 'true'\)\)\n/g;
+  assert.equal((daily.match(gate) ?? []).length, 2);
   // The provider-key mask was removed until a chain-aware helper exists (#65).
   for (const name of ["factory-daily.yml", "factory-fix.yml", "factory-fix-loop.yml", "factory-issue.yml", "factory-janitor.yml", "factory-reviewer.yml", "factory-sweep.yml"]) {
     const workflow = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");

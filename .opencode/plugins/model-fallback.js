@@ -18,7 +18,7 @@ const COOLDOWN_MS = 5 * 60_000;
 const keyOf = (model) => `${model.providerID}/${model.id}`;
 
 function loadChain() {
-  // The shared loader resolves this checkout's factory.yaml (or legacy
+  // The shared loader resolves this checkout's factory.yaml (or
   // factory.json) relative to scripts/factory/ and applies FACTORY_* env
   // overrides on top — the same view every factory script gets.
   try {

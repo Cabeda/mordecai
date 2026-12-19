@@ -1,3 +1,4 @@
+import "./fixtures/scrub-env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -175,7 +176,7 @@ if (args[0] === "issue" && args[1] === "list") {
   } else if (process.env.PARK_OWNER_FAIL && code.includes("loadConfig().owner")) {
     process.exit(1);
   } else {
-    process.stdout.write("Cabeda");
+    process.stdout.write("owner");
   }
 })();
 `, { mode: 0o755 });
@@ -199,7 +200,7 @@ child.on("exit", (code, signal) => { clearTimeout(timer); process.exit(code ?? (
       cwd: dir, encoding: "utf8",
       env: {
         ...process.env, PATH: `${bin}:${process.env.PATH}`,
-        GH_TOKEN: "fixture", GITHUB_REPOSITORY: "owner/repo", GITHUB_REPOSITORY_OWNER: "Cabeda", PR: "11", ROUND_RESULT: "failure",
+        GH_TOKEN: "fixture", GITHUB_REPOSITORY: "owner/repo", GITHUB_REPOSITORY_OWNER: "owner", PR: "11", ROUND_RESULT: "failure",
         HANDOFF_DIR: ".factory-handoff", GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "1",
         PARK_CALLS: calls, PARK_VIEWS: join(dir, "views.count"), PARK_EDITS: join(dir, "edits.count"), PARK_CREATED: join(dir, "created.landed"), PARK_LISTS_AFTER: join(dir, "lists-after.count"),
         PARK_ADMISSION: join(root, "scripts/factory/admission.ts"),
@@ -246,7 +247,7 @@ test("the park shell queues only a pickable blocker and escalates every other st
   const slug = createHash("sha256").update("Fix the E2E test").digest("hex").slice(0, 12);
   const queued = parkCase({ labels: ["ready-for-agent"] });
   assert.match(queued.comment, /\*\*Queued for the factory\.\*\*/);
-  assert.doesNotMatch(queued.comment, /@Cabeda/);
+  assert.doesNotMatch(queued.comment, /@owner/);
   assert.deepEqual(queued.labels, ["factory:blocked"]);
   assert.equal(queued.comment.split("ROUND-REPLY-SENTINEL").length - 1, 1, "the round reply is appended once");
   assert.equal(queued.created, `Fix the E2E test\nDetails\n\n<!-- factory:blocker:${slug} -->\n`);
@@ -266,7 +267,7 @@ test("the park shell queues only a pickable blocker and escalates every other st
   }
 
   const unlabelled = parkCase({ labels: [] });
-  assert.match(unlabelled.comment, /@Cabeda #77 is not in the ready queue/);
+  assert.match(unlabelled.comment, /@owner #77 is not in the ready queue/);
   assert.deepEqual(unlabelled.labels, ["factory:blocked", "needs-human"]);
 
   const reused = parkCase({ labels: ["ready-for-agent"], existingBlocker: 77 });
@@ -342,7 +343,7 @@ test("the park shell retries unreadable labels, then escalates as unknown instea
   assert.deepEqual(waitingDown.labels, ["factory:blocked", "needs-human"]);
 
   const noOwner = parkCase({ labels: [], failOwner: true });
-  assert.match(noOwner.comment, /@Cabeda #77 is not in the ready queue/, "the repository owner is the fallback mention");
+  assert.match(noOwner.comment, /@owner #77 is not in the ready queue/, "the repository owner is the fallback mention");
   assert.match(noOwner.combined, /::warning title=Owner lookup failed::/);
   assert.deepEqual(noOwner.labels, ["factory:blocked", "needs-human"]);
 });
@@ -399,7 +400,7 @@ if (args[0] === "api" && args[1] !== "--method") {
     cwd: root, encoding: "utf8",
     env: {
       ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_GH_CALLS: log, GITHUB_OUTPUT: "",
-      GITHUB_REPOSITORY: "owner/repo", FACTORY_DECISION_TARGET: "59",
+      GITHUB_REPOSITORY: "owner/repo", FACTORY_OWNER: "owner", FACTORY_DECISION_TARGET: "59",
       FACTORY_RUNTIME_SHA: "a".repeat(40), FACTORY_READY_LABEL: overrides.envReadyLabel ?? "",
       FACTORY_BLOCKED_LABEL: overrides.envBlockedLabel ?? "",
     },
@@ -428,7 +429,7 @@ test("an owner resume still clears an escalated park whose blocker is open", (t)
   const resumed = sweep(false, {
     comments: [
       { id: 1, body: "<!-- factory:blocked-by:#174 -->\nParked on an unrelated blocker.", created_at: "2026-01-03T10:00:00Z", user: { login: publisher } },
-      { id: 2, body: "/factory resume", created_at: "2026-01-03T10:02:00Z", user: { login: "Cabeda" } },
+      { id: 2, body: "/factory resume", created_at: "2026-01-03T10:02:00Z", user: { login: "owner" } },
     ],
   });
   t.after(() => rmSync(resumed.dir, { recursive: true, force: true }));
@@ -478,7 +479,7 @@ test("pick targets an owner-resumed open park and a custom-blocked waiting block
   const publisher = "github-actions[bot]";
   const comments = [
     { id: 1, body: "<!-- factory:blocked-by:#174 -->\nParked on an unrelated blocker.", created_at: "2026-01-03T10:00:00Z", user: { login: publisher } },
-    { id: 2, body: "/factory resume", created_at: "2026-01-03T10:02:00Z", user: { login: "Cabeda" } },
+    { id: 2, body: "/factory resume", created_at: "2026-01-03T10:02:00Z", user: { login: "owner" } },
   ];
   const pickedResume = sweep(false, { mode: "pick", comments });
   t.after(() => rmSync(pickedResume.dir, { recursive: true, force: true }));
@@ -621,7 +622,7 @@ if (args.includes("DELETE")) {
     cwd: root, encoding: "utf8",
     env: {
       ...process.env, PATH: `${dir}:${process.env.PATH}`, STATE: statePath, CALLS: callsPath,
-      GITHUB_OUTPUT: "", GITHUB_REPOSITORY: "owner/repo", FACTORY_DECISION_TARGET: "59",
+      GITHUB_OUTPUT: "", GITHUB_REPOSITORY: "owner/repo", FACTORY_OWNER: "owner", FACTORY_DECISION_TARGET: "59",
       FACTORY_RUNTIME_SHA: "a".repeat(40), FACTORY_READY_LABEL: "", FACTORY_BLOCKED_LABEL: "",
     },
   });
@@ -701,7 +702,7 @@ if (args.includes("DELETE")) {
     cwd: root, encoding: "utf8",
     env: {
       ...process.env, PATH: `${dir}:${process.env.PATH}`, STATE: statePath, CALLS: callsPath,
-      GITHUB_OUTPUT: "", GITHUB_REPOSITORY: "owner/repo", FACTORY_DECISION_TARGET: "59",
+      GITHUB_OUTPUT: "", GITHUB_REPOSITORY: "owner/repo", FACTORY_OWNER: "owner", FACTORY_DECISION_TARGET: "59",
       FACTORY_RUNTIME_SHA: "a".repeat(40), FACTORY_READY_LABEL: "", FACTORY_BLOCKED_LABEL: "",
     },
   });

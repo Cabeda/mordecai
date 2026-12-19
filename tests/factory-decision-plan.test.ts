@@ -1,3 +1,4 @@
+import "./fixtures/scrub-env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -20,8 +21,8 @@ import { failureFingerprint, technicalBlockNotice } from "../scripts/factory/blo
 import { signOwnerMergeNotice } from "../scripts/factory/owner-merge.ts";
 import { loadConfig, roleLogin } from "../scripts/factory/config.mjs";
 
-const owner = loadConfig().owner;
-const writer = "convocarados-factory[bot]";
+const owner = loadConfig(undefined, { FACTORY_OWNER: "owner" }).owner;
+const writer = "factory[bot]";
 const janitor = roleLogin("janitor");
 const repairer = roleLogin("repairer");
 const merger = roleLogin("merger");
@@ -453,7 +454,7 @@ process.exit(1);
 `, { mode: 0o700 });
   const result = spawnSync(process.execPath, ["scripts/factory/decisions.ts", "--complete"], {
     cwd: root, encoding: "utf8",
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, GITHUB_REPOSITORY: "owner/repo",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, GITHUB_REPOSITORY: "owner/repo", FACTORY_OWNER: "owner",
       FACTORY_DECISION_TARGET: "59", GITHUB_OUTPUT: "", FACTORY_RUNTIME_SHA: "a".repeat(40),
       FACTORY_READY_LABEL: "", FACTORY_BLOCKED_LABEL: "" },
   });
@@ -475,7 +476,7 @@ fs.appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
 if (args[0] === "issue" || args[0] === "label" || args.includes("DELETE")) process.exit(0);
 const endpoint = args[1] ?? "";
 if (endpoint.includes("/pulls/")) { process.stderr.write("pulls failure\\n"); process.exit(1); }
-if (endpoint.includes("/comments?")) { console.log(JSON.stringify([[{ id: 1, body: "<!-- factory:blocked-by:#44 -->", user: { login: "convocarados-factory[bot]" }, created_at: "2026-01-03T09:59:58Z" }]])); process.exit(0); }
+if (endpoint.includes("/comments?")) { console.log(JSON.stringify([[{ id: 1, body: "<!-- factory:blocked-by:#44 -->", user: { login: "mordecai-factory[bot]" }, created_at: "2026-01-03T09:59:58Z" }]])); process.exit(0); }
 if (endpoint.includes("/events?")) { console.log(JSON.stringify([[{ id: 501, event: "labeled", label: { name: "needs-human" }, created_at: "2026-01-03T10:00:00Z" }]])); process.exit(0); }
 if (endpoint.endsWith("/issues/59")) { console.log(JSON.stringify([[{ number: 59, state: "open", pull_request: {}, labels: [{ name: "factory:blocked" }, { name: "needs-human" }] }]])); process.exit(0); }
 if (endpoint.endsWith("/issues/44")) { console.log(JSON.stringify([[{ number: 44, state: "closed", labels: [] }]])); process.exit(0); }
@@ -483,7 +484,7 @@ process.stderr.write("unexpected: " + args.join(" ") + "\\n"); process.exit(1);
 `, { mode: 0o700 });
   const result = spawnSync(process.execPath, ["scripts/factory/decisions.ts"], {
     cwd: root, encoding: "utf8",
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, GITHUB_REPOSITORY: "owner/repo",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, GITHUB_REPOSITORY: "owner/repo", FACTORY_OWNER: "owner",
       FACTORY_DECISION_TARGET: "59", GITHUB_OUTPUT: "", FACTORY_RUNTIME_SHA: "a".repeat(40),
       FACTORY_READY_LABEL: "", FACTORY_BLOCKED_LABEL: "" },
   });
@@ -512,7 +513,7 @@ process.stderr.write("unexpected: " + args.join(" ") + "\\n"); process.exit(1);
 `, { mode: 0o700 });
   const run = (extra: string[]) => spawnSync(process.execPath, ["scripts/factory/decisions.ts", ...extra], {
     cwd: root, encoding: "utf8",
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, GITHUB_REPOSITORY: "owner/repo",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, GITHUB_REPOSITORY: "owner/repo", FACTORY_OWNER: "owner",
       FACTORY_DECISION_TARGET: "59", GITHUB_OUTPUT: "", FACTORY_RUNTIME_SHA: "a".repeat(40),
       FACTORY_READY_LABEL: "", FACTORY_BLOCKED_LABEL: "" },
   });

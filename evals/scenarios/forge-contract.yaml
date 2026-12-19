@@ -1,0 +1,6 @@
+# Every forge adapter answers the same contract scenarios the same way
+# (tests/forge-contract.ts). The memory forge is the reference.
+id: forge-contract
+title: The forge adapters agree on the contract
+forges: [memory, github, gitlab]
+tiers: [contract]

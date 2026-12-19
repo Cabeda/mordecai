@@ -4,19 +4,19 @@ import { triageMode } from "../scripts/factory/config.mjs";
 import { TRIAGE_DECISION, TRIAGE_READY, triageAction } from "../scripts/factory/triage.ts";
 import { isFactoryCommand } from "../scripts/factory/verdict-ledger.ts";
 
-const owner = "Cabeda";
-const publishers = [owner, "convocados-factory[bot]"];
+const owner = "owner";
+const publishers = [owner, "factory-app[bot]"];
 const ready = "ready-for-agent";
 const blocked = "factory:blocked";
-const assessed = (body: string) => ({ author: "convocados-factory[bot]", body });
+const assessed = (body: string) => ({ author: "factory-app[bot]", body });
 const byOwner = (body: string) => ({ author: owner, body });
 const decide = (mode: "off" | "advise" | "handle", labels: string[], comments: Array<{ author: string; body: string }>) =>
   triageAction(mode, { labels: labels.map(name => ({ name })) }, comments, owner, publishers, ready, blocked);
 
-test("triageMode defaults off, maps legacy promoteIssues to handle, rejects junk", () => {
+test("triageMode defaults off and rejects junk", () => {
   assert.equal(triageMode({ autonomy: {} }), "off");
-  assert.equal(triageMode({ autonomy: { promoteIssues: true } }), "handle");
-  assert.equal(triageMode({ autonomy: { promoteIssues: true, triageMode: "advise" } }), "advise");
+  assert.equal(triageMode({ autonomy: { triageMode: "advise" } }), "advise");
+  assert.equal(triageMode({ autonomy: { triageMode: "handle" } }), "handle");
   assert.equal(triageMode({ autonomy: { triageMode: "off" } }), "off");
   assert.throws(() => triageMode({ autonomy: { triageMode: "yolo" } }), /triageMode/);
 });

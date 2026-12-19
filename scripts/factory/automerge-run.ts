@@ -10,9 +10,11 @@
  *   DRY_RUN=true node scripts/factory/automerge-run.ts  # report only
  */
 import { execFileSync } from "node:child_process";
-import { authorFacts, decideAutomerge, explain, REQUIRED_CHECKS, type Check, type GhAuthor, type PullRequestFacts } from "./automerge-eligibility.ts";
+import { loadConfig } from "./config.mjs";
+import { authorFacts, decideAutomerge, explain, requiredChecksFor, type Check, type GhAuthor, type PullRequestFacts } from "./automerge-eligibility.ts";
+import { requireRepository } from "./repository.mjs";
 
-const REPO = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+const REPO = requireRepository();
 const DRY_RUN = process.env.DRY_RUN === "true";
 
 interface RawPr {
@@ -70,7 +72,21 @@ function commitsBehind(base: string, head: string): number {
   return Number.isNaN(n) ? Number.MAX_SAFE_INTEGER : n;
 }
 
-async function collectFacts(pr: RawPr): Promise<PullRequestFacts> {
+/**
+ * The delivery module's configured required checks, read once per run. A
+ * configuration that cannot be read must not crash the run with a stack trace:
+ * it holds every bump, with the reason printed, and the run exits 1.
+ */
+function configuredRequiredChecks(): { checks: string[] } | { unreadable: string } {
+  try {
+    // Additive to the built-in list.
+    return { checks: loadConfig().modules?.delivery?.requiredChecks ?? [] };
+  } catch (error) {
+    return { unreadable: `factory.yaml could not be read: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+async function collectFacts(pr: RawPr, requiredChecks: string[]): Promise<PullRequestFacts> {
   const runs = ghJson<{ check_runs: Array<{ name: string; conclusion: string | null }> }>([
     "api",
     `repos/${REPO}/commits/${pr.headRefName}/check-runs?per_page=100`,
@@ -88,6 +104,7 @@ async function collectFacts(pr: RawPr): Promise<PullRequestFacts> {
     commitsBehindBase: commitsBehind(pr.baseRefName, pr.headRefName),
     labels: pr.labels.map((l) => l.name),
     checks,
+    requiredChecks,
   };
 }
 
@@ -116,7 +133,7 @@ async function arm(pr: PullRequestFacts): Promise<boolean> {
         "- author is Dependabot (`app/dependabot` in `gh`, `dependabot[bot]` in the API)",
         "- base is `main`, not a draft, no conflicts, mergeability computed",
         "- not behind `main` (a green run on a stale base proves nothing about it)",
-        `- ${REQUIRED_CHECKS.map((c) => `\`${c}\``).join(", ")} all \`success\` on this head`,
+        `- ${requiredChecksFor(pr.requiredChecks).map((c) => `\`${c}\``).join(", ")} all \`success\` on this head`,
         "- no `factory:blocked` label",
         "",
         "</details>",
@@ -135,7 +152,7 @@ async function arm(pr: PullRequestFacts): Promise<boolean> {
   return armed.ok;
 }
 
-async function main(): Promise<void> {
+async function main(): Promise<number> {
   const prs = ghJson<RawPr[]>([
     "pr",
     "list",
@@ -151,12 +168,21 @@ async function main(): Promise<void> {
 
   if (prs.length === 0) {
     console.log("No open PRs.");
-    return;
+    return 0;
+  }
+
+  const configured = configuredRequiredChecks();
+  if ("unreadable" in configured) {
+    for (const raw of prs) console.log(`#${raw.number} (${raw.headRefName}) — not eligible: ${configured.unreadable} (held)`);
+    console.error(configured.unreadable);
+    // Exit 1 on purpose: a red run is the signal that no bump is being armed because the owner's
+    // configuration is broken. A green run that quietly held everything would hide it.
+    return 1;
   }
 
   let armed = 0;
   for (const raw of prs) {
-    const facts = await collectFacts(raw);
+    const facts = await collectFacts(raw, configured.checks);
     const verdict = decideAutomerge(facts);
     console.log(explain(facts, verdict));
 
@@ -171,6 +197,7 @@ async function main(): Promise<void> {
   }
 
   console.log(DRY_RUN ? "Dry run: nothing armed." : `Armed auto-merge on ${armed} PR(s).`);
+  return 0;
 }
 
-await main();
+process.exitCode = await main();

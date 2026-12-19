@@ -261,17 +261,20 @@ print(f"{head}.{body}.{b64(sig)}", end="")
   count=$(gh api /app/installations --jq '.installations | length' -H "Authorization: Bearer $jwt" 2>/dev/null)
   if [[ "$count" == "0" ]]; then
     warn "the App is NOT installed on any account, so CI cannot mint a token yet."
-    warn "  open https://github.com/settings/apps/$slug → Install App → Convocados"
+    warn "  open https://github.com/settings/apps/$slug → Install App → this repository"
   else
     note "installed on $count account(s)"
   fi
 }
 
 # ── 2 ───────────────────────────────────────────────────────────────────────
-stage "Create the convoyados-factory App"
-say "Our own App, not the opencode App: ADR 0048 keeps the blast radius ours to audit."
+stage "Create the factory App"
+REPO_SLUG="${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)}"
+REPO_NAME="${REPO_SLUG#*/}"
+REPO_URL="https://github.com/${REPO_SLUG:-OWNER/REPOSITORY}"
+say "Its own App, separate from any other App: the factory's blast radius stays yours to audit."
 warn "GitHub never lets a PR author approve their own PR, so the factory must NOT"
-warn "push as @Cabeda — it would permanently block its own Changes."
+warn "push as your own account: it would permanently block its own Changes."
 open_url "https://github.com/settings/apps/new"
 # These are printed one per line, with no bullet, so a copy lands clean. The
 # previous version wrapped them inside a numbered step, and GitHub rejected the
@@ -279,19 +282,19 @@ open_url "https://github.com/settings/apps/new"
 copy_value() { printf '      %s\n' "$1"; }
 
 step "App name — copy exactly:"
-copy_value "convocados-factory"
+copy_value "${REPO_NAME:-repository}-factory"
 step "Homepage URL — copy exactly, nothing else on the line:"
-copy_value "https://github.com/Cabeda/Convocados"
+copy_value "$REPO_URL"
 step "Callback URL — copy exactly, nothing else on the line:"
-copy_value "https://github.com/Cabeda/Convocados"
+copy_value "$REPO_URL"
 step "Webhook URL is mandatory in GitHub's form. Put the same value: it is inert,"
 step "  because no events are subscribed and the factory polls instead."
-copy_value "https://github.com/Cabeda/Convocados"
+copy_value "$REPO_URL"
 step "Repository permissions: Contents = Read & write, Pull requests = Read & write,"
 step "  Issues = Read & write, Metadata = Read-only. Everything else = No access."
 warn "Do NOT grant: Workflows, Administration, Secrets, Pages, or Merge queues."
-step "Where is the app installed? → Only on selected repositories → type_convocados"
-pause "Press Enter once the App exists and is installed on Cabeda/Convocados."
+step "Where is the app installed? → Only on selected repositories → ${REPO_NAME:-this repository}"
+pause "Press Enter once the App exists and is installed on ${REPO_SLUG:-this repository}."
 
 # ── 3 ───────────────────────────────────────────────────────────────────────
 stage "App id and private key"

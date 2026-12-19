@@ -1,3 +1,4 @@
+import "./fixtures/scrub-env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -5,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { RELEASED_AT, leaseMarker, liveLeaseAt } from "../scripts/factory/admission.ts";
+import { SLUG } from "./fixtures/slug.ts";
 
 const root = new URL("..", import.meta.url).pathname;
 const workflow = readFileSync(join(root, ".github/workflows/factory-issue.yml"), "utf8");
@@ -185,7 +187,7 @@ exit 0
         PATH: `${bin}:${process.env.PATH}`,
         FIXTURE_ISSUES: file, CALLS: calls, GITHUB_OUTPUT: output,
         GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: attempt,
-        GITHUB_REPOSITORY: "Cabeda/mordecai", ISSUE_NUMBER: "57",
+        GITHUB_REPOSITORY: `${SLUG}`, ISSUE_NUMBER: "57",
       },
     });
     return { ...result, output: readFileSync(output, "utf8") };

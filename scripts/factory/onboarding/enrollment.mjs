@@ -4,17 +4,49 @@ import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DELIVERY_LABELS, setupProblems } from "../doctor.mjs";
-import { applyFactoryEnvOverrides } from "../config.mjs";
+import { BOOTSTRAP_SECRETS, DELIVERY_LABELS, FACTORY_ENVIRONMENTS, bootstrapInstall, bootstrapMigrationSteps,
+  moduleProblems } from "../doctor.mjs";
+import { loadConfig } from "../config.mjs";
 import { parseSimpleYaml } from "../factory-yaml.mjs";
-import { appApi, appJwt, installationProblems, installUrl } from "./github-app.mjs";
+import { APP_PERMISSIONS, GitHubUnreachableError, appApi, appJwt, installationProblems, installationWarnings, installUrl } from "./github-app.mjs";
 
 const runtime = fileURLToPath(new URL("../../../", import.meta.url));
-const sha = /^[a-f0-9]{40}$/;
 const branchName = "codex/mordecai-enrollment";
-const factoryEnvironments = ["factory-publish", "factory-model"];
-const scopedSecrets = ["FACTORY_APP_KEY", "FACTORY_IDENTITIES", "FACTORY_REVIEW_KEY",
-  "OPENCODE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"];
+const factoryEnvironments = FACTORY_ENVIRONMENTS;
+const scopedSecrets = BOOTSTRAP_SECRETS;
+const doctorFile = fileURLToPath(new URL("../doctor.mjs", import.meta.url));
+
+/** gh's own wording when no account is signed in (or the token is rejected). */
+const AUTH_FAILURE = /auth login|not logged in|not signed in|authentication (?:required|failed)|HTTP 401|bad credentials|requires authentication/i;
+
+export function isAuthFailure(text) {
+  return AUTH_FAILURE.test(String(text ?? ""));
+}
+
+/** The one message every command prints when gh cannot act for the user. `repo` may be unknown. */
+export function authMessage(repo, raw) {
+  const said = String(raw ?? "").replace(/\s+/g, " ").trim();
+  return `gh is not signed in. Run \`gh auth login\` as an administrator of ${repo ?? "the repository"}, then run this command again.` +
+    (said ? `\ngh said: ${said}` : "");
+}
+
+/** gh is not signed in. Raised by the gh runner for any call, whatever it was doing. */
+export class GhAuthError extends Error {
+  constructor(repo, raw) {
+    super(authMessage(repo, raw));
+    this.name = "GhAuthError";
+    this.repo = repo;
+    this.raw = raw;
+  }
+}
+
+/** The OWNER/REPO a gh call is about, when its arguments say so. */
+function repoOf(args) {
+  const flag = args.indexOf("--repo");
+  if (flag >= 0 && /^[\w-]+\/[\w.-]+$/.test(args[flag + 1] ?? "")) return args[flag + 1];
+  if (args[0] === "repo" && args[1] === "clone" && /^[\w-]+\/[\w.-]+$/.test(args[2] ?? "")) return args[2];
+  return args.map((arg) => /^repos\/([\w-]+\/[\w.-]+)/.exec(arg)?.[1]).find(Boolean);
+}
 
 export function gh(args, input) {
   try {
@@ -23,23 +55,26 @@ export function gh(args, input) {
       env: { ...process.env, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1" },
     }).trim();
   } catch (error) {
-    if (args[0] === "secret") throw new Error(`GitHub rejected secret operation for ${args[2] ?? "the requested scope"}`);
     const detail = error.stderr?.toString("utf8").trim();
+    // Not signed in is the same problem on every call, so say it the same way.
+    // Secret operations never echo gh's text, which could sit next to a value.
+    if (isAuthFailure(detail)) throw new GhAuthError(repoOf(args), args[0] === "secret" ? undefined : detail);
+    if (args[0] === "secret") throw new Error(`GitHub rejected secret operation for ${args[2] ?? "the requested scope"}`);
     throw new Error(`gh ${args[0]} failed${detail ? `: ${detail}` : ""}`);
   }
 }
 
-function api(path, method = "GET", data) {
+export function api(path, method = "GET", data) {
   const args = ["api", "-H", "X-GitHub-Api-Version: 2026-03-10", "--method", method, path];
   const result = gh(data ? [...args, "--input", "-"] : args, data ? JSON.stringify(data) : undefined);
   return result ? JSON.parse(result) : null;
 }
 
-function paged(path) {
+export function paged(path) {
   return JSON.parse(gh(["api", "--paginate", "--slurp", path])).flat();
 }
 
-function repoPath(repo, path) {
+export function repoPath(repo, path) {
   return `repos/${repo}/${path}`;
 }
 
@@ -59,7 +94,7 @@ export function providerSecret(model) {
   throw new Error("Choose a supported provider/model for the initial delivery");
 }
 
-function git(cwd, args) {
+export function git(cwd, args) {
   try {
     return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   } catch (error) {
@@ -214,7 +249,7 @@ export function rulesMatch(expected, existing) {
   return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
 }
 
-function ensureRules(repo, ownerId, appId, apply) {
+export function ensureRules(repo, ownerId, appId, apply) {
   const list = paged(repoPath(repo, "rulesets?per_page=100"));
   for (const expected of branchRules(ownerId, appId)) {
     const matches = list.filter((rule) => rule.name === expected.name && rule.source_type === "Repository" &&
@@ -232,20 +267,21 @@ function ensureRules(repo, ownerId, appId, apply) {
   }
 }
 
-function environmentPolicies(repo, env) {
+export function environmentPolicies(repo, env) {
   const endpoint = repoPath(repo, `environments/${env}`);
   const settings = api(endpoint);
   const policies = api(`${endpoint}/deployment-branch-policies`).branch_policies;
   return { settings, policies };
 }
 
-export function environmentIsMainOnly({ settings, policies }) {
+export function environmentIsMainOnly({ settings, policies }, branch = "main") {
   return settings.deployment_branch_policy?.custom_branch_policies === true &&
     settings.deployment_branch_policy?.protected_branches === false &&
-    policies.length === 1 && policies[0].name === "main" && policies[0].type === "branch";
+    policies.length === 1 && policies[0].name === branch && policies[0].type === "branch";
 }
 
-function ensureEnvironment(repo, env) {
+/** Creates the environment limited to `branch` (the default branch), or verifies an existing one. */
+export function ensureEnvironment(repo, env, branch = "main") {
   const endpoint = repoPath(repo, `environments/${env}`);
   let settings;
   try { settings = api(endpoint); }
@@ -256,31 +292,34 @@ function ensureEnvironment(repo, env) {
   const policy = settings.deployment_branch_policy;
   if (policy?.custom_branch_policies === true && policy.protected_branches === false) {
     const { branch_policies } = api(`${endpoint}/deployment-branch-policies`);
-    if (branch_policies.length === 0) api(`${endpoint}/deployment-branch-policies`, "POST", { name: "main", type: "branch" });
+    if (branch_policies.length === 0) api(`${endpoint}/deployment-branch-policies`, "POST", { name: branch, type: "branch" });
   }
-  if (!environmentIsMainOnly(environmentPolicies(repo, env))) {
-    throw new Error(`${repo}/${env} must allow only the main branch`);
+  if (!environmentIsMainOnly(environmentPolicies(repo, env), branch)) {
+    throw new Error(`${repo}/${env} must allow only the ${branch} branch`);
   }
 }
 
-function secretRecords(repo, env) {
+export function secretRecords(repo, env) {
   const args = ["secret", "list", "--repo", repo, "--app", "actions", "--json", "name,updatedAt"];
   return JSON.parse(gh(env ? [...args, "--env", env] : args));
 }
 
-function secrets(repo, env) {
+export function secrets(repo, env) {
   return new Set(secretRecords(repo, env).map(({ name }) => name));
 }
 
-function putSecret(repo, name, env, value) {
-  if (!secrets(repo, env).has(name)) gh(["secret", "set", name, "--repo", repo, "--env", env], value);
+/** Sets an environment secret unless it exists; the value travels on stdin only. Returns whether it was set. */
+export function putSecret(repo, name, env, value) {
+  if (secrets(repo, env).has(name)) return false;
+  gh(["secret", "set", name, "--repo", repo, "--env", env], typeof value === "function" ? value() : value);
+  return true;
 }
 
-function variableRecords(repo) {
+export function variableRecords(repo) {
   return JSON.parse(gh(["variable", "list", "--repo", repo, "--json", "name,value,updatedAt"]));
 }
 
-function variables(repo) {
+export function variables(repo) {
   return Object.fromEntries(variableRecords(repo).map(({ name, value }) => [name, value]));
 }
 
@@ -292,7 +331,7 @@ export function setupIsFresh(startedAt, settings) {
   });
 }
 
-function setVariable(repo, name, value) {
+export function setVariable(repo, name, value) {
   gh(["variable", "set", name, "--repo", repo, "--body", value]);
 }
 
@@ -316,22 +355,31 @@ function applyReviewPolicy(repo, apply) {
       stdio: ["ignore", "pipe", "pipe"] });
 }
 
-function ensureLabels(repo) {
+export function ensureLabels(repo) {
   const labels = new Set(paged(repoPath(repo, "labels?per_page=100")).map(({ name }) => name));
   for (const name of DELIVERY_LABELS) if (!labels.has(name)) {
     api(repoPath(repo, "labels"), "POST", { name, color: "4670a8" });
   }
 }
 
-export async function enrollmentApp(repo, id, key) {
+/**
+ * Verifies the App and its installation. `required` is the permission set the
+ * enabled modules need (default: every permission Mordecai ever requests); extras go to `warn`.
+ */
+export async function enrollmentApp(repo, id, key, required = APP_PERMISSIONS, warn = console.warn) {
   const jwt = appJwt(id, key);
   const app = await appApi("app", jwt);
   if (app.id !== Number(id)) throw new Error("The private key did not resolve to the selected App");
   let installation;
   try { installation = await appApi(repoPath(repo, "installation"), jwt); }
-  catch (error) { throw new Error(`Select ${repo} on ${installUrl(app.slug)}. ${error.message}`); }
-  const problems = installationProblems(app, installation, repo);
+  catch (error) {
+    // No answer at all says nothing about the installation.
+    if (error instanceof GitHubUnreachableError) throw error;
+    throw new Error(`Select ${repo} on ${installUrl(app.slug)}. ${error.message}`);
+  }
+  const problems = installationProblems(app, installation, repo, required);
   if (problems.length) throw new Error(problems.join("\n"));
+  for (const warning of installationWarnings(app, installation, required)) warn(warning);
   return app;
 }
 
@@ -370,41 +418,119 @@ export function enroll(repo, { app, appKey, model, modelKey }) {
   return { repo, paused: true, ...scoped };
 }
 
-export function doctor(repo) {
-  repositoryInfo(repo);
-  if (!readyForEnrollment(defaultTree(repo))) throw new Error(`${repo} has no merged bootstrap`);
-  const vars = variables(repo);
-  const owner = api("user");
-  if (!vars.FACTORY_RUNTIME_SHA || !sha.test(vars.FACTORY_RUNTIME_SHA) ||
-      !/^\d+$/.test(vars.FACTORY_APP_ID ?? "") || !vars.FACTORY_APP_SLUG || vars.FACTORY_OWNER !== owner.login ||
-      vars.FACTORY_AUTOMERGE === "true" || vars.FACTORY_AUXILIARY === "true") {
-    throw new Error("Enrollment variables are missing or unsafe for the pilot");
+export function fileContent(repo, path, ref) {
+  try {
+    const file = api(repoPath(repo, `contents/${path}?ref=${encodeURIComponent(ref)}`));
+    return file?.encoding === "base64" && typeof file.content === "string"
+      ? Buffer.from(file.content, "base64").toString("utf8") : null;
+  } catch (error) {
+    if (/HTTP 404\b/.test(error.message)) return null;
+    throw error;
   }
-  const comparison = api(repoPath(repo, `compare/${vars.FACTORY_RUNTIME_SHA}...main`));
-  if (!["identical", "ahead"].includes(comparison.status)) throw new Error("The pinned runtime must be on main");
+}
+
+/** What `bootstrap.sh` leaves behind (repository secrets, a `Factory` ruleset), or null. */
+export function bootstrapFindings(repo) {
+  const rulesets = paged(repoPath(repo, "rulesets?per_page=100")).map(({ name }) => name);
+  return bootstrapInstall({ repoSecrets: secrets(repo), rulesets });
+}
+
+/** The permissions an App installation grants this repository; needs the App's own key. */
+export async function installationPermissionsFor(repo, id, key) {
+  const installation = await appApi(repoPath(repo, "installation"), appJwt(id, key));
+  return installation.permissions ?? null;
+}
+
+function moduleSnapshot(repo, branch, vars, config, directory, installationPermissions) {
+  const environments = {};
+  const scoped = {};
   for (const env of factoryEnvironments) {
-    if (!environmentIsMainOnly(environmentPolicies(repo, env))) throw new Error(`${env} must allow only main`);
+    try {
+      environments[env] = { exists: true, mainOnly: environmentIsMainOnly(environmentPolicies(repo, env), branch) };
+      scoped[env] = [...secrets(repo, env)];
+    } catch (error) {
+      if (!/HTTP 404\b/.test(error.message)) throw error;
+      environments[env] = { exists: false, mainOnly: false };
+    }
   }
-  const { publish, model } = assertSecretScopes(repo);
-  if (!publish.has("FACTORY_APP_KEY") || !publish.has("FACTORY_REVIEW_KEY") || !model.has(providerSecret(vars.FACTORY_MODEL))) {
-    throw new Error("Required credentials are missing from the protected environments");
+  let modelSecret = null;
+  try { modelSecret = providerSecret(vars.FACTORY_MODEL ?? ""); } catch { /* reported as unsupported */ }
+  // The sync check reads the generated file and factory.yaml from a scratch copy of the default branch.
+  let workflowProblems;
+  const workflow = fileContent(repo, ".github/workflows/mordecai.yml", branch);
+  if (workflow !== null) {
+    mkdirSync(join(directory, ".github/workflows"), { recursive: true });
+    writeFileSync(join(directory, ".github/workflows/mordecai.yml"), workflow);
   }
-  ensureRules(repo, owner.id, Number(vars.FACTORY_APP_ID), false);
-  const pinned = api(repoPath(repo, `contents/factory.yaml?ref=${vars.FACTORY_RUNTIME_SHA}`));
-  if (pinned.encoding !== "base64" || typeof pinned.content !== "string") {
-    throw new Error("The runtime pin does not contain a readable factory policy");
+  try {
+    workflowProblems = JSON.parse(execFileSync(process.execPath, [doctorFile, "workflow-check", directory, JSON.stringify(vars)],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+  } catch (error) {
+    workflowProblems = [`Cannot check the generated workflow: ${error.stderr?.toString("utf8").trim() || error.message}`];
   }
-  const config = applyFactoryEnvOverrides(parseSimpleYaml(Buffer.from(pinned.content, "base64").toString("utf8")), vars);
-  const problems = setupProblems(config, api(repoPath(repo, "rules/branches/main")), vars.FACTORY_APP_ID);
-  if (problems.length) throw new Error(problems.join("\n"));
-  const policyFile = join(runtime, "scripts/factory/actions-policy.mjs");
-  const policy = JSON.parse(execFileSync(process.execPath, [policyFile], { cwd: runtime,
-    env: { ...process.env, GH_HOST: "github.com", GITHUB_REPOSITORY: repo }, encoding: "utf8" }));
-  if (policy.action !== "unchanged") throw new Error("Apply the trusted review event policy");
-  return vars;
+  const snapshot = { installationPermissions, environments, secrets: scoped, modelSecret, variables: vars, workflowProblems };
+  if (config.modules.delivery.enabled) {
+    snapshot.labels = paged(repoPath(repo, "labels?per_page=100")).map(({ name }) => name);
+    snapshot.rules = api(repoPath(repo, `rules/branches/${encodeURIComponent(branch)}`));
+    snapshot.gateScript = fileContent(repo, "scripts/factory/gate.sh", branch) !== null;
+  }
+  return snapshot;
+}
+
+/**
+ * Module-aware check: only what the enabled modules need. Returns the repository variables.
+ */
+function moduleDoctor(repo, branch, raw, vars, { installationPermissions } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "mordecai-doctor-"));
+  try {
+    writeFileSync(join(directory, "factory.yaml"), raw);
+    const config = loadConfig(directory, vars);
+    const snapshot = moduleSnapshot(repo, branch, vars, config, directory, installationPermissions);
+    const { problems, warnings } = moduleProblems(config, snapshot);
+    for (const warning of warnings) console.warn(warning);
+    if (problems.length) throw new Error(problems.join("\n"));
+    return vars;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** The branch `mordecai init` opens its adoption pull request from. */
+export const ADOPTION_BRANCH = "mordecai/adopt";
+
+/** The open adoption pull request, or null (also when gh cannot say: the hint is best effort). */
+function openAdoptionUrl(repo) {
+  try {
+    return JSON.parse(gh(["pr", "list", "--repo", repo, "--state", "open", "--head", ADOPTION_BRANCH, "--json", "url"]))[0]?.url ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function doctor(repo, { installationPermissions } = {}) {
+  if (!/^[\w-]+\/[\w.-]+$/.test(repo)) throw new Error("Specify each repository as OWNER/REPO");
+  const info = api(`repos/${repo}`);
+  if (!info.permissions?.admin || info.archived) {
+    throw new Error(`${repo} requires an owner-authenticated gh session and an active repository`);
+  }
+  const found = bootstrapFindings(repo);
+  if (found) throw new Error(bootstrapMigrationSteps(found, repo).join("\n"));
+  const raw = fileContent(repo, "factory.yaml", info.default_branch);
+  if (raw === null) {
+    const url = openAdoptionUrl(repo);
+    throw new Error(`factory.yaml is not on ${info.default_branch}. Merge the adoption pull request${url ? ` (${url})` : ""} or run ` +
+      `mordecai init --module <m> --repo ${repo} --sha <commit> --runtime PATH`);
+  }
+  const parsed = parseSimpleYaml(raw);
+  if (parsed?.version !== 1) {
+    throw new Error(`factory.yaml on ${info.default_branch} has no \`version: 1\` line; this release reads only version 1 (docs/reference/factory-yaml.md)`);
+  }
+  return moduleDoctor(repo, info.default_branch, raw, variables(repo), { installationPermissions });
 }
 
 export function startSetupCheck(repo) {
+  // factory-setup.yml is not a module job, so it is never routed through the
+  // generated caller (scripts/factory/dispatch.mjs): dispatched by its own name.
   return gh(["workflow", "run", "factory-setup.yml", "--repo", repo, "--ref", "main"]);
 }
 

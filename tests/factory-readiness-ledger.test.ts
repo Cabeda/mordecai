@@ -1,3 +1,4 @@
+import "./fixtures/scrub-env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -8,11 +9,12 @@ import {
   buildReadinessLedger, classifyAdmissionReason, renderRecords,
   type IssueLedgerInput,
 } from "../scripts/factory/readiness-ledger.ts";
+import { SLUG } from "./fixtures/slug.ts";
 
-const owner = "Cabeda";
+const owner = "owner";
 const labeled = (at: string, actor = owner) => ({ event: "labeled" as const, label: "ready-for-agent", actor, at });
 const base = (over: Partial<IssueLedgerInput>): IssueLedgerInput => ({
-  repository: "Cabeda/mordecai", issue: 16, owner, timeline: [labeled("2026-12-11T00:00:00Z")], ...over,
+  repository: `${SLUG}`, issue: 16, owner, timeline: [labeled("2026-12-11T00:00:00Z")], ...over,
 });
 
 test("replay #16-like: an admitted run with a real work job is the only delivery shape", () => {
@@ -138,7 +140,7 @@ test("CLI --input builds the same ledger JSON offline", () => {
     const file = path.join(root, "input.json");
     writeFileSync(file, JSON.stringify({
       inputs: [{
-        repository: "Cabeda/mordecai", issue: 56, owner,
+        repository: `${SLUG}`, issue: 56, owner,
         timeline: [labeled("2026-12-11T00:00:00Z")],
         decisions: [{ runId: "48857109891", attempt: "1", at: "2026-12-11T01:00:00Z", reason: "Daily issue budget exhausted", workJob: "skipped" }],
       }],
@@ -162,7 +164,7 @@ test("CLI gh mode authorizes by the configured owner, not by flag position", () 
     mkdirSync(bin, { recursive: true });
     writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env bash
 case "$*" in
-  *"issues/16/events"*) printf '%s' '[[{"event":"labeled","label":{"name":"ready-for-agent"},"actor":{"login":"Cabeda"},"created_at":"2026-12-11T00:22:12Z"}]]' ;;
+  *"issues/16/events"*) printf '%s' '[[{"event":"labeled","label":{"name":"ready-for-agent"},"actor":{"login":"owner"},"created_at":"2026-12-11T00:22:12Z"}]]' ;;
   *"issues/16/comments"*) printf '%s' '[[]]' ;;
   *"pr list"*) printf '%s' '[{"number":33,"headRefName":"factory/16-x","headRefOid":"dddd","createdAt":"2026-12-11T00:25:21Z"}]' ;;
 esac
@@ -170,10 +172,10 @@ exit 0
 `, { mode: 0o755 });
     chmodSync(path.join(bin, "gh"), 0o755);
     const script = new URL("../scripts/factory/readiness-ledger.ts", import.meta.url).pathname;
-    const run = spawnSync(process.execPath, [script, "--repo", "Cabeda/mordecai", "--issue", "16"], {
+    const run = spawnSync(process.execPath, [script, "--repo", `${SLUG}`, "--issue", "16"], {
       encoding: "utf8",
       cwd: new URL("..", import.meta.url).pathname,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FACTORY_OWNER: owner },
     });
     assert.equal(run.status, 0, run.stderr);
     const records = JSON.parse(run.stdout) as Array<{ firstAuthorizedAt: string | null; episodes: unknown[] }>;

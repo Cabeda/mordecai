@@ -17,8 +17,8 @@
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { loadConfig, roleLogin } from "./config.mjs";
-import { latestCheck, ONE_WAY_PATHS, REQUIRED_CHECKS, type Check } from "./automerge-eligibility.ts";
+import { requireOwner, roleLogin } from "./config.mjs";
+import { configuredOneWayPaths, isTwoWayDoor, latestCheck, REQUIRED_CHECKS, type Check } from "./automerge-eligibility.ts";
 import { patchIdFromDiff } from "./patch-id.ts";
 import { coversHead, defaultVerifier, latestSignedVerdict, reviewEntries } from "./verdict-ledger.ts";
 
@@ -324,6 +324,7 @@ export function fetchAuditInput(repo: string, branch: string, days: number, owne
   if (current && walked.length >= 100) enumerationComplete = false;
 
   const requiredChecks = fetchRequiredChecks(repo, gh);
+  const oneWayPaths = configuredOneWayPaths();
   const keyPresent = Boolean(process.env.FACTORY_REVIEW_KEY || process.env.FACTORY_APP_KEY);
   const evidenceByPr: Record<number, LandingEvidence> = {};
   const landings: LandingInput[] = walked.map((w) => {
@@ -386,7 +387,7 @@ export function fetchAuditInput(repo: string, branch: string, days: number, owne
           successfulChecks, checksComplete,
           review, reviewKnown,
           headLanded,
-          oneWay: prFiles.some((f) => ONE_WAY_PATHS.some((p) => p.match.test(f))),
+          oneWay: prFiles.length > 0 && !isTwoWayDoor(prFiles, oneWayPaths).eligible,
           ownerApproved,
         };
       } catch { /* evidence stays missing: unverifiable */ }
@@ -406,13 +407,13 @@ function main(args: string[]): number {
   let report: LandingReport;
   if (args.includes("--input")) {
     const parsed = readJson(args[args.indexOf("--input") + 1]) as LandingAuditInput;
-    report = auditLandings({ ...parsed, owner: parsed.owner || String(loadConfig().owner) });
+    report = auditLandings({ ...parsed, owner: parsed.owner || requireOwner() });
   } else {
     const repo = args.includes("--repo") ? args[args.indexOf("--repo") + 1] : undefined;
     if (!repo) { console.error("landing-audit: --repo <owner/repo> or --input <file.json> required"); return 64; }
     const branch = args.includes("--branch") ? args[args.indexOf("--branch") + 1] : "main";
     const days = args.includes("--days") ? Number(args[args.indexOf("--days") + 1]) || 30 : 30;
-    const owner = args.includes("--owner") ? args[args.indexOf("--owner") + 1] : String(loadConfig().owner);
+    const owner = args.includes("--owner") ? args[args.indexOf("--owner") + 1] : requireOwner();
     report = auditLandings(fetchAuditInput(repo, branch, days, owner, defaultGh));
   }
   console.log(args.includes("--markdown") ? renderLandingReport(report) : JSON.stringify(report, null, 2));

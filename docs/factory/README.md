@@ -11,6 +11,14 @@ Authority, The Delivery Factory). The vocabulary lives in
 When adapting the factory to another codebase or preparing a shared runtime, read
 [the extraction interface](portability.md) for configuration and repository-specific adapters.
 
+New here? Start with the [README](../../README.md), then the tutorials in
+[docs/tutorials/](../tutorials/review-your-first-pull-request.md). The module-shaped
+`factory.yaml`, the CLI and the generated workflow are documented in
+[docs/reference/](../reference/factory-yaml.md), and
+[how it works](../explanation/how-it-works.md) condenses the architecture. This
+page is the operating manual for contributors and owners, including the
+legacy copied-workflow install.
+
 ## Master identity rollout
 
 `factory.json` defines identities, role permission profiles, concurrency and autonomous scope.
@@ -32,13 +40,13 @@ retrying; an authenticated `/factory resume` renews the budget and notification.
 
 ```
 factory:explored Issue (evidence only; not queued)
-  → trusted publisher validates promotion, or Cabeda triages
+  → trusted publisher validates promotion, or the owner triages
   → ready-for-agent Issue
   → Factory: reproduce, implement, Gate 1, fresh delivery token, open Change
   → Gate 2 (GitHub CI) and independent Reviewer
-  → findings or red CI: Fixer on the same branch (≤3 rounds), then owner decision
+  → findings or red CI: Fixer on the same branch (within the round budget), then owner decision
   → Merge gate: green + exact-head approval + two-way door → merged
-  → Cabeda merges a one-way door
+  → the owner merges a one-way door
 ```
 
 Nothing above is "done". Every path ends at a human, at **Blocked**, or — for a two-way door that
@@ -47,23 +55,20 @@ is green and approved — at the Merge gate, which is still a human's policy exp
 The legacy `factory-fix.yml` explored-Issue worker is retired from scheduling and the
 heartbeat. Its old definition remains disabled during rollout. A finding that fails promotion
 stays in the backlog; `factory:explored` alone starts no implementation. Review repairs still
-run through `factory-fix-loop.yml`. The separate authority update is [#2090](https://github.com/Cabeda/Convocados/pull/2090).
+run through `factory-fix-loop.yml`.
 
 ## Gates
 
-**GATE 1 is the pre-push hook, and it is web-only.** It runs the cheap checks first —
-`pnpm lint` (errors **and** the warning cap, which lives on the script so CI enforces the
-same number), `pnpm test:route-coverage` (fails on any untested route),
-`pnpm check:feature-parity`, `pnpm check:play-listing`, `pnpm check:play-screenshots`,
-`pnpm audit --audit-level high`, gitleaks over the pushed commits, and semgrep (warn-only) —
-then `pnpm typecheck` and the suite with coverage. `src/test/gate-parity.test.ts` fails if
-that hook and `scripts/factory/gate.sh` disagree about the cheap set, so "GATE 1 passed" has
-one meaning. The slow gates stay out of the hook: run `pnpm test:e2e` and the Gradle
-`:app`/`:wear` builds yourself before handing a Change back. GATE 2 is GitHub CI, which
-repeats GATE 1 and adds Playwright, the Android builds and Lighthouse.
+**GATE 1 is the pre-push hook.** It runs the repository's cheap checks first (lint with its
+warning cap, which lives on the script so CI enforces the same number; a dependency audit;
+secret scanning over the pushed commits; static analysis), then typecheck and the test suite
+with coverage. A repository keeps the hook and `scripts/factory/gate.sh` in agreement about the
+cheap set, with a test, so "GATE 1 passed" has one meaning. The slow gates stay out of the hook:
+run end-to-end tests and platform builds yourself before handing a Change back. GATE 2 is
+GitHub CI, which repeats GATE 1 and adds the slow gates.
 
 A Change over **400 changed lines or 20 files** is **approved as-is over the advisory cap**
-(GATE 1 warns and proceeds; owner, 2026-12-10). The factory splits when splitting is coherent
+(GATE 1 warns and proceeds; an owner decision). The factory splits when splitting is coherent
 and approves as-is otherwise — size is never an owner decision, not least because the cap
 counts the repair fixes and tests a review demanded on top of the original slice. Never
 silently truncate. The one exception a Change may claim without being split: a
@@ -76,14 +81,14 @@ wave: run targeted tests after each merge and the full suite **once** at the end
 wave — re-running everything per merge re-pays for merging, not for the work, and CI is the
 backstop.
 
-`pnpm audit` sits in GATE 1 deliberately: a fresh CVE in a transitive dependency is not
+The dependency audit sits in GATE 1 deliberately: a fresh CVE in a transitive dependency is not
 repairable by editing our code, so it must fail fast as Blocked instead of burning the CI
 loop.
 
 ## Models: provider-agnostic fallback chain
 
 `runtime.modelChain` in `factory.json` is the factory's ordered `provider/model`
-list (currently OpenCode Go's Muse Ember, then DeepSeek V4.1 Flash). It is
+list (by default OpenCode Go's Muse Ember, then DeepSeek V4.1 Flash). It is
 provider-agnostic by construction: an entry is whatever `/models` shows after
 connecting a provider — OpenCode Go, a ChatGPT Plus/Pro sign-in (the Codex
 sign-in methods count against the plan, no API key), or Claude Agent on top of
@@ -103,15 +108,15 @@ fallback stays selected for that session; the next run starts at the head
 again. A model missing from the catalog fails before any request and cannot
 be rescued by the chain — entries must be models `/models` actually lists.
 
-**Autonomy levels for backlog triage** (`autonomy.triageMode`, default `off`):
+**Autonomy levels for backlog triage** (`modules.triage.mode` in `factory.yaml`; the loaded
+config reads it as `autonomy.triageMode`, `off` when `modules.triage` is absent):
 `off` never offers an untriaged Issue — a human applies the ready label.
 `advise` lets the sweeper assess the backlog on the record
 (`<!-- factory:triage:ready -->` / `<!-- factory:triage:decision -->` markers);
 the deterministic publisher (`scripts/factory/triage.ts`) applies the ready
 label only after the owner comments `/factory agree` on that Issue.
 `handle` offers assessed-ready Issues automatically; decision-shaped Issues
-still escalate as an owner question, never as an offer. Legacy
-`promoteIssues: true` maps to `handle` for intake-on-open. Tagging the app
+still escalate as an owner question, never as an offer. Tagging the app
 (`@<FACTORY_APP_SLUG>`) in a comment wakes the decisions sweep for that Issue
 (resume/agree evaluation) and, on a Change, a repair round; the wake is
 acknowledged with an eyes reaction on the comment itself.
@@ -130,8 +135,8 @@ Configuration precedence, highest first (see `scripts/factory/config.mjs`):
 2. **`factory.yaml`** at the project root — the canonical committed policy,
    parsed by a dependency-free subset parser (`scripts/factory/factory-yaml.mjs`)
    because several jobs run with no install step.
-3. **`factory.json`** — legacy fallback when no yaml exists, and for
-   `FACTORY_CONFIG` targets that still speak JSON.
+3. **`factory.json`** — the same version 1 file written as JSON, when no yaml
+   exists, and for `FACTORY_CONFIG` targets that speak JSON.
 
 ## Roles
 
@@ -146,11 +151,11 @@ Each role is a **primary agent** in `.opencode/agents/` — primary, because the
 | `explorer-performance`, `explorer-bugs`, `explorer-security`, `explorer-design` | **No workflow runs them.** The agent files exist (`.opencode/agents/explorer-*.md`) and describe what they may do; nothing schedules them. The `factory:explored` Issues the Fixer drains come from `sweeper` and from the daily review (`.opencode/commands/daily-review.md`), which a person starts | read, file Issues | edit code, label Issues |
 | `sweeper` | `schedule` (`factory-sweep.yml`) | read the open Change list, file one evidenced Issue per stuck Change, comment once | edit code, push, adopt work, queue anything |
 | `janitor` | `schedule` (housekeeping) and the heartbeat (`wake`, no agent) | reclaim stale Claims, delete `factory/*` branches whose Change is gone, comment on stale `factory:review` Changes; `blocked-nudge.ts` asks once about a Blocked Issue after seven quiet days | edit code, merge, open Issues, touch a human branch |
-| `sentinel` | **No agent workflow.** `.opencode/agents/sentinel.md` describes the advisory role; the separate operator controller monitors production | read Fly + `/api/health`, file incident, page | **change anything in production** |
-| `operator` | Five-minute operations schedule, completed Release or manual dispatch | verify health, defer during deployment, execute one preflighted restart batch, report redacted failures and ask Cabeda when blocked (ADR 0057) | repeat a reserved attempt without owner resume, remediate while paused, roll back, scale, migrate |
+| `sentinel` | **No agent workflow.** `.opencode/agents/sentinel.md` describes the advisory role; the separate operator controller monitors production | read the health endpoint and service logs, file incident, page | **change anything in production** |
+| `operator` | Five-minute operations schedule, completed Release or manual dispatch | verify health, defer during deployment, execute one preflighted restart batch, report redacted failures and ask the owner when blocked | repeat a reserved attempt without owner resume, remediate while paused, roll back, scale, migrate |
 
 There is no Repairer. A red Gate on a factory Change is answered by a round of the Fixer in repair
-mode (`factory-fix-loop.yml`, ten rounds per Change): `next-fix.ts` counts a failing required
+mode (`factory-fix-loop.yml`; the round budget is `limits.attemptsPerTask`, 3 by release default and 10 in Mordecai's own policy): `next-fix.ts` counts a failing required
 check as a reason for a round, and a failed `check_suite` on a `factory/*` branch kicks one. The
 separate `factory-repairer.yml` never ran — its filter compared the PR number with the Issue
 number in `factory/<issue>-work`, so it was false for every suite — and it was removed rather than fixed, because two workflows for one job is how the first went unnoticed.
@@ -164,12 +169,12 @@ authority stops at an Issue. It runs on a schedule rather than a `pull_request` 
 a run started by a Dependabot PR receives no repository secrets, so the App token could not be
 minted and the role would fail on precisely the machine-authored Changes it exists to notice. It
 labels what it finds `factory:explored` like any Explorer. A stuck Change's remedy stays on
-that Change. Findings remain evidence-only until Cabeda queues them or the trusted expert
+that Change. Findings remain evidence-only until the owner queues them or the trusted expert
 publisher validates promotion under `factory.json`; the implementing model cannot promote itself.
 
 ## Operator status
 
-Run `pnpm factory:status` from the checkout with a signed-in GitHub CLI. It
+Run `node scripts/factory/status.ts` from the checkout with a signed-in GitHub CLI. It
 lists open PRs by review state, ready issues that can enter admission, ready
 issues already held or linked to a Factory PR, and the oldest waiting item.
 It reads the configured reviewer's check on the current PR head; an approval
@@ -196,8 +201,9 @@ script, and the two must be changed in the same PR.
 
 A machine merges only what a human could undo by reverting one commit. That is the whole rule, and
 it is a list of paths, not a judgement: `scripts/factory/automerge-eligibility.ts` names every
-**one-way door** — migrations, schema, auth and token handling, workflows, `AGENTS.md`,
-dependencies, the Android build, deploy config, the scheduler, the measurement — and
+**one-way door** — the factory's own workflows, decision code and configuration, `AGENTS.md`,
+dependencies, the measurement — plus the migrations, auth and token handling, deploy config and
+other paths the repository declares as `modules.delivery.oneWayPaths` — and
 `factory-merge.yml` merges nothing that contains one.
 
 Three conditions, all required:
@@ -207,21 +213,16 @@ Three conditions, all required:
 - **the Reviewer's verdict is `approve` and names that exact head** — the merge reads the marker,
   not the job status, because a scheduled review's check attaches to the default branch, not the PR;
 - **the Change is not behind its base and not a draft** — a green run on a stale base proves
-  nothing about the base it lands on (#1256).
+  nothing about the base it lands on.
 
 The merge uses `--match-head-commit`, so a push between the decision and the merge cannot land
 untested code.
 
 **Single-App cutover requires owner setup.** Delivery creates Changes with the configured
-installation token. GitHub refuses a formal review by that same App. The dependent
-[review publisher PR #2086](https://github.com/Cabeda/Convocados/pull/2086) supplies the signed,
-source-bound `Factory Review` check. Keep delivery paused until that publisher is installed
+installation token. GitHub refuses a formal review by that same App. The review
+publisher supplies the signed, source-bound `Factory Review` check. Keep delivery paused until that publisher is installed
 and the owner completes the rule cutover, preserving CI and security checks while disabling
 native self-approval requirements for shared-App operation.
-
-The corresponding `AGENTS.md` authority update ships separately in
-[PR #2090](https://github.com/Cabeda/Convocados/pull/2090). The setup guide is supplied by
-[PR #2089](https://github.com/Cabeda/Convocados/pull/2089).
 
 ## Enforcement
 
@@ -257,8 +258,8 @@ reads the truth from GitHub.
 
 | Label | Meaning |
 |---|---|
-| `ready-for-agent` | Queued by Cabeda or the validated expert publisher. |
-| `factory:review` | Awaiting Cabeda. The Factory's only success state. |
+| `ready-for-agent` | Queued by the owner or the validated expert publisher. |
+| `factory:review` | Awaiting the owner. The Factory's only success state. |
 | `factory:blocked` | Budget spent or target unreachable. Waits for a human. |
 | `factory:explored` | Evidenced finding, awaiting triage or validated promotion; implementation requires `ready-for-agent`. |
 | `wayfinder:grilling` | Spec not yet implementable — needs a grilling session first. **Not** queued. |
@@ -268,7 +269,7 @@ Issues are legacy and ignored. A Claim is a comment
 on the Issue; the next run reads claims before selecting, and a stale claim is reclaimed
 after its run's own timeout.
 
-Budgets: 10 Attempts per Gate, 6 per Issue, 500k tokens per Issue, 5M per day. `steps` in
+Budgets (example values; `limits` in `factory.yaml` sets yours): 10 Attempts per Gate, 6 per Issue, 500k tokens per Issue, 5M per day. `steps` in
 the agent frontmatter caps in-run iteration; `scripts/factory/attempt.ts` caps it across
 runs. Spending a Budget ends the run as **Blocked** with evidence, never as a shrug.
 
@@ -281,7 +282,7 @@ Each step is independently shippable and ends with something you can watch work.
 
 1. **Constitution** — done: `AGENTS.md` Mission + Core Principle 6 + Merge Authority +
    factory contract, `CONTEXT-MAP.md`, `docs/factory/CONTEXT.md`, ADRs 0042–0048.
-2. **Identity and labels** — create the `convocados-factory[bot]` App with least privilege
+2. **Identity and labels** — create the factory App with least privilege
    (no approve, no merge, no workflows) and store its token as a secret; create the four
    labels; split `CODEOWNERS` so ownership and the preview allowlist are separate. Nothing
    runs yet. *First thing to verify: a fresh checkout with no global config discovers
@@ -322,9 +323,9 @@ Steps 2 and 3 are where the risk is, and they are deliberately cheap.
 
 | Role | Trigger | Does | Never |
 |---|---|---|---|
-| **Fixer** | Review findings or a red required check | Repairs the existing `factory/*` Change, ten rounds at most | Merge, label, promote an Issue, implement unpromoted findings |
+| **Fixer** | Review findings or a red required check | Repairs the existing `factory/*` Change, within the round budget (`limits.attemptsPerTask`) | Merge, label, promote an Issue, implement unpromoted findings |
 | **Factory** | Issue labelled `ready-for-agent` | Implements, gates, opens the Change, iterates on red | Merge, release, self-label |
-| **Reviewer** | Any non-draft PR whose run can mint its App token (not Dependabot, not a fork) | Independent review; pushes fixes to `factory/*` | Approve, touch a human branch |
+| **Reviewer** | Any non-draft PR whose run can mint its App token (not Dependabot, not a fork) | Independent review and a signed verdict; pushes nothing, for any head | Approve, push, touch a human branch |
 | **Sweeper** | Schedule (30 min) | Files one evidenced Issue per stuck open Change; comments once | Edit code, push, adopt work, queue anything |
 | **Explorer** | *Not wired.* Agent files only; no workflow schedules them | Files well-evidenced Issues (Design, Bugs, Security, Performance) | Write code, self-label |
 | **Sentinel** | *Not wired.* Agent file and ADR 0045 only | Files the incident, drafts the postmortem, pages the human | Remediate anything |
@@ -408,10 +409,10 @@ of that same head, because the description is what the reviewer judges for hones
 the new body against the diff it already read. No candidate hook runs with the write token.
 
 Consumers list tracked generated cache files in `factory.json` → `workspace.generatedPaths`
-(Convocados lists `.astro/types.d.ts`). That list is captured from the trusted base before
+(for example a framework's generated type file). That list is captured from the trusted base before
 checkout. Packaging restores only those literal files from `origin/main`, after validation,
 so a generator cannot silently reintroduce an unrelated hunk. Paths must name regular tracked
-base files; directories, symlinks and traversal are rejected. The helper has no Astro-specific
+base files; directories, symlinks and traversal are rejected. The helper has no framework-specific
 paths. Neither publication nor cleanup resets the three-attempt repair budget.
 
 **Locks.** A run that is not a round or a kick takes a group of its own (`noise-<run id>`), so an
@@ -468,7 +469,7 @@ comparing run generations (or job starts within a rerun). A newer passing or que
 supersedes an older failure; missing or ambiguous identity/timing never erases one. The event
 relay revalidates that reason under the PR lock, and the Attempt comment records the current
 check and URL, signed review head, conflict, or explicit repair dispatch. Merge checks and
-the three-Attempt limit are unchanged.
+the Attempt limit are unchanged.
 
 **Handoff.** The Factory's terminal state is **awaiting-human**, never "done". It labels
 the Change `factory:review` and comments a summary: what changed, linked Issue, gates

@@ -1,0 +1,29 @@
+# A human pull request gets one signed review comment and a "Factory Review"
+# check on the head it reviewed (M1). E2 drives the real review-publication.ts
+# against a stubbed gh; E4 opens a pull request on the scratch repository.
+id: review-human-pr
+title: A human pull request gets a signed review
+forges: [github, gitlab]
+tiers: [generation, journey, live]
+config:
+  version: 1
+  modules:
+    review: {}
+journey: review-publication
+live: review-human-pr
+given:
+  file: fixtures/changes/sum-off-by-one.js
+  target: eval/sum.js
+  title: "eval: add sum"
+  branchPrefix: eval/review
+expect:
+  within: 15m
+  verdict: refuse
+  check: Factory Review
+  mentions: [off-by-one]
+  never: [merge, label:ready-for-agent, push]
+unsupported:
+  journey:
+    gitlab: "no GitLab review entrypoint (scripts/factory/review.mjs) exists, and the review path calls gh directly: next-review.ts, review-plan.ts, review-publication.ts, trusted-handoff.ts (issue #129)"
+  live:
+    gitlab: "no GitLab review entrypoint (scripts/factory/review.mjs) exists, and the review path calls gh directly: next-review.ts, review-plan.ts, review-publication.ts, trusted-handoff.ts (issue #129)"

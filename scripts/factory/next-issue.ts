@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { blockedLabel, loadConfig } from "./config.mjs";
 import { ledgerWriters } from "./decisions.ts";
+import { requireRepository } from "./repository.mjs";
 
 export const QUEUED = "factory:explored";
 export const BLOCKED = blockedLabel();
@@ -101,12 +102,12 @@ export function openChangeCount(headRefs: string[]): number {
  *
  * A full queue used to look exactly like an empty one: the run went green with
  * `issue=` and a line on stderr nobody reads, while nine Changes waited on a
- * person. Most of them wait on Cabeda by design (one human gate), so the signal
+ * person. Most of them wait on the owner by design (one human gate), so the signal
  * is for the person: it names the number and the cap, and it adds no comment,
  * Issue or label — a workflow annotation and the run's summary only.
  */
 export function queueFullMessage(open: number, cap: number): string {
-  return `queue is full: ${open} open Changes awaiting Cabeda (cap ${cap}) — the Fixer starts no new work until some land`;
+  return `queue is full: ${open} open Changes awaiting the owner (cap ${cap}) — the Fixer starts no new work until some land`;
 }
 
 export function pickNext(
@@ -132,7 +133,7 @@ function gh<T>(args: string[]): T {
 }
 
 function main(): number {
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const repo = requireRepository();
   type RawIssue = Omit<IssueSummary, "comments"> & {
     comments: Array<{ body: string; createdAt: string; author?: { login?: string } | null }>;
   };

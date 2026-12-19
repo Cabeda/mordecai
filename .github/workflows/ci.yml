@@ -19,6 +19,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: bash scripts/factory/gate.sh
+      - run: node scripts/factory/check-neutral.mjs
       # Type-check the runtime TypeScript with `strict` on. gate.sh stays
       # dependency-free (consumer jobs run it with no install step), so this
       # lives only here. Added because a null-narrowing bug in verdict-ledger

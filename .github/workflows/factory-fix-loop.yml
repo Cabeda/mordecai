@@ -2,7 +2,7 @@
 #
 # Two machines arguing forever is not convergence, so the loop is bounded: the
 # Reviewer states findings, the Fixer answers them on the same branch, and after
-# ten rounds the disagreement is Cabeda's. The round count lives on GitHub
+# ten rounds the disagreement is the owner's. The round count lives on GitHub
 # (`scripts/factory/attempt.ts` reads it from the PR's own comments), so a run
 # that dies does not get a free round. That ledger also bounds a nastier loop: a
 # failing run of *this* workflow completes a check suite on the branch, which
@@ -49,6 +49,52 @@ on:
         required: false
         type: boolean
         default: false
+  # Called from a generated consumer workflow. Every predicate below reads the
+  # caller's event, so a call runs a round only where a direct trigger would.
+  workflow_call:
+    inputs:
+      pr:
+        description: "Pull request to repair. Empty picks the oldest refused Change."
+        required: false
+        type: string
+      kick:
+        description: "Set by the event relay, not by hand: run the round only if the Change still needs one."
+        required: false
+        type: boolean
+        default: false
+      # Set together by a generated caller to its own pin: the runtime is
+      # materialized from runtime-repository at runtime-ref. Empty (direct
+      # runs): the Mordecai repository at FACTORY_RUNTIME_SHA, as before.
+      runtime-repository:
+        description: "Repository the runtime is materialized from (owner/name). Empty: the repository that publishes this workflow."
+        required: false
+        type: string
+        default: ""
+      runtime-ref:
+        description: "Full commit SHA of the runtime. Empty: vars.FACTORY_RUNTIME_SHA."
+        required: false
+        type: string
+        default: ""
+      # The generated caller's file name. Set, dispatches go to that file with
+      # `job=<id>` (scripts/factory/dispatch.mjs); empty, to the native files.
+      caller-workflow:
+        description: "Workflow file of the generated caller, e.g. mordecai.yml. Empty: dispatch the factory-*.yml files."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      FACTORY_APP_KEY:
+        required: false
+      FACTORY_IDENTITIES:
+        required: false
+      FACTORY_REVIEW_KEY:
+        required: false
+      OPENAI_API_KEY:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      OPENCODE_API_KEY:
+        required: false
 
 # One round at a time **per Change**. Two runs on the same branch race the push
 # and the second loses silently, so the lock is keyed on the Change — one shared
@@ -109,7 +155,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -172,16 +221,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ needs.pick.outputs.pr || github.event.pull_request.number || github.event.issue.number || github.event.check_suite.pull_requests[0].number }}
           REF: ${{ github.event.repository.default_branch }}
+          FACTORY_CALLER_WORKFLOW: ${{ inputs.caller-workflow }}
         run: |
           set -euo pipefail
           case "$PR" in
             ''|*[!0-9]*) echo "::error title=Kick::no pull request number in this event"; exit 1 ;;
           esac
+          # This job has no checkout, so it cannot run scripts/factory/dispatch.mjs;
+          # this is its mapping for this one file (a test pins them equal).
+          # Called from a generated workflow, the file is that caller's, with
+          # the job chosen by its `job` input.
+          workflow=factory-fix-loop.yml
+          route=()
+          if [ -n "${FACTORY_CALLER_WORKFLOW:-}" ]; then
+            if ! [[ "$FACTORY_CALLER_WORKFLOW" =~ ^[a-z0-9][a-z0-9._-]*\.ya?ml$ ]]; then
+              echo "::error title=Kick::caller-workflow must be a workflow file name"; exit 1
+            fi
+            workflow="$FACTORY_CALLER_WORKFLOW"
+            route=(-f job=delivery-fix-loop)
+          fi
           # `kick=true` makes the dispatched run check that the Change still
           # needs a round: a comment and a red suite often arrive together, and
           # the second must not spend an Attempt on what the first answered.
-          gh workflow run factory-fix-loop.yml --repo "$GITHUB_REPOSITORY" \
-            --ref "$REF" -f pr="$PR" -f kick=true
+          gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" \
+            --ref "$REF" ${route[@]+"${route[@]}"} -f pr="$PR" -f kick=true
           echo "Dispatched a round for #$PR."
 
   # Resolve the event to a PR number and a branch, and stop early for anything
@@ -218,7 +281,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -284,7 +350,7 @@ jobs:
           printf '%s\n' "$check_output"
           if [ "$check" -eq 1 ] && printf '%s' "$check_output" | grep -q "budget spent"; then
             gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body \
-              "factory: three fix rounds are spent. The findings that remain are a disagreement for Cabeda, not another round."
+              "factory: three fix rounds are spent. The findings that remain are a disagreement for the owner, not another round."
             echo "run=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -323,13 +389,13 @@ jobs:
     # `issues: write`, which nothing used and which widened the blast radius of
     # the only job that runs candidate-shaped input.
     env:
-      RUNTIME_SHA: ${{ vars.FACTORY_RUNTIME_SHA }}
+      RUNTIME_SHA: ${{ inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA }}
     permissions:
       contents: read
     timeout-minutes: 70
     steps:
       - name: Require an immutable runtime revision
-        run: '[[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]]'
+        run: '[[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=Runtime::the runtime revision (FACTORY_RUNTIME_SHA or runtime-ref) must be a full 40-character commit SHA"; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
@@ -338,19 +404,27 @@ jobs:
 
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+
       - name: Set the committer identity
         # The action sets a global `opencode-agent[bot]` identity, and the CLA
         # check reads commit authors: a Change whose commits carry a name the
         # allowlist does not list fails the CLA and can never be merged (#1807).
-        # Repo-local config wins over the action's global config.
+        # Repo-local config wins over the action's global config. The name is
+        # the factory's own login from the configuration, never a literal.
+        env:
+          FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
         run: |
-          git config user.name "convocarados-factory[bot]"
-          git config user.email "convocarados-factory[bot]@users.noreply.github.com"
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
+          login="$(node --input-type=module -e 'import { roleLogin } from "./scripts/factory/config.mjs"; process.stdout.write(roleLogin(process.argv[1]))' repairer)"
+          echo "FACTORY_BOT_LOGIN=$login" >> "$GITHUB_ENV"
+          git config user.name "$login"
+          git config user.email "$login@users.noreply.github.com"
 
       - name: Mint a token for the round
         id: app-token
@@ -425,10 +499,10 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           # The workflow's repo-local git identity does not reach commits the
           # agent runtime makes itself; env does, whichever path commits.
-          GIT_AUTHOR_NAME: "convocarados-factory[bot]"
-          GIT_AUTHOR_EMAIL: "convocarados-factory[bot]@users.noreply.github.com"
-          GIT_COMMITTER_NAME: "convocarados-factory[bot]"
-          GIT_COMMITTER_EMAIL: "convocarados-factory[bot]@users.noreply.github.com"
+          GIT_AUTHOR_NAME: ${{ env.FACTORY_BOT_LOGIN }}
+          GIT_AUTHOR_EMAIL: ${{ env.FACTORY_BOT_LOGIN }}@users.noreply.github.com
+          GIT_COMMITTER_NAME: ${{ env.FACTORY_BOT_LOGIN }}
+          GIT_COMMITTER_EMAIL: ${{ env.FACTORY_BOT_LOGIN }}@users.noreply.github.com
           REPAIR_PROMPT: |
             Repair pull request #${{ needs.ledger.outputs.pr }} as the Fixer, in repair mode.
 
@@ -519,8 +593,8 @@ jobs:
           git add -A
           if ! git diff --cached --quiet; then
             git -c core.hooksPath=/dev/null \
-                -c user.name="convocarados-factory[bot]" \
-                -c user.email="convocarados-factory[bot]@users.noreply.github.com" \
+                -c user.name="$FACTORY_BOT_LOGIN" \
+                -c user.email="$FACTORY_BOT_LOGIN@users.noreply.github.com" \
                 commit -m "factory: work in progress on PR #${{ needs.ledger.outputs.pr }}"
           fi
           # The action commits on its own `opencode/<kind>-…` branch, never on
@@ -585,7 +659,10 @@ jobs:
 
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         continue-on-error: true
         with:
@@ -874,4 +951,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ needs.ledger.outputs.pr }}
-        run: gh workflow run factory-reviewer.yml --repo "$GITHUB_REPOSITORY" --ref "${{ github.event.repository.default_branch }}" -f pr="$PR"
+          REF: ${{ github.event.repository.default_branch }}
+          FACTORY_CALLER_WORKFLOW: ${{ inputs.caller-workflow }}
+        run: |
+          set -euo pipefail
+          # No checkout here either: the same mapping as `kick`, for the
+          # reviewer (scripts/factory/dispatch.mjs FILE_TO_JOB; a test pins it).
+          workflow=factory-reviewer.yml
+          route=()
+          if [ -n "${FACTORY_CALLER_WORKFLOW:-}" ]; then
+            if ! [[ "$FACTORY_CALLER_WORKFLOW" =~ ^[a-z0-9][a-z0-9._-]*\.ya?ml$ ]]; then
+              echo "::error title=Recheck::caller-workflow must be a workflow file name"; exit 1
+            fi
+            workflow="$FACTORY_CALLER_WORKFLOW"
+            route=(-f job=pull-request-review)
+          fi
+          gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$REF" ${route[@]+"${route[@]}"} -f pr="$PR"

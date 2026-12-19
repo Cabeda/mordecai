@@ -19,7 +19,8 @@
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { blockedLabel, loadConfig } from "./config.mjs";
+import { blockedLabel, loadConfig, requireOwner } from "./config.mjs";
+import { dispatchTarget } from "./dispatch.mjs";
 import {
   buildReadinessLedger, fetchIssueInput,
   type AdmissionEvidence, type GhRunner, type IssueLedgerInput, type LedgerRecord,
@@ -31,7 +32,7 @@ import {
 } from "./landing-audit.ts";
 import { coversHead, defaultVerifier, latestSignedVerdict, reviewEntries } from "./verdict-ledger.ts";
 import { CLOSING_KEYWORD } from "../check-pr-closing-keyword.mjs";
-import { isTwoWayDoor } from "./automerge-eligibility.ts";
+import { configuredOneWayPaths, isTwoWayDoor } from "./automerge-eligibility.ts";
 
 export const LIVE_EVIDENCE_VERSION = 1;
 
@@ -303,8 +304,12 @@ export function fetchAssembledIssue(
   let runs: RawRun[] = [];
   let runsKnown = true;
   try {
-    const listed = gh(["run", "list", "--repo", repo, "--workflow", "factory-issue.yml", "--limit", "100",
-      "--json", "databaseId,createdAt"]) as Array<{ databaseId: number; createdAt: string }>;
+    // Consumer mode: the caller workflow serves every job, so list its runs
+    // and keep the ones titled for this job.
+    const target = dispatchTarget("factory-issue.yml");
+    const raw = gh(["run", "list", "--repo", repo, "--workflow", target.workflow, "--limit", "100",
+      "--json", target.runName ? "databaseId,createdAt,displayTitle" : "databaseId,createdAt"]) as Array<{ databaseId: number; createdAt: string; displayTitle?: string }>;
+    const listed = target.runName ? raw.filter((r) => r.displayTitle === target.runName) : raw;
     const wanted = new Set((base.attempts ?? []).map((a) => a.runId));
     const listedIds = new Set(listed.map((r) => String(r.databaseId)));
     // A wanted attempt whose run fell out of the fetched window is a named
@@ -326,6 +331,7 @@ export function fetchAssembledIssue(
   } catch { runsKnown = false; }
 
   const requiredChecks = fetchRequiredChecks(repo, gh) ?? [];
+  const oneWayPaths = configuredOneWayPaths();
   const keyPresent = Boolean(process.env.FACTORY_REVIEW_KEY || process.env.FACTORY_APP_KEY);
   const prs: PrEvidenceRaw[] = [];
   let prsKnown = true;
@@ -374,7 +380,7 @@ export function fetchAssembledIssue(
         }
       }
       const files = ((pr.files ?? []) as Array<{ path: string }>).map((f) => f.path);
-      const oneWay = files.length ? !isTwoWayDoor(files).eligible : null;
+      const oneWay = files.length ? !isTwoWayDoor(files, oneWayPaths).eligible : null;
       const acceptanceAt = pr.createdAt ? String(pr.createdAt) : "";
       // Evidence-ready = latest of (signed review, required checks,
       // acceptance-at-creation); merge time is a separate event, never this.
@@ -432,7 +438,7 @@ function main(args: string[]): number {
       console.error("live-evidence: --repo <owner/repo> or --input <file.json> required");
       return 64;
     }
-    const owner = args.includes("--owner") ? args[args.indexOf("--owner") + 1] : String(loadConfig().owner);
+    const owner = args.includes("--owner") ? args[args.indexOf("--owner") + 1] : requireOwner();
     const ready = defaultGh(["issue", "list", "--repo", repo, "--state", "open", "--label", "ready-for-agent",
       "--limit", "100", "--json", "number,labels"]) as Array<{ number: number; labels: Array<{ name: string }> }>;
     const issues = ready.map((i) => fetchAssembledIssue(

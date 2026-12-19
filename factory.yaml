@@ -1,83 +1,62 @@
-# Mordecai bootstrap policy. GitHub Actions also requires FACTORY_PAUSED=false.
-identity: master
-identities:
-  master:
-    login: mordecai-factory[bot]
-roles:
-  orchestrator:
-    permissions:
-      issues: write
-  implementer:
-    permissions:
-      contents: write
-      pull_requests: write
-      issues: write
-  repairer:
-    permissions:
-      contents: write
-      pull_requests: write
-      issues: write
-      actions: read
-  integrator:
-    permissions:
-      contents: write
-      pull_requests: write
-      issues: write
-      actions: read
-  reviewer:
-    permissions:
-      contents: read
-      pull_requests: write
-      issues: read
-      checks: write
-  merger:
-    permissions:
-      contents: write
-      pull_requests: write
-      issues: read
-  janitor:
-    permissions:
-      contents: write
-      pull_requests: write
-      issues: write
-  operator:
-    permissions:
-      issues: write
-      actions: read
-  sweeper:
-    permissions:
-      contents: read
-      pull_requests: write
-      issues: write
-autonomy:
-  # Backlog triage level: off (default) | advise (assess, owner agrees on the
-  # Issue) | handle (assess and offer automatically). promoteIssues remains
-  # the legacy intake-on-open switch and maps to handle when triageMode is unset.
-  triageMode: off
-  promoteIssues: false
-  mergeTwoWayDoors: false
-  resolveConflicts: false
-limits:
-  concurrentChanges: 10
-  concurrentReviews: 10
-  attemptsPerTask: 10
-  issuesPerDay: 100
-experts:
-  orchestratorPrompt: .opencode/prompts/daily-orchestrator.md
-  lenses:
-    - security
-    - qa
-    - tester
-    - devops
-runtime:
-  opencode: "2.4.5"
-  browser: "0.45.0"
-  modelChain:
-    - opencode-go/muse-ember-1.1-free
-    - opencode-go/deepseek-v4.1-flash
-  compaction:
-    keepTokens: 16000
-    buffer: "15%"
-workspace:
-  generatedPaths: []
-owner: Cabeda
+# Mordecai's own policy, in the version 1 shape every repository uses. GitHub
+# Actions also requires FACTORY_PAUSED=false. Values not written here come from
+# this checkout's release defaults (scripts/factory/release-defaults.mjs);
+# `node bin/mordecai.mjs explain` shows which.
+#
+# The bot login comes from the FACTORY_APP_SLUG repository variable (the
+# release default is mordecai-factory[bot]). The owner (the one account whose
+# `/factory resume` and `/factory agree` comments count) comes from the
+# FACTORY_OWNER repository variable. See docs/reference/factory-yaml.md.
+version: 1
+
+modules:
+  # Review pull requests. The keys below pin what the review does today so the
+  # release defaults can change without changing this repository: a new
+  # comment on every run, the "Factory Review" check, and a catch-up pass every
+  # 30 minutes. Review controls are accepted before they are active (#143,
+  # #144); `mordecai explain` marks each.
+  review:
+    publish: comment
+    comment: new
+    check: Factory Review
+    trigger: [opened, ready_for_review, push]
+    catchUp: "*/30 * * * *"
+
+  # Scan the codebase on a schedule, one issue per finding.
+  scheduledReview:
+    experts: [security, qa, tester, devops]
+    publish: issues
+
+  # Deliver approved issues as pull requests. No triage module: a person
+  # applies the ready label. No merge module: merges stay with the owner.
+  delivery:
+    limits:
+      concurrentChanges: 10
+      concurrentReviews: 10
+      attemptsPerTask: 10
+      issuesPerDay: 100
+
+overrides:
+  # No enabled module derives the merger or the operator role (there is no
+  # merge or operations module), but the factory's own workflows gate on both
+  # holding their release profile.
+  roles:
+    merger:
+      permissions:
+        contents: write
+        pull_requests: write
+        issues: read
+    operator:
+      permissions:
+        issues: write
+        actions: read
+  # The runtime pins. Changing one is an owner decision.
+  runtime:
+    opencode: "2.4.5"
+    browser: "0.45.0"
+    modelChain:
+      - opencode-go/muse-ember-1.1-free
+      - opencode-go/deepseek-v4.1-flash
+    compaction:
+      keepTokens: 16000
+      buffer: "15%"

@@ -5,13 +5,13 @@ removes a class of future bugs. You do not propose rewrites.
 
 ## What to inspect
 
-- The shared seams named in `AGENTS.md` and `docs/development-guide.md`: authorization, money,
-  roster capacity, notification audience, locale dates, idempotency.
+- The shared seams named in `AGENTS.md` and the repository's development docs: authorization,
+  money, capacity limits, notification audience, localized dates, idempotency.
 - Duplicated rules that have already drifted (search for the same `where` clause, the same money
   formatter, the same date parse).
 - Transaction boundaries: multi-row writes that can half-succeed; reads that race a write.
-- Module boundaries: a route reaching into another module's internals; a `lib` file importing a
-  page; web and Android implementing the same rule differently.
+- Module boundaries: a route reaching into another module's internals; a library file importing a
+  page; two clients implementing the same rule differently.
 - Schema and migrations: nullable fields with implicit meaning, missing indexes on hot paths,
   migrations that cannot roll forward.
 - Error handling: swallowed failures, retries without idempotency, timeouts with no budget.

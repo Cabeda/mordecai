@@ -1,115 +1,102 @@
 /**
- * The config contract for the agentic pipeline.
- *
- * Terms follow software engineering, not the factory's house vocabulary:
- * a pull request, a review round, a retry, a quality gate, an actor.
+ * The version 1 factory.yaml, as a maintainer writes it. Every key is
+ * optional except `version`; a module that is absent is disabled and `{}`
+ * enables it with the release's defaults. The loader in
+ * scripts/factory/modules.mjs is the authority; these types document its shape.
+ * Some keys validate before the runtime that acts on them exists: `mordecai
+ * explain` marks each "accepted, not yet active (#NNN)".
  */
 
-/** A model provider the kit can talk to. `local` means an OpenAI-compatible endpoint. */
-export const PROVIDERS = ["anthropic", "openai", "google", "openrouter", "local"] as const;
-export type Provider = (typeof PROVIDERS)[number];
+export const MODULE_NAMES = ["review", "botPullRequests", "scheduledReview", "triage", "delivery", "merge", "operations"] as const;
+export type ModuleName = (typeof MODULE_NAMES)[number];
 
-/** The CLI that runs the agent. `custom` means an executable named in `harnessCommand`. */
-export const HARNESSES = ["opencode", "claude-code", "codex", "custom"] as const;
-export type Harness = (typeof HARNESSES)[number];
+export type ReviewPublish = "summary" | "comment";
+export type ReviewComment = "update" | "new" | "none";
+export type Severity = "critical" | "high" | "medium" | "low" | "info";
+export type BotAction = "review" | "label" | "merge-when-green";
+export type ScheduledPublish = "summary" | "digest" | "issues" | "webhook";
+export type TriageMode = "advise" | "handle";
+export type ConflictMode = "manual" | "resolve";
+export type MergeScope = "bots" | "twoWayDoors";
+export type RecoveryMode = "report" | "restart-once";
+export type PermissionLevel = "read" | "write" | "none";
 
-export interface AgentSpec {
-  harness: Harness;
-  /** Only meaningful with `harness: custom`; the executable to run. */
-  harnessCommand?: string;
-  provider: Provider;
-  model: string;
-  /** Name of the env var (or Actions secret) holding the API key. */
-  apiKeySecret: string;
-  /** Iteration cap inside one run. */
-  maxSteps: number;
+export interface DeliveryLimits {
+  concurrentChanges?: number;
+  concurrentReviews?: number;
+  attemptsPerTask?: number;
+  issuesPerDay?: number;
+  riskLabels?: string[];
 }
 
-/**
- * One identity that acts on the pull request. Roles may share an App when
- * review output uses comments and a trusted adapter publishes the required check.
- */
-export interface ActorSpec {
-  appIdSecret: string;
-  appKeySecret: string;
-}
-
-export interface ActorsSpec {
-  /** Default identity. An omitted reviewer input resolves to this identity. */
-  implementer: ActorSpec;
-  reviewer: ActorSpec;
-}
-
-export interface VcsSpec {
-  host: "github";
-  /** owner/name */
-  repo: string;
-  actors: ActorsSpec;
-}
-
-/** `always`, `diff:<regex>` (matches any changed path) or `dir:<prefix>`. */
-export type GateCondition =
-  | { kind: "always" }
-  | { kind: "diff"; pattern: string }
-  | { kind: "dir"; prefix: string };
-
-export interface GateStep {
-  name: string;
-  run: string;
-  when: GateCondition;
-}
-
-export interface AdmissionSpec {
-  /** Changes that may be actively worked at once. */
-  maxActive: number;
-  /** A Change untouched for longer is stuck and stops counting. */
-  activeHours: number;
-}
-
-export interface ReconcileSpec {
-  /** Close a sweeper evidence Issue once its pull request has resolved. */
-  closeStaleSweeperIssues: boolean;
-}
-
-export interface PipelineSpec {
-  branchPrefix: string;
-  scope: { maxLines: number; maxFiles: number };
-  admission: AdmissionSpec;
-  rebase: "auto" | "off";
-  reconcile: ReconcileSpec;
-  /** Paths that always need a human, never auto-merged. */
-  gatedPaths: string[];
-  gates: GateStep[];
-}
-
-export interface ReviewSpec {
-  maxRounds: number;
-  requireBodyMatchesDiff: boolean;
-  approveAs: "reviewer";
-  /** Native reviews require separate Apps; comments alone grant no merge authority. */
-  submit: "review" | "comment";
-  /** What a Change becomes when every round is spent. */
-  onExhausted: "needs-human" | "stop";
-}
-
-export interface IssuesSpec {
-  tracker: "github";
-  labels: { ready: string; blocked: string; inReview: string };
-}
-
-export interface PipelineConfig {
+export interface FactoryConfigV1 {
   version: 1;
-  /** Repo goal path; existence is checked by the future doctor, not this parser. */
-  goal: string;
-  agents: { implementer: AgentSpec; reviewer: AgentSpec };
-  vcs: VcsSpec;
-  pipeline: PipelineSpec;
-  review: ReviewSpec;
-  issues: IssuesSpec;
+  owner?: string;
+  model?: { endpoint: string; tokenFrom: string };
+  budget?: { monthlyUsd: number; until?: "quota" | "monthly"; onExceed?: "pause" };
+  labels?: { finding?: string; digest?: string; ready?: string; blocked?: string };
+  runtime?: { repository?: string };
+  forge?: { gitlab?: { host?: string; componentPath?: string } };
+  inbox?: { mention?: string[] };
+  trust?: { autoPromote?: false };
+  modules?: {
+    review?: {
+      publish?: ReviewPublish;
+      comment?: ReviewComment;
+      /** none, neutral, or the name of a check context. */
+      check?: string;
+      include?: string[];
+      exclude?: string[];
+      skip?: { drafts?: boolean; authors?: string[]; labels?: string[] };
+      /** opened, ready_for_review, push, manual or label:<name>. */
+      trigger?: string[];
+      /** off, hourly or a five-field cron. */
+      catchUp?: string;
+      minSeverity?: Severity;
+      maxFindings?: number;
+      language?: string;
+      limits?: { reviewsPerDay?: number; maxDiffLines?: number };
+      /** Built-in experts, or custom ones in .mordecai/experts/<name>.md. */
+      experts?: string[];
+    };
+    botPullRequests?: { authors?: string[]; action?: BotAction };
+    scheduledReview?: {
+      schedule?: string;
+      timezone?: string;
+      experts?: string[];
+      publish?: ScheduledPublish;
+      sink?: { webhook?: string };
+      limits?: { maxFindings?: number };
+      pauseWhenNoiseAbove?: number;
+    };
+    triage?: { mode?: TriageMode };
+    delivery?: {
+      pilot?: boolean;
+      repair?: boolean;
+      conflicts?: ConflictMode;
+      checks?: { required?: string[] };
+      limits?: DeliveryLimits;
+      generatedPaths?: string[];
+      oneWayPaths?: string[];
+      reportFactoryDefects?: boolean;
+    };
+    merge?: { scope?: MergeScope };
+    operations?: { url?: string; apps?: string[]; recovery?: RecoveryMode };
+  };
+  overrides?: {
+    roles?: Record<string, { permissions?: Record<string, PermissionLevel> }>;
+    limits?: DeliveryLimits;
+    legacyLogins?: string[];
+    runtime?: {
+      opencode?: string;
+      browser?: string;
+      modelChain?: string[];
+      compaction?: { keepTokens?: number; buffer?: string };
+    };
+  };
 }
 
 export interface ConfigIssue {
-  /** Dotted path into the config, e.g. `agents.reviewer.provider`. */
   path: string;
   message: string;
 }

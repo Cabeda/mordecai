@@ -1,0 +1,71 @@
+# Mordecai daily review: GitLab CI/CD component.
+#
+# Included by the `.gitlab/mordecai.yml` that `mordecai sync --forge gitlab`
+# generates; do not copy this job into a project by hand.
+#
+# GitLab has no cron in YAML. The job runs only in a pipeline schedule that
+# sets MORDECAI_SCHEDULE=scheduledReview; `mordecai sync --forge gitlab` prints the
+# `glab api` commands that create that schedule (cron and time zone come from
+# modules.scheduledReview in factory.yaml).
+#
+# The job fetches the Mordecai runtime at the pinned commit (`ref`) and runs
+# `scripts/factory/gitlab/daily.mjs` from it, against the project in
+# $CI_PROJECT_DIR (exported as MORDECAI_WORKSPACE). That entrypoint does not
+# exist yet: until a release ships it, the job fails fast with a message that
+# says so, instead of silently reviewing nothing.
+#
+# Credentials are CI/CD variables of the consuming project (masked and
+# protected), never inputs.
+spec:
+  inputs:
+    ref:
+      type: string
+      regex: '^[0-9a-f]{40}$'
+      description: Full commit SHA of the Mordecai release to run. `mordecai sync --upgrade` changes it.
+    rules:
+      type: array
+      description: When the job runs. Generated from factory.yaml; the default is the module's own rule.
+      default:
+        - if: '$CI_PIPELINE_SOURCE == "schedule" && $MORDECAI_SCHEDULE == "scheduledReview"'
+    repository:
+      type: string
+      default: https://github.com/Cabeda/mordecai.git
+      description: Git URL the runtime is fetched from.
+    image:
+      type: string
+      default: node:24
+      description: Image the job runs in. Mordecai needs Node.js 24 and git.
+    stage:
+      type: string
+      default: test
+---
+mordecai-daily-review:
+  stage: $[[ inputs.stage ]]
+  image: $[[ inputs.image ]]
+  rules: $[[ inputs.rules ]]
+  timeout: 60 minutes
+  variables:
+    MORDECAI_REF: $[[ inputs.ref ]]
+    MORDECAI_REPOSITORY: $[[ inputs.repository ]]
+    MORDECAI_ENTRYPOINT: scripts/factory/gitlab/daily.mjs
+    GIT_STRATEGY: fetch
+  script:
+    - |
+      set -eu
+      runtime="$(mktemp -d)"
+      git init --quiet "$runtime"
+      git -C "$runtime" fetch --quiet --depth 1 "$MORDECAI_REPOSITORY" "$MORDECAI_REF"
+      git -C "$runtime" checkout --quiet --detach FETCH_HEAD
+      if [ "$(git -C "$runtime" rev-parse HEAD)" != "$MORDECAI_REF" ]; then
+        echo "mordecai: fetched commit does not match the pinned ref $MORDECAI_REF" >&2
+        exit 1
+      fi
+      if [ ! -f "$runtime/$MORDECAI_ENTRYPOINT" ]; then
+        echo "mordecai: $MORDECAI_ENTRYPOINT does not exist at $MORDECAI_REF." >&2
+        echo "mordecai: the GitLab daily review runtime is not released yet; pin a Mordecai release that ships it." >&2
+        exit 1
+      fi
+      MORDECAI_WORKSPACE="$CI_PROJECT_DIR"
+      export MORDECAI_WORKSPACE
+      cd "$runtime"
+      node scripts/factory/gitlab/daily.mjs

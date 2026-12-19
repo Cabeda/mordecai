@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { blockedLabel, loadConfig, readyLabel as deploymentReadyLabel, resolveRole } from "./config.mjs";
+import { blockedLabel, legacyLogins, loadConfig, readyLabel as deploymentReadyLabel, resolveRole } from "./config.mjs";
 import { runtimePin } from "./block-report.ts";
 import { waitingOnHumanLabels } from "./admission.ts";
 import { isFactoryCommand, loginKey } from "./verdict-ledger.ts";
@@ -11,6 +11,7 @@ import {
 } from "./decision-plan.ts";
 import type { ChangeFacts, Forge, ItemLookup, WorkItem } from "./forge/model.ts";
 import { gitHubForge } from "./forge/github.ts";
+import { requireRepository } from "./repository.mjs";
 
 interface Comment { body?: string; author?: { login?: string } }
 // The decide job posts the unblock ack as its role identity (janitor → the
@@ -49,9 +50,10 @@ export function activeAttempts<T extends Comment>(comments: T[], owner: string):
  * the round budget both forgeable and refundable from outside the factory.
  */
 export function ledgerWriters(owner: string): Set<string> {
-  // The historical installation login still appears on pre-migration
-  // refunds/claims; keeping it avoids resetting a live budget on upgrade.
-  return new Set([owner, "convocarados-factory[bot]", ...unblockPublishers()]);
+  // A historical installation login (identities.<id>.legacyLogins) may still
+  // appear on pre-migration refunds/claims; keeping it avoids resetting a live
+  // budget on upgrade. None by default.
+  return new Set([owner, ...legacyLogins(loadConfig()), ...unblockPublishers()]);
 }
 
 /**
@@ -100,12 +102,12 @@ export function refundCount<T extends Comment>(
 export function main(injected?: Forge, argv: readonly string[] = process.argv, env: NodeJS.ProcessEnv = process.env): string {
   const config = loadConfig(undefined, env);
   const { owner } = config;
-  const publishers = [owner, "github-actions[bot]", "convocarados-factory[bot]",
+  const publishers = [owner, "github-actions[bot]", ...legacyLogins(config),
     ...Object.keys(config.roles).map(role => resolveRole(config, role).login)];
   const writerSet = new Set(publishers);
   const recoveryWriter = resolveRole(config, "janitor").login;
   const revision = runtimePin(env.FACTORY_RUNTIME_SHA || env.RUNTIME_SHA || "");
-  const repo = env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const repo = requireRepository(env);
   const forge: Forge = injected ?? gitHubForge(repo, (...args: string[]) => execFileSync("gh", args, {
     encoding: "utf8", maxBuffer: 32 * 1024 * 1024, env,
   }).trim());

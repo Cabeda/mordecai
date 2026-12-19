@@ -7,10 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  APP_PERMISSIONS, appJwt, buildManifest, installationProblems, installUrl, registrationUrl, verifyRegistration,
-  verifySharedApp,
+  APP_PERMISSIONS, appJwt, buildManifest, installationProblems, installationWarnings, installUrl, registrationUrl,
+  verifyRegistration, verifySharedApp,
 } from "../scripts/factory/onboarding/github-app.mjs";
+import { appPermissions, normalizeConfig } from "../scripts/factory/modules.mjs";
+import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import { branchRules, environmentIsMainOnly, providerSecret, rulesMatch, safeDestination, setupIsFresh } from "../scripts/factory/onboarding/enrollment.mjs";
+import { cleanEnv } from "./fixtures/clean-env.ts";
+import { SLUG } from "./fixtures/slug.ts";
 
 test("the manifest uses a local callback and grants only factory permissions", () => {
   const manifest = buildManifest("Mordecai Fixture", "http://127.0.0.1:43100/callback");
@@ -27,7 +31,7 @@ test("the URL-parameter template pre-fills exactly the factory permissions", () 
   const url = new URL(registrationUrl("Mordecai Factory"));
   assert.equal(`${url.origin}${url.pathname}`, "https://github.com/settings/apps/new");
   assert.equal(url.searchParams.get("name"), "mordecai-factory");
-  assert.equal(url.searchParams.get("url"), "https://github.com/Cabeda/mordecai");
+  assert.equal(url.searchParams.get("url"), `https://github.com/${SLUG}`);
   assert.equal(url.searchParams.get("public"), "false");
   assert.equal(url.searchParams.get("webhook_active"), "false");
   for (const [permission, level] of Object.entries(APP_PERMISSIONS)) {
@@ -58,8 +62,10 @@ test("the guide's hand-copied registration URL matches registrationUrl's paramet
   const guide = readFileSync(new URL("../docs/factory/self-delivery.md", import.meta.url), "utf8");
   const literal = guide.match(/https:\/\/github\.com\/settings\/apps\/new\?[^\s`]+/)?.[0];
   assert.ok(literal);
+  // The guide names the repository as the placeholder OWNER/mordecai.
+  assert.ok(literal.includes("OWNER%2Fmordecai"));
   assert.deepEqual(
-    Object.fromEntries(new URL(literal).searchParams),
+    Object.fromEntries(new URL(literal.replace("OWNER%2Fmordecai", encodeURIComponent(SLUG))).searchParams),
     Object.fromEntries(new URL(registrationUrl("Mordecai Factory")).searchParams),
   );
 });
@@ -75,12 +81,57 @@ test("manifest callback requires a single matching state and code", () => {
 
 test("the existing-App flow validates install scope and never asks for admin permissions", () => {
   const app = { id: 42, permissions: APP_PERMISSIONS };
-  const installation = { app_id: 42, repository_selection: "selected", account: { login: "Cabeda" }, permissions: APP_PERMISSIONS };
-  assert.deepEqual(installationProblems(app, installation, "cabeda/mordecai"), []);
-  assert.ok(installationProblems(app, { ...installation, repository_selection: "all" }, "cabeda/mordecai").length);
-  assert.ok(installationProblems({ ...app, permissions: { administration: "write" } }, installation, "cabeda/mordecai").length);
+  const installation = { app_id: 42, repository_selection: "selected", account: { login: "owner" }, permissions: APP_PERMISSIONS };
+  assert.deepEqual(installationProblems(app, installation, "owner/mordecai"), []);
+  assert.ok(installationProblems(app, { ...installation, repository_selection: "all" }, "owner/mordecai").length);
+  assert.ok(installationProblems({ ...app, permissions: { administration: "write" } }, installation, "owner/mordecai").length);
   assert.equal(installUrl("mordecai-fixture"), "https://github.com/apps/mordecai-fixture/installations/new");
   assert.throws(() => installUrl("https://example.invalid"));
+});
+
+test("an installation needs at least what the enabled modules need; extras warn instead of failing", () => {
+  const modules = (...names: string[]) =>
+    normalizeConfig(parseSimpleYaml(`version: 1\nmodules:\n${names.map((name) => `  ${name}: {}`).join("\n")}\n`)).modules;
+  const review = appPermissions(modules("review"));
+  const app = { id: 42, permissions: review };
+  const installation = { app_id: 42, repository_selection: "selected", account: { login: "owner" }, permissions: { ...review, metadata: "read" } };
+
+  // A review-only installation passes for review, in either form of the argument, and fails the legacy full set.
+  assert.deepEqual(installationProblems(app, installation, "owner/mordecai", review), []);
+  assert.deepEqual(installationProblems(app, installation, "owner/mordecai", modules("review")), []);
+  assert.deepEqual(installationWarnings(app, installation, review), []);
+  assert.ok(installationProblems(app, installation, "owner/mordecai").some((problem) => problem.includes("contents:write")));
+
+  // Delivery needs more than review grants.
+  const delivery = installationProblems(app, installation, "owner/mordecai", modules("delivery"));
+  assert.ok(delivery.includes("The installation requires contents:write"));
+  assert.ok(delivery.includes("The installation requires issues:write"));
+
+  // The full legacy set is a superset of review: it passes, with a warning naming what is extra.
+  const full = { ...installation, permissions: APP_PERMISSIONS };
+  assert.deepEqual(installationProblems(app, full, "owner/mordecai", review), []);
+  assert.deepEqual(installationProblems(app, full, "owner/mordecai"), []);
+  assert.match(installationWarnings(app, full, review)[0], /contents:write/);
+  assert.match(installationWarnings(app, full, review)[0], /actions:read/);
+  assert.deepEqual(installationWarnings(app, full), []);
+
+  // Admin permissions are still refused, however much the modules need.
+  assert.ok(installationProblems(app, { ...installation, permissions: { ...review, administration: "write" } }, "owner/mordecai", review)
+    .some((problem) => problem.includes("administration")));
+  // A higher level satisfies a lower one.
+  assert.deepEqual(installationProblems(app, { ...installation, permissions: { ...review, issues: "write" } }, "owner/mordecai", review), []);
+});
+
+test("the manifest and the registration URL request only the permission set they are given", () => {
+  const review = { contents: "read", pull_requests: "write", issues: "read", checks: "write" };
+  const manifest = buildManifest("Mordecai Fixture", "http://127.0.0.1:43100/callback", review);
+  assert.deepEqual(manifest.default_permissions, review);
+  assert.deepEqual(buildManifest("Mordecai Fixture", "http://127.0.0.1:43100/callback").default_permissions, APP_PERMISSIONS);
+  const url = new URL(registrationUrl("Mordecai Factory", review));
+  assert.equal(url.searchParams.get("contents"), "read");
+  assert.equal(url.searchParams.get("pull_requests"), "write");
+  assert.equal(url.searchParams.has("actions"), false);
+  assert.equal(url.searchParams.has("administration"), false);
 });
 
 test("App auth uses the supplied RSA key and short expiration", () => {
@@ -118,10 +169,10 @@ test("readback detects extra bypass actors, missing checks, or non-main environm
 
 
 test("shared App keys require explicit consent within one ownership boundary", () => {
-  assert.doesNotThrow(() => verifySharedApp(["cabeda/mordecai"], false));
-  assert.doesNotThrow(() => verifySharedApp(["cabeda/mordecai", "cabeda/second"], true));
-  assert.throws(() => verifySharedApp(["cabeda/mordecai", "cabeda/second"], false));
-  assert.throws(() => verifySharedApp(["cabeda/mordecai", "another/second"], true));
+  assert.doesNotThrow(() => verifySharedApp(["owner/mordecai"], false));
+  assert.doesNotThrow(() => verifySharedApp(["owner/mordecai", "owner/second"], true));
+  assert.throws(() => verifySharedApp(["owner/mordecai", "owner/second"], false));
+  assert.throws(() => verifySharedApp(["owner/mordecai", "another/second"], true));
 });
 
 test("setup evidence must postdate the current credentials and runtime settings", () => {
@@ -149,7 +200,8 @@ test("config PR staging refuses links and submodule paths in the target checkout
 test("bootstrap accepts the owner-approved change cap and steady-state two-way-door merges", async () => {
   const { setupProblems } = await import("../scripts/factory/doctor.mjs");
   const { loadConfig } = await import("../scripts/factory/config.mjs");
-  const base = loadConfig();
+  // Not the shell's FACTORY_CONFIG or FACTORY_* overrides: the checked-in policy, as committed.
+  const base = loadConfig(undefined, cleanEnv());
   const rules = [
     { type: "pull_request", parameters: { required_approving_review_count: 0 } },
     { type: "update" },
@@ -189,7 +241,7 @@ test("doctor passes the checked-in steady-state policy against the live ruleset 
     { type: "code_scanning" },
   ];
   const config = {
-    ...loadConfig(),
+    ...loadConfig(undefined, cleanEnv()),
     autonomy: { mergeTwoWayDoors: true },
     limits: { concurrentChanges: 10 },
   };
@@ -219,4 +271,51 @@ test("doctor delivery labels resolve through the configured ready/blocked labels
     labels({ FACTORY_READY_LABEL: "   ", FACTORY_BLOCKED_LABEL: "   " }),
     "ready-for-agent,factory:review,factory:blocked,needs-human",
   );
+});
+
+test("each lower-level command answers --help with its own usage, and only the bare command line shows the overview", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const help = (...args: string[]) => {
+    const result = spawnSync(process.execPath, [join(root, "bin/mordecai.mjs"), ...args], { cwd: root, encoding: "utf8", env: cleanEnv() });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  for (const command of ["register-url", "register", "existing", "enroll", "doctor", "setup", "activate"]) {
+    const text = help(command, "--help");
+    assert.ok(text.startsWith(`Usage: mordecai ${command}`), `${command}: ${text.split("\n")[0]}`);
+    assert.doesNotMatch(text, /Start here:|Lower-level commands/, command);
+  }
+  assert.match(help("doctor", "--help"), /--repo OWNER\/REPO/);
+  for (const args of [["--help"], []]) {
+    assert.match(help(...args), /^Mordecai\n\nStart here:/, JSON.stringify(args));
+  }
+  // A word that is no command is no reason to print the overview: it is named (exit 2), with --help or without.
+  const unknown = spawnSync(process.execPath, [join(root, "bin/mordecai.mjs"), "nonsense", "--help"], { cwd: root, encoding: "utf8", env: cleanEnv() });
+  assert.equal(unknown.status, 2);
+  assert.equal(unknown.stderr, "Unknown command 'nonsense'. Run mordecai --help.\n");
+  assert.equal(unknown.stdout, "");
+});
+
+test("the top-level help names the lower-level block, describes every command in one line, and shows --repo once", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  for (const args of [["--help"], []]) {
+    const result = spawnSync(process.execPath, [join(root, "bin/mordecai.mjs"), ...args], { cwd: root, encoding: "utf8", env: cleanEnv() });
+    assert.equal(result.status, 0, result.stderr);
+    const text = result.stdout;
+    assert.match(text, /^Lower-level commands \(the init\/try journeys do not need these\):$/m);
+    assert.doesNotMatch(text, /Lower-level onboarding/);
+    const commands: [string, string][] = [
+      ["init", "connect a GitHub App"], ["try", "run the enabled module once"], ["explain", "what runs"], ["sync", "regenerate"],
+      ["register-url", "open GitHub's pre-filled"], ["register", "register a GitHub App"], ["existing", "print the installation URL"],
+      ["enroll", "plan, or with --apply enroll"], ["doctor", "check a repository's enrollment"], ["setup", "run doctor"],
+      ["activate", "activate delivery"], ["publish-bundle", "review a protected delivery candidate"],
+    ];
+    for (const [name, description] of commands) {
+      const lines = text.split("\n").filter((line) => new RegExp(`^  ${name} {2,}\\S`).test(line));
+      assert.equal(lines.length, 1, `${name}: exactly one line`);
+      assert.ok(lines[0].includes(description), `${name}: ${lines[0]}`);
+    }
+    assert.equal(text.match(/--repo OWNER\/REPO \(repeatable\)/g)?.length, 1);
+    assert.equal(text.match(/--repo OWNER\/REPO/g)?.length, 4, "enroll, doctor, setup and activate name it once each");
+  }
 });

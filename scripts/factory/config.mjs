@@ -4,6 +4,9 @@ import { basename, extname, join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { parseSimpleYaml } from "./factory-yaml.mjs";
 import { parseModelChain } from "./model-chain.mjs";
+import { isV1, normalizeConfig } from "./modules.mjs";
+import { BUILTIN_EXPERTS } from "./release-defaults.mjs";
+import { canonicalRepository } from "./repository.mjs";
 
 /**
  * Factory configuration, in precedence order (highest first):
@@ -16,9 +19,10 @@ import { parseModelChain } from "./model-chain.mjs";
  *      committed policy, reviewed like code. Parsed by the dependency-free
  *      subset parser in factory-yaml.mjs because several factory jobs run
  *      with no install step.
- *   3. factory.json at the project root — legacy fallback for checkouts and
- *      FACTORY_CONFIG targets that still speak JSON.
- *   4. No implicit defaults: the file must be complete, as factory.json was.
+ *   3. factory.json at the project root — the same version 1 file written as
+ *      JSON.
+ *   4. The release defaults of this Mordecai release (release-defaults.mjs):
+ *      a module written as `{}` means "these defaults".
  *
  * When this loader itself lives in an extracted runtime checkout (Mordecai
  * consumed as a submodule under .factory-runtime/), the consumer root — the
@@ -28,11 +32,33 @@ import { parseModelChain } from "./model-chain.mjs";
  * FACTORY_CONFIG (env or the explicit file argument) selects the file — or a
  * directory, resolved by the same yaml-before-json rule — and wins over the
  * project-root lookup. File format follows the extension.
+ *
+ * One shape: a file with `version: 1` (modules.mjs validates it and turns it
+ * into the internal view the factory scripts read, using this release's
+ * defaults). Any other file is refused with the line to add.
  */
 const CONFIG_NAMES = ["factory.yaml", "factory.yml", "factory.json"];
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
-function resolveConfigFile(file, sourceEnv) {
+/**
+ * How a failure to load a config file is told: a file the system could not read says so (`Cannot read <path>: ENOENT ...`);
+ * a file that was read and is not valid is named by its path alone (`<path>: <message>`).
+ */
+export function configLoadMessage(path, error) {
+  const message = error instanceof Error ? error.message : String(error);
+  const unreadable = typeof error?.code === "string" && /^E[A-Z0-9]+$/.test(error.code);
+  return unreadable ? `Cannot read ${path}: ${message}` : `${path}: ${message}`;
+}
+
+/** No factory.yaml where a CLI command looked. Never falls back to the CLI's own checkout. */
+export class NoConfigError extends Error {
+  constructor(cwd) {
+    super(`No factory.yaml in ${cwd}. Run \`mordecai init --module review --sha <commit> --runtime PATH\` (PATH is a local clone of ${canonicalRepository()}; see docs/tutorials/review-your-first-pull-request.md#pin-a-commit) to start, or set FACTORY_CONFIG.`);
+    this.name = "NoConfigError";
+  }
+}
+
+function resolveConfigFile(file, sourceEnv, { cwdOnly = false, cwd = process.cwd() } = {}) {
   const isDirectory = (path) => {
     try {
       return statSync(path).isDirectory();
@@ -51,6 +77,14 @@ function resolveConfigFile(file, sourceEnv) {
 
   const explicit = file ?? sourceEnv.FACTORY_CONFIG;
   if (explicit) return isDirectory(explicit) ? inDirectory(explicit) : explicit;
+  // CLI commands (explain, sync) describe the repository they run in. The
+  // runtime scripts' fallback to this checkout's own policy would describe
+  // Mordecai itself, so a command that asks for cwdOnly fails instead.
+  if (cwdOnly) {
+    const hit = existingInDirectory(cwd);
+    if (hit) return hit;
+    throw new NoConfigError(cwd);
+  }
   // Submodule consumption: this loader lives at <consumer>/.factory-runtime/,
   // so the consumer root is the runtime root's parent. Subprocesses spawned
   // with a temp cwd (tests, handoffs) still find the consumer policy there.
@@ -93,6 +127,11 @@ export function readyLabel(sourceEnv = env) {
 export function applyFactoryEnvOverrides(config, sourceEnv = env) {
   config.runtime ??= {};
   config.limits ??= {};
+  // A loaded config carries a `sources` map (where each resolved value came from);
+  // an env override marks the value it replaced.
+  const mark = (path) => {
+    if (config.sources) config.sources[path] = "env";
+  };
 
   if (present(sourceEnv.FACTORY_MODEL_CHAIN)) {
     const entries = String(sourceEnv.FACTORY_MODEL_CHAIN).split(",").map((entry) => entry.trim());
@@ -102,6 +141,7 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
       throw new Error(`Invalid FACTORY_MODEL_CHAIN: ${error instanceof Error ? error.message : String(error)}`);
     }
     config.runtime.modelChain = entries;
+    mark("overrides.runtime.modelChain");
   }
 
   if (present(sourceEnv.FACTORY_MODEL)) {
@@ -123,36 +163,47 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
     // Dedupe: FACTORY_MODEL may equal a later chain entry (a consumer pinning
     // today's fallback as primary). Manufacturing a duplicate chain made
     // parseModelChain reject the config and killed every agent run at
-    // startup (Convocados reviewer, 2026-12-11).
+    // startup.
     const rest = parseModelChain(config.runtime.modelChain ?? [model]).slice(1)
       .filter((entry) => `${entry.providerID}/${entry.id}` !== model);
     config.runtime.modelChain = [model, ...rest.map((entry) => `${entry.providerID}/${entry.id}`)];
+    mark("overrides.runtime.modelChain");
   }
 
   if (present(sourceEnv.FACTORY_CONCURRENT_CHANGES)) {
     config.limits.concurrentChanges = parseCount(sourceEnv, "FACTORY_CONCURRENT_CHANGES", 1);
+    mark("modules.delivery.limits.concurrentChanges");
   }
   if (present(sourceEnv.FACTORY_CONCURRENT_REVIEWS)) {
     config.limits.concurrentReviews = parseCount(sourceEnv, "FACTORY_CONCURRENT_REVIEWS", 1);
+    mark("modules.delivery.limits.concurrentReviews");
   }
   if (present(sourceEnv.FACTORY_ATTEMPTS_PER_TASK)) {
     config.limits.attemptsPerTask = parseCount(sourceEnv, "FACTORY_ATTEMPTS_PER_TASK", 1);
+    mark("modules.delivery.limits.attemptsPerTask");
   }
   if (present(sourceEnv.FACTORY_ISSUES_PER_DAY)) {
     config.limits.issuesPerDay = parseCount(sourceEnv, "FACTORY_ISSUES_PER_DAY", 0);
+    mark("modules.delivery.limits.issuesPerDay");
   }
   if (present(sourceEnv.FACTORY_APP_SLUG)) {
     const slug = String(sourceEnv.FACTORY_APP_SLUG).trim();
     if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) throw new Error("Invalid FACTORY_APP_SLUG");
-    config.identities[config.identity].login = `${slug}[bot]`;
+    const account = config.identities?.[config.identity];
+    if (account) {
+      account.login = `${slug}[bot]`;
+      mark("identities.master.login");
+    }
   }
 
   if (present(sourceEnv.FACTORY_OWNER)) {
     config.owner = String(sourceEnv.FACTORY_OWNER).trim();
+    mark("owner");
   }
   if (present(sourceEnv.FACTORY_RISK_LABELS)) {
     config.limits.riskLabels = String(sourceEnv.FACTORY_RISK_LABELS)
       .split(",").map((entry) => entry.trim()).filter(Boolean);
+    mark("modules.delivery.limits.riskLabels");
   }
 
   const triage = config.autonomy?.triageMode;
@@ -170,22 +221,65 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
  *             owner agrees on the Issue (`/factory agree`).
  *   handle  — assess and offer automatically; only genuine owner choices
  *             escalate, as a question, never as an offer.
- * Legacy `promoteIssues: true` maps to handle for intake-on-open compat.
+ * It is `modules.triage.mode` when that module is enabled.
  */
 export function triageMode(config = loadConfig()) {
   const mode = config.autonomy?.triageMode;
   if (mode !== undefined && !["off", "advise", "handle"].includes(mode)) {
     throw new Error(`Invalid autonomy.triageMode: ${mode} (want off, advise, or handle)`);
   }
-  return mode ?? (config.autonomy?.promoteIssues === true ? "handle" : "off");
+  return mode ?? "off";
 }
 
-export function loadConfig(file, sourceEnv = env) {
-  const target = resolveConfigFile(file, sourceEnv);
+/**
+ * The file loadConfig would read. With `cwdOnly`, only an explicit file
+ * (argument or FACTORY_CONFIG) or `cwd` is considered, and a miss throws
+ * NoConfigError instead of falling back to this checkout.
+ */
+export function findConfig(file, sourceEnv = env, options = {}) {
+  return resolveConfigFile(file, sourceEnv, options);
+}
+
+/**
+ * Read and validate a factory.yaml (or the same file as JSON). Anything but a `version: 1` file is refused:
+ * the loader has no other shape to read.
+ */
+export function loadConfig(file, sourceEnv = env, options = {}) {
+  const target = resolveConfigFile(file, sourceEnv, options);
   const text = readFileSync(target, "utf8");
   const extension = extname(String(target)).toLowerCase();
-  const config = extension === ".yaml" || extension === ".yml" ? parseSimpleYaml(text) : JSON.parse(text);
-  return applyFactoryEnvOverrides(config, sourceEnv);
+  const raw = extension === ".yaml" || extension === ".yml" ? parseSimpleYaml(text) : JSON.parse(text);
+  if (!isV1(raw)) {
+    const isObject = raw !== null && typeof raw === "object" && !Array.isArray(raw);
+    if (isObject && Object.hasOwn(raw, "version") && raw.version !== null) {
+      throw new Error(`Unsupported factory config version: ${JSON.stringify(raw.version)} (this release reads version: 1)`);
+    }
+    throw new Error(`${basename(String(target))} needs a \`version: 1\` line (this release reads only version 1; see docs/reference/factory-yaml.md)`);
+  }
+  const config = applyFactoryEnvOverrides(normalizeConfig(raw), sourceEnv);
+  // The modules view reports the effective limits, including env overrides.
+  config.modules.delivery.limits = { ...config.modules.delivery.limits, ...config.limits };
+  return config;
+}
+
+const BOT_LOGIN = /^[\w-]+\[bot\]$/;
+
+/**
+ * Bot logins an earlier factory installation acted as, from `overrides.legacyLogins`.
+ * Historical comments and commits from them still count as the factory's own. None by default.
+ * @returns {string[]}
+ */
+export function legacyLogins(config = loadConfig()) {
+  const logins = Object.values(config?.identities ?? {}).flatMap((account) => (Array.isArray(account?.legacyLogins) ? account.legacyLogins : []));
+  return [...new Set(logins.filter((login) => typeof login === "string" && BOT_LOGIN.test(login)))];
+}
+
+/** The configured owner, or an error that says where it comes from. */
+export function requireOwner(config = loadConfig()) {
+  if (typeof config?.owner !== "string" || config.owner === "") {
+    throw new Error("No owner configured: set owner in factory.yaml or the FACTORY_OWNER variable");
+  }
+  return config.owner;
 }
 
 export function resolveRole(config, role) {
@@ -206,7 +300,58 @@ export function claAllowlist(config = loadConfig()) {
   const accounts = Object.keys(config.roles).map(role => resolveRole(config, role).login);
   return [...new Set([
     config.owner, "GitHub", "web-flow", "dependabot[bot]", "github-actions[bot]", "renovate[bot]",
-    // Historical commits still belong to the previous factory installation.
-    "convocarados-factory[bot]", "convocados-factory[bot]", ...accounts,
+    // Historical commits may still belong to a previous factory installation.
+    ...legacyLogins(config), ...accounts,
   ])].join(",");
+}
+
+/**
+ * Warnings about how a factory.yaml spells a value (not what it means): an unquoted `schedule:` that starts with `*`.
+ * This parser reads it as the cron it is, but in YAML a leading `*` is an alias, so other tools (an editor, a linter,
+ * a full YAML parser) reject the file or read something else. Messages are ready to print.
+ * @param {string} text the file's text
+ * @returns {string[]}
+ */
+export function scheduleSpellingWarnings(text) {
+  const messages = [];
+  for (const line of String(text).split("\n")) {
+    const match = /^\s*schedule:[ \t]+(\*[^#\n]*?)[ \t]*(?:#.*)?$/.exec(line);
+    if (match) messages.push(`modules.scheduledReview.schedule: quote it ("${match[1]}"); other YAML tools read a leading * as an alias`);
+  }
+  return messages;
+}
+
+/** `scheduleSpellingWarnings` for a config file on disk; none for JSON, or when it cannot be read (the loader reports that). */
+export function configFileWarnings(file) {
+  const extension = extname(String(file)).toLowerCase();
+  if (extension !== ".yaml" && extension !== ".yml") return [];
+  try {
+    return scheduleSpellingWarnings(readFileSync(file, "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+/** Why a scheduled review whose list names only custom experts does nothing: they are accepted, not run (#159). */
+export const NOTHING_TO_RUN = "no built-in expert is listed, so the scheduled review has nothing to run";
+
+/**
+ * Warnings for a scheduled review that names a custom expert (a name that is not built in, read from
+ * .mordecai/experts/<name>.md once #159 lands). Until then it is accepted and not run. Messages are ready to print.
+ */
+export function customExpertWarnings(config) {
+  if (config?.modules?.scheduledReview?.enabled !== true) return [];
+  const selected = config.modules.scheduledReview.experts ?? [];
+  const listed = config.sources?.["modules.scheduledReview.experts"] !== "default";
+  const messages = [];
+  for (const name of selected) {
+    if (!BUILTIN_EXPERTS.includes(name) && listed) {
+      messages.push(`scheduledReview.experts: ${name} is not a built-in expert; custom experts (.mordecai/experts/${name}.md) are accepted but not yet active (#159)`);
+    }
+  }
+  // Custom experts are not executed: with no built-in left in the list, the scheduled review would run nothing.
+  if (!selected.some((name) => BUILTIN_EXPERTS.includes(name))) {
+    messages.push(`scheduledReview.experts: ${NOTHING_TO_RUN}`);
+  }
+  return messages;
 }

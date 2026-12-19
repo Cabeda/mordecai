@@ -11,6 +11,7 @@ import {
 } from "./verdict-ledger.ts";
 import { loadConfig } from "./config.mjs";
 import { currentPatchId } from "./patch-id.ts";
+import { requireRepository } from "./repository.mjs";
 
 
 export interface ReviewCandidate {
@@ -65,7 +66,7 @@ function gh<T>(args: string[]): T {
 }
 
 function main(): number {
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const repo = requireRepository();
   const pilot = process.env.FACTORY_PILOT_ISSUE;
   const appId = Number(process.env.FACTORY_REVIEW_APP_ID ?? 0);
   const nextCandidate = (pr: ReviewCandidate): ReviewCandidate[] => {
