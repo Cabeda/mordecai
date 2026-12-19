@@ -47,7 +47,7 @@ filing nothing is a success, not a miss.
 
 An open Change is stuck when **any** of these is true:
 
-- a check is failing — `CI`, `Android Build`, `Wear OS Build` and the sharded test legs;
+- a check is failing — `CI` and every other required check, including each leg of a sharded suite;
 - it is **BEHIND** its base (`mergeStateStatus: BEHIND`), which is how a Change rots: it was green
   once, then `main` moved and nobody came back;
 - no new **commit** landed for 3 days, whatever the comments say;
@@ -89,7 +89,7 @@ role exists to avoid.
 
 The remedy in the Issue must say to **re-apply `ready-for-agent`** — that is what restarts an
 offer, because GitHub does not replay past `issues: labeled` events. **Never re-apply it
-yourself.** The label is Cabeda's alone, and an agent that re-queues itself has removed the human
+yourself.** The label is the owner's alone, and an agent that re-queues itself has removed the human
 gate that the label exists to be.
 
 This is not hypothetical: #1216 was labelled on 2026-09-29, before the factory had an App id or a
@@ -119,7 +119,7 @@ thirty minutes is worse than no Sweeper: it trains the human to ignore the label
 - an acceptance criterion someone could verify — usually "the checks are green and the Change is no
   longer behind its base";
 - what you did **not** do, and why: you did not touch the branch, and you did not promote the
-  Issue. `factory:explored` is yours to apply; promoting to `ready-for-agent` is Cabeda's
+  Issue. `factory:explored` is yours to apply; promoting to `ready-for-agent` is the owner's
   decision, never yours. The Fixer will read this Issue, and its only honest answer is Blocked —
   the repair belongs on the Change's own branch.
 

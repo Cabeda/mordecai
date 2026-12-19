@@ -34,9 +34,9 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    uses: Cabeda/mordecai/.github/workflows/factory-reviewer.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+    uses: example/mordecai/.github/workflows/factory-reviewer.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     secrets: inherit
     with:
       pr: ${{ inputs.pr }}
-      runtime-repository: Cabeda/mordecai
+      runtime-repository: example/mordecai
       runtime-ref: "0123456789abcdef0123456789abcdef01234567"

@@ -13,9 +13,9 @@ Run the commands from a checkout of the Mordecai release you want to use, or fro
 
 ## Pin a commit
 
-No Mordecai release has callable workflows yet, so `init` cannot pick a release for you. Pin a commit of `Cabeda/mordecai` that has them. Every example in these docs uses this pin, and the other pages link here instead of repeating it.
+No Mordecai release has callable workflows yet, so `init` cannot pick a release for you. Pin a commit of `OWNER/mordecai` that has them. Every example in these docs uses this pin, and the other pages link here instead of repeating it.
 
-1. Clone `Cabeda/mordecai` to a directory `PATH`, for example `~/src/mordecai`.
+1. Clone `OWNER/mordecai` to a directory `PATH`, for example `~/src/mordecai`.
 2. Check out the commit that includes modular adoption. Before PR #140 merges, use any commit of the `feat/modular-adoption` branch. After it merges, use the merge commit or `main`.
 3. Run `git -C PATH rev-parse HEAD`. Its output is `<commit>`, a full 40-character SHA.
 
@@ -24,7 +24,7 @@ An untagged commit is accepted. Plans and `explain` show it as `untagged`.
 Worked example, with `~/src/mordecai` as `PATH`:
 
 ```sh
-git clone https://github.com/Cabeda/mordecai ~/src/mordecai
+git clone https://github.com/OWNER/mordecai ~/src/mordecai
 git -C ~/src/mordecai checkout feat/modular-adoption
 node ~/src/mordecai/bin/mordecai.mjs init --module pullRequestReview --repo OWNER/REPO \
   --sha $(git -C ~/src/mordecai rev-parse HEAD) --runtime ~/src/mordecai --dry-run

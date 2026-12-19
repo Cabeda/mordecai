@@ -13,9 +13,9 @@ inputs:
     required: false
     default: "v1"
   repository:
-    description: "Mordecai repository to check out."
+    description: "Mordecai repository to check out (owner/name). Empty: the repository that publishes this action."
     required: false
-    default: "Cabeda/mordecai"
+    default: ""
   runtime-path:
     description: "Workspace-relative directory the runtime is checked out into."
     required: false
@@ -37,7 +37,9 @@ runs:
       if: ${{ !hashFiles('.factory-runtime/scripts/factory/gate.sh') }}
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
       with:
-        repository: ${{ inputs.repository }}
+        # The one literal default; tests/factory-repository.test.ts pins it to
+        # repository.url in package.json.
+        repository: ${{ inputs.repository || 'Cabeda/mordecai' }}
         ref: ${{ inputs.ref }}
         path: ${{ inputs.runtime-path }}
         persist-credentials: false

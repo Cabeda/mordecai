@@ -15,9 +15,9 @@ on:
     inputs:
       # Set together by a generated caller to its own pin: the runtime is
       # materialized from runtime-repository at runtime-ref. Empty (direct
-      # runs): Cabeda/mordecai at FACTORY_RUNTIME_SHA, as before.
+      # runs): the Mordecai repository at FACTORY_RUNTIME_SHA, as before.
       runtime-repository:
-        description: "Repository the runtime is materialized from (owner/name). Empty: Cabeda/mordecai."
+        description: "Repository the runtime is materialized from (owner/name). Empty: the repository that publishes this workflow."
         required: false
         type: string
         default: ""
@@ -68,8 +68,8 @@ jobs:
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
           # Both runtime inputs or neither: one alone yields an empty ref, which
-          # the action refuses. Direct runs keep Cabeda/mordecai at the variable.
-          repository: ${{ inputs.runtime-repository || 'Cabeda/mordecai' }}
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
           ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -115,5 +115,5 @@ jobs:
 
             You have no authority over any branch and no authority to queue work: you do not push, do
             not modify or close Changes, do not review, and never apply `ready-for-agent`. Promotion
-            is Cabeda's decision alone. If nothing is stuck, file nothing.
+            is the owner's decision alone. If nothing is stuck, file nothing.
         run: node scripts/factory/opencode.mjs run --agent sweeper --model "$MODEL" "$SWEEP_PROMPT"

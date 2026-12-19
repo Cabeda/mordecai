@@ -5,17 +5,16 @@ description: Run the daily eight-lens senior review and turn only high-value fin
 
 # Daily senior review
 
-You are running the **daily senior review** for Convocados. The output is a small number of
+You are running the **daily senior review** for this repository. The output is a small number of
 well-evidenced GitHub issues, not a report. Filing nothing is a successful run when nothing
 clears the bar.
 
 ## The one question
 
-> **Does this let people play more, with less administration?**
+> **Does this serve the mission and principles that `AGENTS.md` and `VISION.md` state?**
 
 Every finding must answer it in one sentence. A finding that cannot is not filed, no matter how
-correct the code observation is. The three pillars, in priority order: **simple to run**, **fun and
-engaging**, **management-free**.
+correct the code observation is.
 
 ## Hard rules
 
@@ -97,10 +96,10 @@ output must use `ExpertResult`.
       "findings": [
         {
           "id": "qa-month-end-feb",
-          "title": "Keep the February game in month-end calendar subscriptions",
+          "title": "Keep the February event in month-end calendar subscriptions",
           "severity": "high",
           "blocking": false,
-          "summary": "A monthly series anchored on the 31st skips February in the calendar feed, so subscribers miss a game the app scheduled.",
+          "summary": "A monthly series anchored on the 31st skips February in the calendar feed, so subscribers miss an event the product scheduled.",
           "evidence": [
             { "path": "src/lib/calendar.ts", "line": 95, "quote": "monthly serialization must match the app's clamped recurrence" }
           ],
@@ -117,9 +116,9 @@ output must use `ExpertResult`.
             "decisions": []
           },
           "details": [
-            { "label": "Why now", "text": "The month-end recurrence path now schedules the short-month game but the feed still skips it." },
-            { "label": "Trade-offs", "text": "Calendar client differences require care; a small serialization fix avoids asking players to correct dates manually." },
-            { "label": "Blast radius", "text": "Calendar recurrence serialization; an incorrect rule could move subscribed games." }
+            { "label": "Why now", "text": "The month-end recurrence path now schedules the short-month event but the feed still skips it." },
+            { "label": "Trade-offs", "text": "Calendar client differences require care; a small serialization fix avoids asking users to correct dates manually." },
+            { "label": "Blast radius", "text": "Calendar recurrence serialization; an incorrect rule could move subscribed events." }
           ]
         }
       ]

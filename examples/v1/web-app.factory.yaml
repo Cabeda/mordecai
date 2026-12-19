@@ -1,14 +1,14 @@
-# examples/convocados.factory.yaml (the legacy shape) expressed in version 1.
-# It mirrors the running Convocados policy, not a template default: automatic
+# examples/web-app.factory.yaml (the legacy shape) expressed in version 1.
+# It mirrors a web app that runs with the delivery module fully on, not a template default: automatic
 # promotion, two-way-door merges and conflict resolution are deliberate,
 # owner-approved settings, and changing them is an owner decision.
 #
 # Identity: version 1 has no identity key. The bot login comes from the
 # FACTORY_APP_SLUG repository variable, which `mordecai init` and `enroll` set.
-# This file equals the legacy Convocados policy only when FACTORY_APP_SLUG is
-# convocados-master. Without it the login is mordecai-factory[bot].
+# This file equals the legacy web-app policy only when FACTORY_APP_SLUG is
+# web-app-factory. Without it the login is mordecai-factory[bot].
 version: 1
-owner: Cabeda
+owner: owner
 
 modules:
   pullRequestReview: {}
@@ -26,10 +26,10 @@ modules:
       # Exclusive risk lane: at most one database-labelled issue in flight.
       riskLabels: [database]
     generatedPaths:
-      - .astro/types.d.ts
+      - src/generated/types.d.ts
   operations:
-    url: https://convocados.cabeda.dev/api/health
-    apps: [convocados, convocados-scheduler]
+    url: https://app.example.com/api/health
+    apps: [app, app-scheduler]
     recovery: restart-once
 
 overrides:

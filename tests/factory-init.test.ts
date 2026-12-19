@@ -13,6 +13,7 @@ import { spawnSync } from "node:child_process";
 import { cleanEnv } from "./fixtures/clean-env.ts";
 import { callableFetch, noFetch, rawUrl } from "./fixtures/callable.ts";
 import { REPO, SHA, capture, createWorld } from "./fixtures/factory-init-world.ts";
+import { SLUG } from "./fixtures/slug.ts";
 
 // The directory init runs "in": empty, so Mordecai's own factory.yaml (the test process's cwd) is never mistaken for the repository's.
 const HERE = mkdtempSync(join(tmpdir(), "mordecai-init-cwd-"));
@@ -608,7 +609,7 @@ test("init says how to pin by hand when the newest release cannot be looked up",
   context.after(() => world.cleanup());
   const run = offline({ git: () => ({ status: 1, stdout: "", stderr: "offline" }) });
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 2);
-  assert.equal(run.stderr(), "mordecai init: Pin a commit: mordecai init --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH (could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline)\n");
+  assert.equal(run.stderr(), `mordecai init: Pin a commit: mordecai init --sha <a commit of ${SLUG} that includes modular adoption> --runtime PATH (could not look up the newest Mordecai release: git ls-remote https://github.com/${SLUG} failed: offline)\n`);
   assert.doesNotMatch(run.stderr(), /Usage:/);
 });
 
@@ -663,7 +664,7 @@ test("with no release that accepts workflow_call init says to pin a commit, with
   context.after(() => world.cleanup());
   const run = offline({ git: remoteGit({ "v1.22.0": SHA }, "9".repeat(40)), fetch: callableFetch({ uncallable: ["factory-reviewer.yml"] }).fetch });
   assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 2);
-  assert.equal(run.stderr(), "mordecai init: Pin a commit: mordecai init --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH (no Mordecai release accepts workflow_call yet; newest: v1.22.0)\n");
+  assert.equal(run.stderr(), `mordecai init: Pin a commit: mordecai init --sha <a commit of ${SLUG} that includes modular adoption> --runtime PATH (no Mordecai release accepts workflow_call yet; newest: v1.22.0)\n`);
   assert.doesNotMatch(run.stderr(), /Usage:|--runtime-ref|--upgrade|current main/);
 });
 

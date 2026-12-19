@@ -3,7 +3,7 @@
 identity: master
 identities:
   master:
-    login: convocados-master[bot]
+    login: web-app-factory[bot]
 roles:
   orchestrator:
     permissions:
@@ -52,7 +52,7 @@ roles:
       pull_requests: read
       issues: write
 autonomy:
-  # This file mirrors the running Convocados policy, not a template default.
+  # This file mirrors a web app that runs with the delivery module fully on, not a template default.
   # Automatic promotion, two-way-door merges and conflict resolution are
   # deliberate, owner-approved settings; VISION.md's "one active change,
   # owner-controlled merges" baseline is what a new repository starts from
@@ -89,11 +89,11 @@ runtime:
     buffer: "15%"
 workspace:
   generatedPaths:
-    - .astro/types.d.ts
+    - src/generated/types.d.ts
 operations:
-  url: https://convocados.cabeda.dev/api/health
+  url: https://app.example.com/api/health
   apps:
-    - convocados
-    - convocados-scheduler
+    - app
+    - app-scheduler
   recovery: restart-once
-owner: Cabeda
+owner: owner

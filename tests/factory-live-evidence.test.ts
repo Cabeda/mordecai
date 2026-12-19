@@ -15,10 +15,10 @@ import { roleLogin } from "../scripts/factory/config.mjs";
 
 const T0 = "2026-12-01T00:00:00Z";
 const at = (h: number) => new Date(Date.parse(T0) + h * 3_600_000).toISOString();
-const labeled = (h: number) => [{ event: "labeled" as const, label: "ready-for-agent", actor: "Cabeda", at: at(h) }];
+const labeled = (h: number) => [{ event: "labeled" as const, label: "ready-for-agent", actor: "owner", at: at(h) }];
 const assembled = (issue: number, over: Partial<AssembledIssue> = {}): AssembledIssue => ({
   input: {
-    repository: "o/r", issue, owner: "Cabeda", timeline: labeled(0),
+    repository: "o/r", issue, owner: "owner", timeline: labeled(0),
     attempts: [{ runId: "1", attempt: "1", at: at(1) }],
   },
   runs: [{
@@ -56,16 +56,16 @@ test("assembled report: timely delivery, pending, and blocked-overdue with next 
     }],
   });
   const pending = assembled(2, {
-    input: { repository: "o/r", issue: 2, owner: "Cabeda", timeline: labeled(38), attempts: [] },
+    input: { repository: "o/r", issue: 2, owner: "owner", timeline: labeled(38), attempts: [] },
     runs: [],
   });
   const overdue = assembled(3, {
-    input: { repository: "o/r", issue: 3, owner: "Cabeda", timeline: labeled(-30), attempts: [] },
+    input: { repository: "o/r", issue: 3, owner: "owner", timeline: labeled(-30), attempts: [] },
     runs: [],
     labels: ["ready-for-agent", "factory:blocked"],
   });
   const report = buildLiveReport({
-    repository: "o/r", owner: "Cabeda", pin: "abc123", asOf: at(40),
+    repository: "o/r", owner: "owner", pin: "abc123", asOf: at(40),
     issues: [delivered, pending, overdue], audit: null,
   });
   const byIssue = Object.fromEntries(report.issues.map((i) => [i.issue, i]));
@@ -86,7 +86,7 @@ test("assembled report: timely delivery, pending, and blocked-overdue with next 
 
 test("unknown rescue evidence cannot pass as clean (gh-mode honesty)", () => {
   const r = buildLiveReport({
-    repository: "o/r", owner: "Cabeda", asOf: at(40), audit: null,
+    repository: "o/r", owner: "owner", asOf: at(40), audit: null,
     issues: [assembled(1, {
       prs: [{
         number: 101, headRefOid: "a".repeat(40), currentHeadRefOid: "a".repeat(40), isDraft: false,
@@ -124,7 +124,7 @@ test("handoff evidence uses the canonical closing keyword and keeps tri-state re
 test("assembler: evidence time is not merge time; truncation, carry-over, one-way from files", () => {
   const gh = (args: string[]) => {
     const joined = args.join(" ");
-    if (joined.includes("/issues/1/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "Cabeda" }, created_at: at(0) }]];
+    if (joined.includes("/issues/1/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "owner" }, created_at: at(0) }]];
     if (joined.includes("/issues/1/comments")) return [[{ body: "<!-- factory:issue-attempt:1:777:1 -->", created_at: at(1), user: { login: "github-actions" } }]];
     if (args[0] === "pr" && args[1] === "list") return [{ number: 101, headRefName: "factory/1-x", headRefOid: "a".repeat(40), createdAt: at(1) }];
     if (args[0] === "run" && args[1] === "list") return [{ databaseId: 777, createdAt: at(0.5) }];
@@ -144,7 +144,7 @@ test("assembler: evidence time is not merge time; truncation, carry-over, one-wa
     if (args[0] === "pr" && args[1] === "list") return [];
     return [];
   };
-  const assembled = fetchAssembledIssue("o/r", 1, "Cabeda", ["ready-for-agent"], gh);
+  const assembled = fetchAssembledIssue("o/r", 1, "owner", ["ready-for-agent"], gh);
   const pr = assembled.prs[0];
   // No signing key in this environment: evidence time stays unknown and is
   // never substituted with merge time.
@@ -166,13 +166,13 @@ test("assembler with key: signed verdict comment sets evidence time (max of evid
     const reviewer = String(roleLogin("reviewer")).replace(/\[bot\]$/, "");
     const gh = (args: string[]) => {
       const joined = args.join(" ");
-      if (joined.includes("/issues/1/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "Cabeda" }, created_at: at(0) }]];
+      if (joined.includes("/issues/1/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "owner" }, created_at: at(0) }]];
       if (joined.includes("/issues/1/comments")) return [[]];
       if (args[0] === "pr" && args[1] === "list") return [{ number: 101, headRefName: "factory/1-x", headRefOid: head, createdAt: at(1) }];
       if (args[0] === "pr" && args[1] === "view") return {
         number: 101, headRefOid: head, headRefName: "factory/1-x", isDraft: false, createdAt: at(1),
         body: "Closes #1", mergedAt: at(40),
-        reviews: [{ author: { login: "Cabeda" }, state: "APPROVED", submittedAt: at(2.2) }],
+        reviews: [{ author: { login: "owner" }, state: "APPROVED", submittedAt: at(2.2) }],
         comments: [{ body: `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${head}:${sig} -->`, createdAt: at(2), author: { login: reviewer } }],
         files: [{ path: "src/x.ts" }],
       };
@@ -182,7 +182,7 @@ test("assembler with key: signed verdict comment sets evidence time (max of evid
       if (args[0] === "run" && args[1] === "list") return [];
       return [];
     };
-    const assembled = fetchAssembledIssue("o/r", 1, "Cabeda", ["ready-for-agent"], gh);
+    const assembled = fetchAssembledIssue("o/r", 1, "owner", ["ready-for-agent"], gh);
     const pr = assembled.prs[0];
     assert.equal(pr.reviewKnown, true);
     assert.equal(pr.evidenceAt, at(2.5)); // checks finished last; merge at +40h is separate
@@ -200,7 +200,7 @@ test("assembler with key: signed verdict comment sets evidence time (max of evid
 
 test("multi-PR issue: merge timing comes from the chosen PR only", () => {
   const report = buildLiveReport({
-    repository: "o/r", owner: "Cabeda", pin: "x", asOf: at(40),
+    repository: "o/r", owner: "owner", pin: "x", asOf: at(40),
     issues: [assembled(1, {
       prs: [
         {
@@ -229,20 +229,20 @@ test("multi-PR issue: merge timing comes from the chosen PR only", () => {
 test("assembler: failed PR/run reads are named unknown, rows cover issues beyond the cohort", () => {
   const gh = (args: string[]) => {
     const joined = args.join(" ");
-    if (joined.includes("/issues/9/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "Cabeda" }, created_at: at(-40) }]];
+    if (joined.includes("/issues/9/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "owner" }, created_at: at(-40) }]];
     if (joined.includes("/issues/9/comments")) return [[]];
     if (args[0] === "pr" && args[1] === "list") throw new Error("gh down");
     if (args[0] === "run" && args[1] === "list") throw new Error("gh down");
     if (joined.endsWith("/rulesets")) return [];
     return [];
   };
-  const assembled = fetchAssembledIssue("o/r", 9, "Cabeda", ["ready-for-agent"], gh);
+  const assembled = fetchAssembledIssue("o/r", 9, "owner", ["ready-for-agent"], gh);
   assert.equal(assembled.input.evidenceComplete, false); // pr/run reads failed: named unknown
   assert.equal(assembled.runsKnown, false);
 
   // 25 issues: rows exist for all, with true age (not 0) beyond the cohort.
   const many = Array.from({ length: 25 }, (_, i) => assembled2(i + 1, -40 * (i + 1)));
-  const report = buildLiveReport({ repository: "o/r", owner: "Cabeda", asOf: at(0), issues: many, audit: null });
+  const report = buildLiveReport({ repository: "o/r", owner: "owner", asOf: at(0), issues: many, audit: null });
   assert.equal(report.issues.length, 25);
   // Rows are oldest-first and enrollment takes the earliest 20, so rows
   // 20+ are beyond the cohort: they must still report true age/state.
@@ -253,7 +253,7 @@ test("assembler: failed PR/run reads are named unknown, rows cover issues beyond
 function assembled2(issue: number, startHours: number): AssembledIssue {
   const t = new Date(Date.parse(T0) + startHours * 3_600_000).toISOString();
   return {
-    input: { repository: "o/r", issue, owner: "Cabeda", timeline: [{ event: "labeled", label: "ready-for-agent", actor: "Cabeda", at: t }], attempts: [] },
+    input: { repository: "o/r", issue, owner: "owner", timeline: [{ event: "labeled", label: "ready-for-agent", actor: "owner", at: t }], attempts: [] },
     runs: [], prs: [], labels: ["ready-for-agent"],
   };
 }
@@ -269,7 +269,7 @@ test("assembler carry-over, failed pr view, and missing wanted run are named unk
     const reviewer = String(roleLogin("reviewer")).replace(/\[bot\]$/, "");
     const ghCarry = (args: string[]) => {
       const joined = args.join(" ");
-      if (joined.includes("/issues/1/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "Cabeda" }, created_at: at(0) }]];
+      if (joined.includes("/issues/1/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "owner" }, created_at: at(0) }]];
       if (joined.includes("/issues/1/comments")) return [[]];
       if (args[0] === "pr" && args[1] === "list") return [{ number: 101, headRefName: "factory/1-x", headRefOid: headB, createdAt: at(1) }];
       if (args[0] === "pr" && args[1] === "view") return {
@@ -284,14 +284,14 @@ test("assembler carry-over, failed pr view, and missing wanted run are named unk
       if (args[0] === "run" && args[1] === "list") return [];
       return [];
     };
-    const carried = fetchAssembledIssue("o/r", 1, "Cabeda", ["ready-for-agent"], ghCarry);
+    const carried = fetchAssembledIssue("o/r", 1, "owner", ["ready-for-agent"], ghCarry);
     // Same-diff carry-over is undecidable at assembly time: null, never a pass.
     assert.equal(carried.prs[0].review?.coversHead, null);
     assert.equal(handoffFromPr(1, carried.prs[0]).reviewPassed, null);
 
     const ghFail = (args: string[]) => {
       const joined = args.join(" ");
-      if (joined.includes("/issues/1/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "Cabeda" }, created_at: at(0) }]];
+      if (joined.includes("/issues/1/events")) return [[{ event: "labeled", label: { name: "ready-for-agent" }, actor: { login: "owner" }, created_at: at(0) }]];
       if (joined.includes("/issues/1/comments")) return [[{ body: "<!-- factory:issue-attempt:1:999:1 -->", created_at: at(1), user: { login: "github-actions" } }]];
       if (args[0] === "pr" && args[1] === "list") return [{ number: 101, headRefName: "factory/1-x", headRefOid: headA, createdAt: at(1) }];
       if (args[0] === "pr" && args[1] === "view") throw new Error("gh down");
@@ -299,11 +299,11 @@ test("assembler carry-over, failed pr view, and missing wanted run are named unk
       if (joined.endsWith("/rulesets")) return [];
       return [];
     };
-    const failed = fetchAssembledIssue("o/r", 1, "Cabeda", ["ready-for-agent"], ghFail);
+    const failed = fetchAssembledIssue("o/r", 1, "owner", ["ready-for-agent"], ghFail);
     assert.equal(failed.runsKnown, false); // wanted attempt run outside fetched window
     assert.equal(failed.input.evidenceComplete, false); // pr view failed
     const report = buildLiveReport({
-      repository: "o/r", owner: "Cabeda", asOf: at(40), issues: [failed], audit: null,
+      repository: "o/r", owner: "owner", asOf: at(40), issues: [failed], audit: null,
     });
     assert.equal(report.issues[0].outcome, "unknown");
   } finally {
@@ -317,8 +317,8 @@ test("CLI --input renders the live report offline", () => {
   try {
     const file = path.join(root, "input.json");
     writeFileSync(file, JSON.stringify({
-      repository: "o/r", owner: "Cabeda", pin: "deadbeef", asOf: at(40),
-      issues: [assembled(2, { input: { repository: "o/r", issue: 2, owner: "Cabeda", timeline: labeled(38), attempts: [] }, runs: [] })],
+      repository: "o/r", owner: "owner", pin: "deadbeef", asOf: at(40),
+      issues: [assembled(2, { input: { repository: "o/r", issue: 2, owner: "owner", timeline: labeled(38), attempts: [] }, runs: [] })],
       audit: null,
     }));
     const script = new URL("../scripts/factory/live-evidence.ts", import.meta.url).pathname;

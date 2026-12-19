@@ -13,6 +13,7 @@ import * as publisher from "../scripts/daily-review/lib.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
+import { SLUG } from "./fixtures/slug.ts";
 
 // loadConfig runs in-process here; a shell's FACTORY_* must not steer it.
 after(scrubProcessEnv());
@@ -22,8 +23,8 @@ const GOLDEN = join(ROOT, "tests/fixtures/explain");
 const RELEASE = "v1.6.0";
 const REVIEW_ONLY = join(ROOT, "examples/v1/review-only.factory.yaml");
 const FULL = join(ROOT, "examples/v1/full.factory.yaml");
-const CONVOCADOS = join(ROOT, "examples/v1/convocados.factory.yaml");
-const LEGACY = join(ROOT, "examples/convocados.factory.yaml");
+const WEB_APP = join(ROOT, "examples/v1/web-app.factory.yaml");
+const LEGACY = join(ROOT, "examples/web-app.factory.yaml");
 const LEGACY_WITHOUT_OPERATIONS = join(ROOT, "examples/dotfiles.factory.yaml");
 
 type Options = { module?: string; json?: boolean; appSlug?: string; appId?: string; forge?: string };
@@ -46,11 +47,11 @@ function golden(name: string, actual: string): void {
 describe("mordecai explain", () => {
   it("review-only", () => golden("review-only.txt", render(REVIEW_ONLY)));
   it("full", () => golden("full.txt", render(FULL)));
-  it("convocados v1", () => golden("convocados-v1.txt", render(CONVOCADOS)));
+  it("web-app v1", () => golden("web-app-v1.txt", render(WEB_APP)));
   it("legacy factory.yaml", () => {
     const text = render(LEGACY);
     assert.match(text, /^Mordecai v1\.6\.0 · legacy factory\.yaml \(no version key\)\n/);
-    golden("legacy-convocados.txt", text);
+    golden("legacy-web-app.txt", text);
   });
   it("names the app when known", () => {
     const text = render(REVIEW_ONLY, { appSlug: "acme-mordecai", appId: "123456" });
@@ -79,7 +80,7 @@ describe("mordecai explain", () => {
     assert.doesNotMatch(text, /\/mcp/);
   });
   it("explains two-way-door merging with the built-in checks", () => {
-    const text = render(CONVOCADOS).replace(/\s+/g, " ");
+    const text = render(WEB_APP).replace(/\s+/g, " ");
     assert.match(text, /Merges two-way-door Changes that pass review and required checks: CI, /);
     assert.match(text, /one-way doors wait for the owner/);
   });
@@ -311,7 +312,7 @@ describe("mordecai explain CLI", () => {
         encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }),
       });
       assert.equal(result.status, 2);
-      assert.equal(result.stderr, `No factory.yaml in ${realpathSync(dir)}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` (PATH is a local clone of Cabeda/mordecai; see docs/tutorials/review-your-first-pull-request.md#pin-a-commit) to start, or set FACTORY_CONFIG.\n`);
+      assert.equal(result.stderr, `No factory.yaml in ${realpathSync(dir)}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` (PATH is a local clone of ${SLUG}; see docs/tutorials/review-your-first-pull-request.md#pin-a-commit) to start, or set FACTORY_CONFIG.\n`);
       assert.equal(result.stdout, "");
     } finally {
       rmSync(dir, { recursive: true, force: true });

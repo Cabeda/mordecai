@@ -33,6 +33,13 @@ done
 # childless `with:` is null locally and a load-time rejection remotely).
 node "$runtime/scripts/factory/check-workflows.mjs"
 
+# Mordecai's own repository names no person, employer or other project. A
+# consumer's tree is its own business, so this runs only when the runtime is
+# the repository under test.
+if [[ "$runtime" == "$root" ]]; then
+  node "$runtime/scripts/factory/check-neutral.mjs"
+fi
+
 (cd "$runtime" && node --test tests/*.test.ts)
 if [[ "$runtime" != "$root" ]]; then
   node --test tests/*.test.ts

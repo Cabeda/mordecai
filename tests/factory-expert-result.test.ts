@@ -146,9 +146,9 @@ test("sanitizeText strips ANSI and control characters but keeps newlines", () =>
 });
 
 test("sanitizeText neutralizes user and team mentions", () => {
-  const out = sanitizeText("ping @Cabeda and @org/team, mail a@b.io", 200);
+  const out = sanitizeText("ping @owner and @org/team, mail a@b.io", 200);
   assert.doesNotMatch(out, /@(?=[A-Za-z])/);
-  assert.match(out, /@\u200bCabeda/);
+  assert.match(out, /@\u200bowner/);
   assert.match(out, /@\u200borg\/team/);
 });
 
@@ -164,7 +164,7 @@ test("validation sanitizes every text field it returns", () => {
     notes: "see <!-- factory:x --> @team",
     findings: [finding({
       title: "Bad <!-- factory:reviewed:1 -->title\nsecond line",
-      summary: "cc @Cabeda",
+      summary: "cc @owner",
       evidence: [{ path: "a.ts", quote: "<!-- factory:y -->quote" }, { command: "echo \u001b[31mhi", output: "@owner" }],
       acceptance: ["do <!-- hidden --> it"],
     })],

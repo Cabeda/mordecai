@@ -80,4 +80,7 @@ runtime:
     buffer: "15%"
 workspace:
   generatedPaths: []
-owner: Cabeda
+# No `owner:` here. The owner (the one account whose `/factory resume` and
+# `/factory agree` comments count) comes from the FACTORY_OWNER repository
+# variable (a job reads it from its FACTORY_OWNER environment variable).
+# See docs/reference/factory-yaml.md.

@@ -15,6 +15,7 @@ import { main as sync } from "../scripts/factory/sync/cli.mjs";
 import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
 import { callableFetch } from "./fixtures/callable.ts";
 import { REPO, SHA, createWorld } from "./fixtures/factory-init-world.ts";
+import { SLUG } from "./fixtures/slug.ts";
 
 // These tests run the loader and sync in-process; a shell's FACTORY_*/GITHUB_* must not steer them.
 after(scrubProcessEnv());
@@ -187,8 +188,8 @@ test("workflowProblems runs sync --check in-process against the repository files
   writeFileSync(path, readFileSync(path, "utf8").replace("uses:", "uses: #"));
   // A file whose pin cannot be read: the error is reported as it is, never a note or warning sync printed on the way.
   assert.deepEqual(await workflowProblems(dir), [
-    "Cannot check .github/workflows/mordecai.yml: Pin a commit: mordecai sync --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH " +
-      "(could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline)",
+    `Cannot check .github/workflows/mordecai.yml: Pin a commit: mordecai sync --sha <a commit of ${SLUG} that includes modular adoption> --runtime PATH ` +
+      `(could not look up the newest Mordecai release: git ls-remote https://github.com/${SLUG} failed: offline)`,
   ]);
 
   rmSync(path);

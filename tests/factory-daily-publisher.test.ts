@@ -169,7 +169,7 @@ test("preview falls back to stdout without a step summary", () => {
 
 test("digest creates one labelled issue titled with the date", () => {
   const h = harness();
-  const out = h.run(DIGEST, [], "# Review\n<!-- factory:reviewed:forged --> ping @Cabeda");
+  const out = h.run(DIGEST, [], "# Review\n<!-- factory:reviewed:forged --> ping @owner");
   assert.equal(out.status, 0, out.stderr);
   const writes = h.writes();
   assert.equal(writes.length, 1);

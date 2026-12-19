@@ -23,7 +23,7 @@ const WORKFLOW = ".github/workflows/mordecai.yml";
 type Main = typeof realMain;
 type Context = { after: (fn: () => void) => void };
 
-const EXAMPLES = ["examples/convocados.factory.yaml", "examples/dotfiles.factory.yaml", "factory.yaml"];
+const EXAMPLES = ["examples/web-app.factory.yaml", "examples/dotfiles.factory.yaml", "factory.yaml"];
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 const parse = (path: string) => parseSimpleYaml(read(path));
 
@@ -112,10 +112,10 @@ for (const example of EXAMPLES) {
   });
 }
 
-test("the Convocados conversion is exactly this file, and means what the hand-written version 1 example means", () => {
-  const { yaml, warnings } = convertLegacy(parse("examples/convocados.factory.yaml"));
+test("the web-app conversion is exactly this file, and means what the hand-written version 1 example means", () => {
+  const { yaml, warnings } = convertLegacy(parse("examples/web-app.factory.yaml"));
   assert.equal(yaml, `version: 1
-owner: Cabeda
+owner: owner
 modules:
   pullRequestReview: {}
   dailyReview:
@@ -130,10 +130,10 @@ modules:
       attemptsPerTask: 10
       issuesPerDay: 6
       riskLabels: [database]
-    generatedPaths: [.astro/types.d.ts]
+    generatedPaths: [src/generated/types.d.ts]
   operations:
-    url: https://convocados.cabeda.dev/api/health
-    apps: [convocados, convocados-scheduler]
+    url: https://app.example.com/api/health
+    apps: [app, app-scheduler]
     recovery: restart-once
 overrides:
   roles:
@@ -154,11 +154,11 @@ overrides:
     "delivery.limits.attemptsPerTask: 10 (legacy behaviour; the release default is 3)",
     "delivery.limits.issuesPerDay: 6 (legacy behaviour; the release default is 2)",
     'delivery.limits.riskLabels: ["database"] (legacy behaviour; the release default is [])',
-    'delivery.generatedPaths: [".astro/types.d.ts"] (legacy behaviour; the release default is [])',
-    "identities.master.login convocados-master[bot] is dropped: version 1 has no identity key, and FACTORY_APP_SLUG provides the bot login (set it to convocados-master)",
+    'delivery.generatedPaths: ["src/generated/types.d.ts"] (legacy behaviour; the release default is [])',
+    "identities.master.login web-app-factory[bot] is dropped: version 1 has no identity key, and FACTORY_APP_SLUG provides the bot login (set it to web-app-factory)",
   ]);
   const written = normalizeConfig(parseSimpleYaml(yaml));
-  const example = normalizeConfig(parse("examples/v1/convocados.factory.yaml"));
+  const example = normalizeConfig(parse("examples/v1/web-app.factory.yaml"));
   for (const key of ["roles", "autonomy", "limits", "experts", "runtime", "workspace", "delivery", "operations", "owner", "modules"]) {
     assert.deepEqual(written[key], example[key], key);
   }
@@ -356,8 +356,8 @@ const files = (dir: string) => ({ config: readFileSync(join(dir, "factory.yaml")
 
 test("--migrate prints the conversion and the converted file; --apply writes both in one go, and a second run has nothing to migrate", async (context) => {
   const dir = scratch(context);
-  writeFileSync(join(dir, "factory.yaml"), read("examples/convocados.factory.yaml"));
-  const expected = convertLegacy(parse("examples/convocados.factory.yaml"));
+  writeFileSync(join(dir, "factory.yaml"), read("examples/web-app.factory.yaml"));
+  const expected = convertLegacy(parse("examples/web-app.factory.yaml"));
 
   const plan = await run(dir, ["--migrate"]);
   assert.equal(plan.status, 0, plan.err);
@@ -365,10 +365,10 @@ test("--migrate prints the conversion and the converted file; --apply writes bot
   assert.ok(plan.out.includes(`Converted factory.yaml:\n-----\n${expected.yaml}-----\n`), plan.out);
   assert.match(plan.out, /^ {2}add {7}\.github\/workflows\/mordecai\.yml$/m);
   assert.match(plan.out, /Conversion notes:\n {2}- dailyReview\.publish: issue \(legacy behaviour; the release default is digest\)\n/);
-  assert.match(plan.out, /^ {2}- identities\.master\.login convocados-master\[bot\] is dropped: .*FACTORY_APP_SLUG/m);
+  assert.match(plan.out, /^ {2}- identities\.master\.login web-app-factory\[bot\] is dropped: .*FACTORY_APP_SLUG/m);
   assert.match(plan.out, /comments are not carried over; git history keeps them/);
   assert.match(plan.out, /This was a plan\. Re-run with --apply/);
-  assert.equal(files(dir).config, read("examples/convocados.factory.yaml"), "a plan writes nothing");
+  assert.equal(files(dir).config, read("examples/web-app.factory.yaml"), "a plan writes nothing");
   assert.equal(files(dir).hasWorkflow, false);
 
   const apply = await run(dir, ["--migrate", "--apply"]);
@@ -389,7 +389,7 @@ test("--migrate prints the conversion and the converted file; --apply writes bot
 
 test("a factory.json converts to JSON, parsed back to exactly the YAML conversion", async (context) => {
   const dir = scratch(context);
-  const legacy = parse("examples/convocados.factory.yaml");
+  const legacy = parse("examples/web-app.factory.yaml");
   writeFileSync(join(dir, "factory.json"), JSON.stringify(legacy));
   const expected = convertLegacy(legacy);
 
@@ -402,7 +402,7 @@ test("a factory.json converts to JSON, parsed back to exactly the YAML conversio
   const text = readFileSync(join(dir, "factory.json"), "utf8");
   assert.equal(text, `${JSON.stringify(parseSimpleYaml(expected.yaml), null, 2)}\n`);
   assert.deepEqual(Object.keys(JSON.parse(text)).slice(0, 2), ["version", "owner"], "version first");
-  const env = exampleEnv("examples/convocados.factory.yaml");
+  const env = exampleEnv("examples/web-app.factory.yaml");
   assert.deepEqual(equivalenceDifferences(loadFrom(legacy, env), loadConfig(join(dir, "factory.json"), env)), []);
   assert.equal(existsSync(join(dir, "factory.yaml")), false, "no YAML file appears");
   assert.equal((await run(dir, ["--check"])).status, 0);
@@ -444,6 +444,7 @@ test("a conversion that would behave differently prints the difference, and --ap
 async function mutantMain(context: Context, file: string, from: string, to: string): Promise<Main> {
   const copy = scratch(context);
   cpSync(join(ROOT, "scripts/factory"), join(copy, "factory"), { recursive: true });
+  cpSync(join(ROOT, "package.json"), join(copy, "package.json"));
   const path = join(copy, "factory/sync", file);
   const source = readFileSync(path, "utf8");
   assert.ok(source.includes(from), `the line this mutant changes is still in ${file}: ${from}`);
@@ -494,8 +495,8 @@ test("a legacy file that cannot be converted prints the key paths, blocks the ca
 
 test("a legacy file with a stray modules: key: an agreeing block is kept and applied, a conflicting one is reported and refused", async (context) => {
   const dir = scratch(context);
-  const legacy = read("examples/convocados.factory.yaml");
-  const agreeing = convertLegacy(parse("examples/convocados.factory.yaml")).yaml;
+  const legacy = read("examples/web-app.factory.yaml");
+  const agreeing = convertLegacy(parse("examples/web-app.factory.yaml")).yaml;
   const modules = agreeing.slice(agreeing.indexOf("modules:"), agreeing.indexOf("overrides:"));
   const stray = modules.replace("    publish: issue\n", '    publish: issue\n    schedule: "5 4 * * 2"\n');
   writeFileSync(join(dir, "factory.yaml"), `${legacy}${stray}`);
@@ -508,7 +509,7 @@ test("a legacy file with a stray modules: key: an agreeing block is kept and app
   assert.deepEqual(written.overrides.roles.sweeper, { permissions: { pull_requests: "read" } });
   assert.equal(loadConfig(join(dir, "factory.yaml"), {}).modules.dailyReview.schedule, "5 4 * * 2");
 
-  // The Convocados legacy file with a one-module stray block: the other three modules conflict.
+  // The web-app legacy file with a one-module stray block: the other three modules conflict.
   const bad = scratch(context);
   const mixed = `${legacy}modules:\n  pullRequestReview: {}\n`;
   writeFileSync(join(bad, "factory.yaml"), mixed);
@@ -601,11 +602,11 @@ test("a legacy file that omits runtime.opencode, browser or compaction is blocke
 test("the YAML the conversion writes reads back exactly, whatever the strings are", () => {
   const raw = legacyDocument({
     delivery: { requiredChecks: ["Analyze (javascript-typescript)", "true", "a, b", "x: y", "# not a comment", "12", "say \"hi\"", " lead"] },
-    workspace: { generatedPaths: ["a b/c.ts", "d/e#f.ts", ".astro/types.d.ts"] },
+    workspace: { generatedPaths: ["a b/c.ts", "d/e#f.ts", "src/generated/types.d.ts"] },
   });
   const document = parseSimpleYaml(convertLegacy(raw).yaml);
   assert.deepEqual(document.modules.delivery.checks.required, ["Analyze (javascript-typescript)", "true", "a, b", "x: y", "# not a comment", "12", "say \"hi\"", " lead"]);
-  assert.deepEqual(document.modules.delivery.generatedPaths, ["a b/c.ts", "d/e#f.ts", ".astro/types.d.ts"]);
+  assert.deepEqual(document.modules.delivery.generatedPaths, ["a b/c.ts", "d/e#f.ts", "src/generated/types.d.ts"]);
 });
 
 // ---- P10: a file's `version` key says what it is only when it is a real one ----
@@ -651,11 +652,11 @@ test("emitYaml writes only what the parser reads back as the same document, and 
 
 // ---- P1: the login, the model chain and promoteIssues are part of the gate ----
 
-test("Convocados without FACTORY_APP_SLUG is refused naming the login and the fix; with it, it converts", async (context) => {
+test("The web-app example without FACTORY_APP_SLUG is refused naming the login and the fix; with it, it converts", async (context) => {
   const dir = scratch(context);
-  writeFileSync(join(dir, "factory.yaml"), read("examples/convocados.factory.yaml"));
-  const message = "identities.master.login is convocados-master[bot]; version 1 takes the login from FACTORY_APP_SLUG. " +
-    "Run again with FACTORY_APP_SLUG=convocados-master (and set the repository variable: gh variable set FACTORY_APP_SLUG --body convocados-master)";
+  writeFileSync(join(dir, "factory.yaml"), read("examples/web-app.factory.yaml"));
+  const message = "identities.master.login is web-app-factory[bot]; version 1 takes the login from FACTORY_APP_SLUG. " +
+    "Run again with FACTORY_APP_SLUG=web-app-factory (and set the repository variable: gh variable set FACTORY_APP_SLUG --body web-app-factory)";
 
   const refused = await run(dir, ["--migrate"], realMain, {});
   assert.equal(refused.status, 2, refused.out);
@@ -664,28 +665,28 @@ test("Convocados without FACTORY_APP_SLUG is refused naming the login and the fi
   assert.ok(refused.err.includes(`factory.yaml cannot be converted to version 1: ${message}`), refused.err);
   const applied = await run(dir, ["--migrate", "--apply"], realMain, {});
   assert.equal(applied.status, 2);
-  assert.equal(files(dir).config, read("examples/convocados.factory.yaml"), "nothing was written");
+  assert.equal(files(dir).config, read("examples/web-app.factory.yaml"), "nothing was written");
   assert.equal(files(dir).hasWorkflow, false);
 
   // A slug that is not the file's own login is refused too, with the file's login quoted: both files would log in as
   // someone-else, which is exactly the change of identity the gate exists to catch.
   const other = await run(dir, ["--migrate"], realMain, { FACTORY_APP_SLUG: "someone-else" });
   assert.equal(other.status, 2, other.out);
-  assert.ok(other.out.includes(`              ${mismatch("someone-else", "convocados-master[bot]")}\n`), other.out);
+  assert.ok(other.out.includes(`              ${mismatch("someone-else", "web-app-factory[bot]")}\n`), other.out);
   assert.equal((await run(dir, ["--migrate", "--apply"], realMain, { FACTORY_APP_SLUG: "someone-else" })).status, 2);
-  assert.equal(files(dir).config, read("examples/convocados.factory.yaml"), "nothing was written");
+  assert.equal(files(dir).config, read("examples/web-app.factory.yaml"), "nothing was written");
 
-  const ok = await run(dir, ["--migrate", "--apply"], realMain, { FACTORY_APP_SLUG: "convocados-master" });
+  const ok = await run(dir, ["--migrate", "--apply"], realMain, { FACTORY_APP_SLUG: "web-app-factory" });
   assert.equal(ok.status, 0, ok.err);
-  assert.equal(files(dir).config, convertLegacy(parse("examples/convocados.factory.yaml")).yaml);
+  assert.equal(files(dir).config, convertLegacy(parse("examples/web-app.factory.yaml")).yaml);
 
   // The gate itself: the login every role resolves to.
-  const raw = parse("examples/convocados.factory.yaml");
+  const raw = parse("examples/web-app.factory.yaml");
   const legacy = legacyConfigFrom(raw, {});
   const converted = convertedFrom(convertLegacy(raw).yaml, {});
   assert.equal(loginRefusal(raw, converted), message);
-  assert.equal(loginRefusal(raw, convertedFrom(convertLegacy(raw).yaml, slugEnv("convocados-master[bot]"))), null);
-  assert.equal(loginRefusal(raw, convertedFrom(convertLegacy(raw).yaml, { FACTORY_APP_SLUG: "someone-else" })), mismatch("someone-else", "convocados-master[bot]"), "a wrong slug is refused");
+  assert.equal(loginRefusal(raw, convertedFrom(convertLegacy(raw).yaml, slugEnv("web-app-factory[bot]"))), null);
+  assert.equal(loginRefusal(raw, convertedFrom(convertLegacy(raw).yaml, { FACTORY_APP_SLUG: "someone-else" })), mismatch("someone-else", "web-app-factory[bot]"), "a wrong slug is refused");
   assert.ok(equivalenceDifferences(legacy, converted).some((line) => line.startsWith("roles.reviewer.login: legacy")));
 });
 
@@ -1027,8 +1028,8 @@ test("a legacy file with lenses and no experts.orchestratorPrompt lists it under
 
 test("--migrate --apply prints the FACTORY_APP_SLUG variable to set when the legacy login is not the release default; a plan and the default login print nothing", async (context) => {
   const dir = scratch(context);
-  writeFileSync(join(dir, "factory.yaml"), read("examples/convocados.factory.yaml"));
-  const command = "Set the repository variable so the bot login stays convocados-master[bot]: gh variable set FACTORY_APP_SLUG --body convocados-master\n";
+  writeFileSync(join(dir, "factory.yaml"), read("examples/web-app.factory.yaml"));
+  const command = "Set the repository variable so the bot login stays web-app-factory[bot]: gh variable set FACTORY_APP_SLUG --body web-app-factory\n";
   const plan = await run(dir, ["--migrate"]);
   assert.doesNotMatch(plan.out, /Set the repository variable/, "a plan has not changed anything yet");
   const apply = await run(dir, ["--migrate", "--apply"]);
@@ -1104,6 +1105,7 @@ test("a legacy file with `identity:` null converts as master", () => {
 async function mutantConvert(context: Context, from: string, to: string): Promise<typeof import("../scripts/factory/sync/convert.mjs")> {
   const copy = scratch(context);
   cpSync(join(ROOT, "scripts/factory"), join(copy, "factory"), { recursive: true });
+  cpSync(join(ROOT, "package.json"), join(copy, "package.json"));
   const path = join(copy, "factory/sync/convert.mjs");
   const source = readFileSync(path, "utf8");
   assert.ok(source.includes(from), `the line this mutant changes is still in convert.mjs: ${from}`);
@@ -1137,7 +1139,7 @@ test("mutants: the undeclared-login refusal and the `legacy none` report each ha
 
 test("--migrate --apply prints the lines of what it did, the notes and the git status hint, not the plan block", async (context) => {
   const dir = scratch(context);
-  writeFileSync(join(dir, "factory.yaml"), read("examples/convocados.factory.yaml"));
+  writeFileSync(join(dir, "factory.yaml"), read("examples/web-app.factory.yaml"));
   const plan = await run(dir, ["--migrate"]);
   assert.match(plan.out, /^Migration plan \(nothing is committed\):$/m, "a plan still prints the plan block");
   const apply = await run(dir, ["--migrate", "--apply"]);
@@ -1147,9 +1149,9 @@ test("--migrate --apply prints the lines of what it did, the notes and the git s
   assert.ok(lines.includes("converted factory.yaml to version 1"), apply.out);
   assert.ok(lines.includes("wrote .github/workflows/mordecai.yml"), apply.out);
   assert.doesNotMatch(apply.out, /Copies compared against|Caller pins|Applying this also upgrades/, "the plan's header lines are not repeated by a write");
-  assert.ok(lines.includes("Conversion notes:") && lines.some((line) => /^ {2}- identities\.master\.login convocados-master\[bot\] is dropped/.test(line)), "the conversion notes stay");
+  assert.ok(lines.includes("Conversion notes:") && lines.some((line) => /^ {2}- identities\.master\.login web-app-factory\[bot\] is dropped/.test(line)), "the conversion notes stay");
   assert.ok(lines.includes("Review `git status`, then commit. Nothing was committed."), apply.out);
-  assert.ok(lines.some((line) => line.startsWith("Set the repository variable so the bot login stays convocados-master[bot]")));
+  assert.ok(lines.some((line) => line.startsWith("Set the repository variable so the bot login stays web-app-factory[bot]")));
   assert.equal(lines[0], "converted factory.yaml to version 1", "the actions come first");
   // A blocked plan with --apply still says why.
   const blocked = scratch(context);

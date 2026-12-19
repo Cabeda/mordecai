@@ -204,10 +204,10 @@ test("a factory Change without a passing Factory Review check is never eligible,
 
 // ---- a legacy file's delivery.requiredChecks reaches the gate ----
 
-const CONVOCADOS_LEGACY = join(ROOT, "examples/convocados.factory.yaml");
+const WEB_APP_LEGACY = join(ROOT, "examples/web-app.factory.yaml");
 const LEGACY_REQUIRED = "CI / legacy";
 const legacyYaml = (checks: string[]) =>
-  `${readFileSync(CONVOCADOS_LEGACY, "utf8")}\ndelivery:\n  requiredChecks: [${checks.map((name) => `"${name}"`).join(", ")}]\n`;
+  `${readFileSync(WEB_APP_LEGACY, "utf8")}\ndelivery:\n  requiredChecks: [${checks.map((name) => `"${name}"`).join(", ")}]\n`;
 
 test("a legacy file's delivery.requiredChecks becomes modules.delivery.requiredChecks", (context) => {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-legacy-checks-"));
@@ -216,7 +216,7 @@ test("a legacy file's delivery.requiredChecks becomes modules.delivery.requiredC
   const config = loadConfig(join(dir, "factory.yaml"), {});
   assert.equal(config.version, 0, "still the legacy shape");
   assert.deepEqual(config.modules.delivery.requiredChecks, [LEGACY_REQUIRED, "lint"]);
-  writeFileSync(join(dir, "none.yaml"), readFileSync(CONVOCADOS_LEGACY, "utf8"));
+  writeFileSync(join(dir, "none.yaml"), readFileSync(WEB_APP_LEGACY, "utf8"));
   assert.deepEqual(loadConfig(join(dir, "none.yaml"), {}).modules.delivery.requiredChecks, []);
 });
 

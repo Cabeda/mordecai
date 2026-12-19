@@ -4,6 +4,7 @@ import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { activeAttempts } from "./decisions.ts";
 import { loadConfig, resolveRole } from "./config.mjs";
+import { requireRepository } from "./repository.mjs";
 
 interface Operations { url: string; apps: string[]; recovery: string }
 interface Recovery {
@@ -47,6 +48,11 @@ async function waitForHealth(url: string): Promise<boolean> {
 }
 
 /** CLI failures can embed credentials in stderr; redact before logs or issue publication. */
+/** An app named `*-scheduler` deploys with its own token (FLY_SCHEDULER_TOKEN); every other app uses FLY_DEPLOY_TOKEN. */
+export function isSchedulerApp(app: string): boolean {
+  return /-scheduler$/.test(app);
+}
+
 export function recoveryError(error: unknown): string {
   const failure = error as { message?: string; stderr?: Buffer | string } | null;
   let detail = [failure?.message ?? String(error), failure?.stderr?.toString()].filter(Boolean).join("\n");
@@ -72,7 +78,7 @@ async function main(): Promise<void> {
     return;
   }
   const healthy = await waitForHealth(config.operations.url);
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const repo = requireRepository();
   const gh = (...args: string[]) => execFileSync("gh", [...args, "--repo", repo], { encoding: "utf8" }).trim();
   if (!healthy) {
     const activeReleases = execFileSync("gh", ["run", "list", "--repo", repo, "--workflow", "release.yml", "--status", "in_progress", "--json", "databaseId"], { encoding: "utf8" });
@@ -114,7 +120,7 @@ async function main(): Promise<void> {
       if (!reserved) {
         // Check every credential and the executable before consuming the single attempt.
         for (const target of config.operations.apps) {
-          const name = target === "convocados-scheduler" ? "FLY_SCHEDULER_TOKEN" : "FLY_DEPLOY_TOKEN";
+          const name = isSchedulerApp(target) ? "FLY_SCHEDULER_TOKEN" : "FLY_DEPLOY_TOKEN";
           if (!process.env[name]) throw new Error(`Missing ${name} recovery credentials for ${target}`);
         }
         execFileSync("flyctl", ["version"], { stdio: "pipe" });
@@ -122,7 +128,7 @@ async function main(): Promise<void> {
         gh("issue", "comment", String(number), "--body", `${marker}\nReserving the single recovery attempt and initiating service restarts. Persistent storage is retained; completion is reported separately.`);
         reserved = true;
       }
-      const token = app === "convocados-scheduler" ? process.env.FLY_SCHEDULER_TOKEN : process.env.FLY_DEPLOY_TOKEN;
+      const token = isSchedulerApp(app) ? process.env.FLY_SCHEDULER_TOKEN : process.env.FLY_DEPLOY_TOKEN;
       execFileSync("flyctl", ["apps", "restart", app], { env: { ...process.env, FLY_API_TOKEN: token }, stdio: "pipe" });
     },
   }).catch((error: unknown) => {

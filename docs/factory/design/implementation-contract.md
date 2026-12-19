@@ -6,7 +6,7 @@ must change an interface, say so in your report; do not silently diverge.
 
 Working rules for every work package:
 
-- Work only in `/Users/jose.cabeda/Git/mordecai-modular` (branch
+- Work only in the checkout your work package names (branch
   `feat/modular-adoption`). Edit only the files your package owns. Do not
   commit, push, or call GitHub/GitLab APIs that write.
 - Node 24, no new npm dependencies in runtime code (`scripts/`). Tests use
@@ -81,7 +81,7 @@ intake === "handle"`); `merge` → `autonomy.mergeTwoWayDoors`; `conflicts` →
 keep their roles with `permissions: {}`. `overrides.{roles,limits,runtime}`
 merge last; a role permission override may only lower a scope, except an
 explicit owner grant listed in `overrides.roles.<role>.permissions`, which is
-allowed and recorded in `sources` as `"file"` (Convocados needs
+allowed and recorded in `sources` as `"file"` (for example
 `orchestrator.discussions: write`).
 
 `loadConfig()` in `config.mjs` calls `normalizeConfig` for v1 files before
@@ -95,8 +95,8 @@ Validation errors throw `Error` whose message names the offending key path.
 `scripts/factory/sync/generate.mjs`
 
 ```js
-export function githubWorkflow(modules, { repository = "Cabeda/mordecai", sha, tag }): string
-export function gitlabCi(modules, { project = "cabeda/mordecai", sha, tag }): string
+export function githubWorkflow(modules, { repository = "OWNER/mordecai", sha, tag }): string
+export function gitlabCi(modules, { project = "OWNER/mordecai", sha, tag }): string
 export const MODULE_WORKFLOWS  // module -> [{ file: "factory-reviewer.yml", job: "pull-request-review", on: {...}, permissions: {...} }]
 ```
 

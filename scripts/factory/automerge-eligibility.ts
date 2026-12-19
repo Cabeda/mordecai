@@ -1,4 +1,5 @@
-import { blockedLabel, roleLogin } from "./config.mjs";
+import { blockedLabel, loadConfig, roleLogin } from "./config.mjs";
+import { oneWayRules } from "./path-globs.mjs";
 import { coversHead, latestSignedVerdict, type ReviewEntry, type SignatureCheck } from "./verdict-ledger.ts";
 
 /**
@@ -63,14 +64,20 @@ export interface PullRequestFacts {
    * REQUIRED_CHECKS and can never remove a built-in one.
    */
   requiredChecks?: readonly string[];
+  /**
+   * Extra one-way path globs from the configuration
+   * (`modules.delivery.oneWayPaths`). Additive: they are unioned with
+   * ONE_WAY_PATHS and can never remove a built-in rule.
+   */
+  oneWayPaths?: readonly string[];
 }
 
 /**
  * Checks that must be present *and* successful. A missing check is not a pass.
  *
- * `CI` and `Analyze (javascript-typescript)` are the two contexts the `main`
- * rulesets actually mark required — verified against
- * `repos/Cabeda/Convocados/rulesets`, not guessed. `Typecheck`, `Lint`,
+ * `CI` and `Analyze (javascript-typescript)` are the two contexts a `main`
+ * ruleset marks required — verified against the repository's rulesets, not
+ * guessed. `Typecheck`, `Lint`,
  * `Dependency Audit` and `Build` are the individual gates that `CI` aggregates,
  * and they are named separately so that a red member cannot hide behind a green
  * aggregate.
@@ -86,7 +93,7 @@ export const REQUIRED_CHECKS = [
   "Lint",
   "Dependency Audit",
   "Build",
-  // Both `main` rulesets require it (13717171 and 20842995, verified against
+  // The `main` rulesets require it (verified against
   // repos/…/rules/branches/main). Without it the decision can say "eligible"
   // and `gh pr merge` is then rejected by branch protection.
   "PR Links Issue",
@@ -199,35 +206,14 @@ export function explain(pr: PullRequestFacts, verdict: Verdict): string {
 // reverts, but the data, the tokens or the pipeline do not. Those keep the
 // human gate they always had.
 
-export const FACTORY_AUTHOR = "app/convocarados-factory";
-/** A path whose merge outlives a revert. Every entry is a real blast radius. */
+/**
+ * A path whose merge outlives a revert. Every entry is a real blast radius.
+ * Only rules that hold for any repository live here; a repository adds its own
+ * (migrations, auth, deploy configuration) as `modules.delivery.oneWayPaths`,
+ * which can only add to this list.
+ */
 export const ONE_WAY_PATHS: Array<{ match: RegExp; why: string }> = [
   { match: /^factory\.(ya?ml|json)$/, why: "the factory authority configuration" },
-  { match: /^prisma\/migrations\//, why: "a database migration" },
-  { match: /^prisma\/schema\.prisma$/, why: "a schema change" },
-  // Any server module whose name says auth, token, session, cron, scheduler or
-  // a push *credential*. `push` alone is not one: `push.server.ts` sends
-  // notifications, and flagging it made the bot's own delivery Changes
-  // unmergeable. The credential surfaces are the routes below.
-  { match: /^src\/lib\/[^/]*(auth|token|oauth|session|cron|schedul|vapid|apikey|jwks|secret|credential|admin)[^/]*\.server\.ts$/i, why: "auth, token or scheduler handling" },
-  { match: /^src\/pages\/api\/auth\//, why: "an auth route" },
-  { match: /^src\/pages\/api\/(cron|internal|admin)\//, why: "a privileged route" },
-  { match: /^src\/pages\/api\/push\//, why: "push credentials" },
-  { match: /^src\/pages\/api\/.*push[^/]*\.ts$/, why: "push credentials" },
-  { match: /^src\/pages\/api\/me\/(credentials|api-keys)/, why: "account credentials" },
-  { match: /^src\/lib\/merge[^/]*\.server\.ts$/, why: "account merging — it hard-deletes users" },
-  // Naming files one at a time missed `backfillMergedIdentity.server.ts`,
-  // `merge-player.ts`, `purge-player.ts` and `me/account.ts` in the same round.
-  // The rule is the word: any segment of the path that says the change can
-  // destroy data, mint a credential, or run on a schedule is one-way.
-  { match: /(^|\/)[^/]*(merge|purge|delete|backfill|invite|account|payment|billing)[^/]*(\/|$|\.)/i, why: "irreversible data or money" },
-  { match: /^src\/lib\/invite[^/]*\.server\.ts$/, why: "invite tokens" },
-  { match: /^src\/pages\/api\/events\/\[id\]\/invites\.ts$/, why: "invite tokens" },
-  { match: /^src\/pages\/api\/(me\/calendar-token|oauth-callback|invite\/)/, why: "a token route" },
-  // The scheduler is its own service, with its own lockfile and image; the
-  // root `scripts/*schedul*` anchor did not cover it.
-  { match: /^scheduler\//, why: "the scheduler service" },
-  { match: /^src\/lib\/oauth/, why: "OAuth and token handling" },
   { match: /^\.github\//, why: "the workflows that run the factory" },
   // The decision and the instructions are the most one-way files here: a Change
   // that weakens them is green, approved, and then executes on the next tick.
@@ -240,21 +226,21 @@ export const ONE_WAY_PATHS: Array<{ match: RegExp; why: string }> = [
   { match: /^\.opencode(\/|$)/, why: "the roles' instructions" },
   { match: /^AGENTS\.md$/, why: "the constitution" },
   { match: /^(package\.json|pnpm-lock\.yaml)$/, why: "dependencies" },
-  { match: /^android-app\/(gradle|libs\.versions\.toml|.*\.gradle\.kts?$)/, why: "the Android build" },
-  { match: /^(fly\.toml|Dockerfile|deploy\/|litestream\.ya?ml$)/, why: "deploy configuration" },
-  { match: /^scripts\/[^/]*(schedul|backfill|cron)/i, why: "the scheduler" },
   // The checks the merge itself trusts. Editing one is editing the measurement.
-  { match: /^scripts\/(ci-gate|check-pr-closing-keyword|route-coverage)/, why: "a required check" },
+  { match: /^scripts\/(ci-gate|check-pr-closing-keyword)/, why: "a required check" },
   { match: /^(vitest|stryker|playwright)\.config\./, why: "the measurement itself" },
 ];
 
-/** The factory App, under every spelling GitHub has returned for it. */
-export const FACTORY_IDENTITY = /^(app\/)?convocarados-factory(\[bot\])?$/;
+/** `delivery.oneWayPaths` from the configuration: the repository's own one-way globs, added to ONE_WAY_PATHS. */
+export function configuredOneWayPaths(config: { modules?: { delivery?: { oneWayPaths?: string[] } } } = loadConfig()): string[] {
+  return config.modules?.delivery?.oneWayPaths ?? [];
+}
 
-export function isTwoWayDoor(files: string[]): Verdict {
+export function isTwoWayDoor(files: string[], oneWayPaths: readonly string[] = []): Verdict {
   const reasons: string[] = [];
+  const rules = [...ONE_WAY_PATHS, ...oneWayRules(oneWayPaths)];
   for (const file of files) {
-    const hit = ONE_WAY_PATHS.find((p) => p.match.test(file));
+    const hit = rules.find((p) => p.match.test(file));
     if (hit) reasons.push(`${file} is ${hit.why} — a one-way door`);
   }
   return { eligible: reasons.length === 0, reasons };
@@ -305,7 +291,7 @@ export function decideFactoryMerge(pr: FactoryFacts): Verdict {
     else if (check.conclusion !== "success") reasons.push(`required check "${required}" concluded ${check.conclusion}`);
   }
 
-  const door = isTwoWayDoor(pr.files);
+  const door = isTwoWayDoor(pr.files, pr.oneWayPaths);
   reasons.push(...door.reasons);
 
   if (!pr.verify) {

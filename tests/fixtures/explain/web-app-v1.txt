@@ -36,8 +36,8 @@ delivery           enabled
   Limits       3 Changes at a time · 10 attempts per task · 6 issues per day · exclusive risk lanes:
                database
 operations         enabled
-  Runs on      health URL https://convocados.cabeda.dev/api/health every 5 minutes
+  Runs on      health URL https://app.example.com/api/health every 5 minutes
   Identity     not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>;
                mordecai init sets it on a new install; until then mordecai-factory[bot])
   Recovery     restart-once
-  Publishes    health reports; restarts convocados, convocados-scheduler once when a check fails
+  Publishes    health reports; restarts app, app-scheduler once when a check fails

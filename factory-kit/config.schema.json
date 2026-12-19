@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Cabeda/mordecai/factory-kit/config.schema.json",
+  "$id": "urn:mordecai:factory-kit:config.schema.json",
   "title": "Mordecai factory.yaml, version 1 (modules)",
   "description": "Editor support only. scripts/factory/modules.mjs is the authority at runtime and also checks that experts, tools and secret names resolve.",
   "type": "object",
@@ -46,7 +46,8 @@
               }
             },
             "limits": { "$ref": "#/$defs/limits" },
-            "generatedPaths": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/repoPath" } }
+            "generatedPaths": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/repoPath" } },
+            "oneWayPaths": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/repoPath" }, "description": "Path globs (*, **, ?, trailing /) whose changes keep the human gate. Added to the built-in one-way paths, never replaces them." }
           }
         },
         "operations": {
@@ -93,6 +94,7 @@
       "description": "Advanced. A permission override can only lower what the enabled modules grant, or add a scope no release profile carries.",
       "additionalProperties": false,
       "properties": {
+        "legacyLogins": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[\\w-]+\\[bot\\]$" }, "description": "Bot logins an earlier factory installation acted as; their historical comments and commits still count as the factory's own." },
         "roles": {
           "type": "object",
           "propertyNames": { "enum": ["orchestrator", "implementer", "repairer", "integrator", "reviewer", "merger", "janitor", "operator", "sweeper"] },

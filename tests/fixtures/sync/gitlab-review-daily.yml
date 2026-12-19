@@ -4,12 +4,12 @@
 # Pipeline schedules are not YAML. `mordecai sync --forge gitlab` prints the commands that
 # create them; the daily job only runs from a schedule that sets MORDECAI_SCHEDULE=dailyReview.
 include:
-  - component: gitlab.com/cabeda/mordecai/pull-request-review@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+  - component: gitlab.com/example/mordecai/pull-request-review@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     inputs:
       ref: 0123456789abcdef0123456789abcdef01234567
       rules:
         - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-  - component: gitlab.com/cabeda/mordecai/daily-review@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+  - component: gitlab.com/example/mordecai/daily-review@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     inputs:
       ref: 0123456789abcdef0123456789abcdef01234567
       rules:

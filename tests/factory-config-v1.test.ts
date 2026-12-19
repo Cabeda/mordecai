@@ -24,9 +24,9 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const at = (path: string) => join(ROOT, path);
 const REVIEW_ONLY = at("examples/v1/review-only.factory.yaml");
 const FULL = at("examples/v1/full.factory.yaml");
-const CONVOCADOS_V1 = at("examples/v1/convocados.factory.yaml");
-const CONVOCADOS_LEGACY = at("examples/convocados.factory.yaml");
-const V1_EXAMPLES = [REVIEW_ONLY, FULL, CONVOCADOS_V1];
+const WEB_APP_V1 = at("examples/v1/web-app.factory.yaml");
+const WEB_APP_LEGACY = at("examples/web-app.factory.yaml");
+const V1_EXAMPLES = [REVIEW_ONLY, FULL, WEB_APP_V1];
 const LEGACY_FILES = [
   at("factory.yaml"),
   ...readdirSync(at("examples")).filter((name) => name.endsWith(".factory.yaml")).map((name) => at(`examples/${name}`)),
@@ -90,7 +90,7 @@ test("the full example resolves every module, expert, tool and override", () => 
   });
   assert.deepEqual(config.experts, { orchestratorPrompt: ".opencode/prompts/daily-orchestrator.md", lenses: ["architecture", "security", "qa"] });
   assert.deepEqual(config.autonomy, { triageMode: "advise", promoteIssues: false, mergeTwoWayDoors: false, resolveConflicts: false });
-  assert.deepEqual(config.delivery, { requiredChecks: ["CI"] });
+  assert.deepEqual(config.delivery, { requiredChecks: ["CI"], oneWayPaths: [] });
   assert.deepEqual(config.limits, { concurrentChanges: 1, attemptsPerTask: 3, issuesPerDay: 2, riskLabels: ["database"] });
   assert.deepEqual(config.workspace, { generatedPaths: ["dist/schema.d.ts"] });
   assert.deepEqual(config.operations, { url: "https://app.example.com/api/health", apps: ["web"], recovery: "report" });
@@ -177,16 +177,16 @@ test("legacy files load unchanged apart from the added version and modules keys"
 });
 
 test("a legacy file gets a modules view of what it effectively enables", () => {
-  const convocados = load(CONVOCADOS_LEGACY);
-  assert.equal(convocados.modules.pullRequestReview.enabled, true);
-  assert.equal(convocados.modules.delivery.enabled, true);
-  assert.equal(convocados.modules.delivery.merge, "twoWayDoors");
-  assert.equal(convocados.modules.delivery.intake, "handle");
-  assert.equal(convocados.modules.delivery.conflicts, "resolve");
-  assert.deepEqual(convocados.modules.delivery.generatedPaths, [".astro/types.d.ts"]);
-  assert.equal(convocados.modules.operations.enabled, true);
-  assert.equal(convocados.modules.operations.url, "https://convocados.cabeda.dev/api/health");
-  assert.equal(convocados.modules.dailyReview.experts.length, 8);
+  const webApp = load(WEB_APP_LEGACY);
+  assert.equal(webApp.modules.pullRequestReview.enabled, true);
+  assert.equal(webApp.modules.delivery.enabled, true);
+  assert.equal(webApp.modules.delivery.merge, "twoWayDoors");
+  assert.equal(webApp.modules.delivery.intake, "handle");
+  assert.equal(webApp.modules.delivery.conflicts, "resolve");
+  assert.deepEqual(webApp.modules.delivery.generatedPaths, ["src/generated/types.d.ts"]);
+  assert.equal(webApp.modules.operations.enabled, true);
+  assert.equal(webApp.modules.operations.url, "https://app.example.com/api/health");
+  assert.equal(webApp.modules.dailyReview.experts.length, 8);
   const root = load(at("factory.yaml"));
   assert.equal(root.modules.delivery.merge, "manual");
   assert.equal(root.modules.operations.enabled, false);
@@ -251,9 +251,9 @@ test("an unsupported version is an error, not a legacy file", () => {
   }
 });
 
-test("the v1 Convocados file resolves to the same policy as the legacy one", () => {
-  const legacy = load(CONVOCADOS_LEGACY);
-  const modular = load(CONVOCADOS_V1);
+test("the v1 web-app file resolves to the same policy as the legacy one", () => {
+  const legacy = load(WEB_APP_LEGACY);
+  const modular = load(WEB_APP_V1);
   assert.deepEqual(permissionsOf(modular), permissionsOf(legacy));
   assert.deepEqual(Object.keys(modular.roles), Object.keys(legacy.roles));
   const { triageMode: _explicit, ...autonomy } = modular.autonomy;
@@ -268,7 +268,7 @@ test("the v1 Convocados file resolves to the same policy as the legacy one", () 
   assert.deepEqual(modular.runtime, legacy.runtime);
   assert.deepEqual(modular.modules.delivery, { ...legacy.modules.delivery, requiredChecks: [] });
   // The App identity is a deployment value (FACTORY_APP_SLUG), not part of the policy.
-  assert.equal(load(CONVOCADOS_V1, { FACTORY_APP_SLUG: "convocados-master" }).identities.master.login, legacy.identities.master.login);
+  assert.equal(load(WEB_APP_V1, { FACTORY_APP_SLUG: "web-app-factory" }).identities.master.login, legacy.identities.master.login);
 });
 
 test("the release runtime pin equals the repository's own factory.yaml", () => {
@@ -412,7 +412,7 @@ test("legacy top-level keys are errors that name the key", () => {
   for (const key of ["identity", "identities", "roles", "autonomy", "limits", "runtime", "workspace"]) {
     expectIssue(v1({ [key]: key === "identity" ? "master" : {} }), key, /legacy key/);
   }
-  assert.deepEqual(issuesOf(v1({ owner: "Cabeda" })), [], "owner is allowed in v1");
+  assert.deepEqual(issuesOf(v1({ owner: "owner" })), [], "owner is allowed in v1");
   expectIssue(v1({ owner: "not a login" }), "owner", /login/);
   expectIssue(v1({ experts: ["qa", "security"] }), "experts", /map/);
 });

@@ -45,7 +45,7 @@ const stringList = (maxItems, maxLength) => ({
 /** JSON Schema (2020-12) for ExpertResult. `validateExpertResult` enforces the same rules and more (see docs). */
 export const EXPERT_RESULT_SCHEMA = Object.freeze({
   $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "https://github.com/Cabeda/mordecai/schemas/expert-result.json",
+  $id: "urn:mordecai:schemas:expert-result.json",
   title: "ExpertResult",
   type: "object",
   required: ["expert", "source", "input", "status", "findings"],

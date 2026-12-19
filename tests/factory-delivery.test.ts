@@ -186,7 +186,7 @@ test("a no-issue labelled blocked slice opens a Change with a stripped body; unl
 });
 
 test("delivery with no handoff evidence releases this run's lease instead of blocking", (context) => {
-  // Convocados 2026-12-11: the factory job was skipped, no artifact was
+  // A consumer run: the factory job was skipped, no artifact was
   // uploaded, and delivery still labelled eight ready issues factory:blocked.
   // It must instead leave the Issue ready and free the lease it took (#57).
   const temp = mkdtempSync(join(tmpdir(), "mordecai-delivery-"));

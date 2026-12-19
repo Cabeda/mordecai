@@ -15,6 +15,7 @@ import { execFileSync } from "node:child_process";
 import {
   BEHIND_BASE,
   type Check,
+  configuredOneWayPaths,
   decideFactoryMerge,
   type FactoryFacts,
   explain,
@@ -22,8 +23,9 @@ import {
 } from "./automerge-eligibility.ts";
 import { latestSignedVerdict, reviewEntries, signedVerifier } from "./verdict-ledger.ts";
 import { currentPatchId } from "./patch-id.ts";
+import { requireRepository } from "./repository.mjs";
 
-const REPO = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+const REPO = requireRepository();
 const DRY_RUN = process.env.DRY_RUN === "true";
 /** The App key the Reviewer's job signs with and the Fixer's job never sees. */
 const APP_KEY = process.env.FACTORY_APP_KEY ?? "";
@@ -114,6 +116,7 @@ function factsFor(pr: RawPr): { facts: FactoryFacts; verdict: Verdict } {
     labels: pr.labels.map((l) => l.name),
     checks: checksFor(pr),
     requiredChecks: configuredRequiredChecks(),
+    oneWayPaths: configuredOneWayPaths(),
     files: detail.files.map((f) => f.path),
     // One normaliser for both surfaces. It reads `submittedAt` from reviews —
     // `createdAt` does not exist there, and mapping it produced NaN ordering.

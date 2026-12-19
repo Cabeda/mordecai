@@ -4,15 +4,14 @@
 
 Mordecai is consumed, not copied. A consumer repo makes six decisions and
 inherits everything else; this document is the whole contract, and the
-lessons that produced it (Convocados migration, December 2026 — see
-`retros/2026-12-10-factory-loops.md` and its follow-ups).
+lessons that produced it (migrating a repository from copied workflows).
 
 ## The six decisions (everything else is inherited)
 
 1. **One policy file.** `factory.yaml` at the repo root is the only
    Mordecai-owned configuration: identity, roles, limits, autonomy,
    one-way doors (via the runtime's defaults + your paths). Start from
-   `examples/convocados.factory.yaml` (full) or `examples/dotfiles.factory.yaml`
+   `examples/web-app.factory.yaml` (full) or `examples/dotfiles.factory.yaml`
    (minimal, manual merge only).
 2. **Workflows are copied once; their bodies are Mordecai's.** Copy
    `.github/workflows/factory-*.yml` from the pinned Mordecai release. You
@@ -22,7 +21,7 @@ lessons that produced it (Convocados migration, December 2026 — see
 
    ```yaml
    - uses: actions/checkout@<sha>            # your repo
-   - uses: Cabeda/mordecai/.github/actions/factory-runtime@<sha>  # v1.1.0
+   - uses: OWNER/mordecai/.github/actions/factory-runtime@<sha>  # v1.1.0
      with:
        ref: v1.1.0
    ```
@@ -38,7 +37,7 @@ lessons that produced it (Convocados migration, December 2026 — see
 4. **Gate 1 is the one seam you adapt.** `scripts/factory/gate.sh` is yours:
    copy it out of the runtime and replace the command list with your repo's
    checks. Keep the contract — sequential, exit 0/1, `--base <ref>`,
-   `--skip-android`/`--skip-e2e` where meaningful, advisory size cap
+   optional skip flags for slow steps where meaningful, advisory size cap
    (warn, never escalate). Everything the gate *means* (thresholds are a
    ratchet, never game a metric) is Mordecai's and not adaptable.
 5. **Labels are fixed.** `ready-for-agent` (queued — only the owner or the
@@ -53,7 +52,7 @@ lessons that produced it (Convocados migration, December 2026 — see
 
 1. Copy the twelve `factory-*.yml` templates from the Mordecai release you
    pin. Do not carry a local `factory-token` action — templates reference
-   `Cabeda/mordecai/.github/actions/factory-token@<ref>` remotely.
+   `OWNER/mordecai/.github/actions/factory-token@<ref>` remotely.
 2. Drop in `factory.yaml` from the closest example; set `owner`, the App
    login, and your one-way paths.
 3. Create the GitHub App (or extend its installation), then set repo
@@ -76,15 +75,15 @@ lessons that produced it (Convocados migration, December 2026 — see
 
 ## Profiles (what adaptation actually looks like)
 
-- **Web app** (convocados): gate = lint, typecheck, tests+coverage,
-  route-coverage, audit; Android steps skip when the diff cannot touch
-  Kotlin. CI adds e2e/builds. One-way doors: workflows, migrations, auth,
-  deploy config, `factory.yaml`, the runtime symlinks.
-- **Android app** (e.g. pos-mobile): gate = lint (detekt/ktlint), unit
-  tests **executed** (compile-only test tasks are a gap, not a gate),
-  `assembleDebug` for each flavor/module in the Change. No database, no
-  deploy adapter: set `mergeTwoWayDoors: true` only after the gate has
-  earned it on a pilot issue.
+- **Web app**: gate = lint, typecheck, tests+coverage, audit; platform
+  steps skip when the diff cannot touch them. CI adds e2e/builds. One-way
+  doors: workflows, migrations, auth, deploy config, `factory.yaml`, the
+  runtime symlinks (declare the repository's own as
+  `modules.delivery.oneWayPaths`).
+- **Mobile app**: gate = lint, unit tests **executed** (compile-only test
+  tasks are a gap, not a gate), a debug build for each flavor/module in the
+  Change. No database, no deploy adapter: set `mergeTwoWayDoors: true` only
+  after the gate has earned it on a pilot issue.
 - **Minimal / config repo** (dotfiles): no deploy, no health adapter,
   manual merge (`mergeTwoWayDoors: false`) until trust is earned. Gate =
   config lint + apply-dry-run where one exists.
@@ -120,7 +119,7 @@ lessons that produced it (Convocados migration, December 2026 — see
    review by the App on its own PRs; any prompt/script reading
    `--json reviews` reads an empty list. Read the signed verdict comment.
 7. **Consumer-main deltas flow upstream, promptly.** `intake.ts` existed
-   only in Convocados' vendored copy after extraction; the migration
+   only in a consumer's vendored copy after extraction; the migration
    surfaced it as a merge conflict. The runtime is the source of truth:
    port consumer-only runtime changes to Mordecai and cut a minor release
    instead of letting vendored copies diverge again.
@@ -131,14 +130,14 @@ lessons that produced it (Convocados migration, December 2026 — see
 9. **Deterministic failures get deterministic fixes, not agent rounds.**
    Closing keywords, label writes, and hygiene checks are publisher work;
    agent rounds are for judgement. (Classification of which checks may
-   spend rounds is tracked as P1b in the retro.)
+   spend rounds is an open item.)
 10. **Size is advisory, never an owner decision.** Over-cap Changes warn
     and proceed; splitting is the factory's call when coherent.
 
 ## Two template generations (current state, honestly)
 
 Tagged releases (v1.0.0, v1.1.0) ship the versioned-ref templates this
-document describes, and Convocados consumes those. Mordecai's own `main`
+document describes, and consumers use those. Mordecai's own `main`
 additionally carries the trusted-runtime templates from the onboarding
 workstream (immutable runtime revision via `RUNTIME_SHA`, handoff
 validation) used for self-hosting. They are not yet converged:

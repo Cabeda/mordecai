@@ -91,7 +91,7 @@ caller's `permissions` start from `{}` and equal what the called workflow needs
 starting), with no `write` beyond the App profile of `appPermissions`
 (`actions: write` is the one GITHUB_TOKEN-only scope allowed).
 
-GitLab: the component path is `gitlab.com/cabeda/mordecai/<component>`, pinned
+GitLab: the component path is `gitlab.com/OWNER/mordecai/<component>`, pinned
 by SHA in both the include and `inputs.ref`; each component has only its own
 rules (`merge_request_event`, or the `dailyReview` schedule); the schedule to
 create matches the module; modules GitLab cannot run are refused by name.

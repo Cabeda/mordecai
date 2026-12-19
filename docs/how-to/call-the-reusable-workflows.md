@@ -6,7 +6,7 @@ When you write the caller yourself:
 
 - `mordecai sync --check` no longer applies to that file. Keep your own pin and review it like code.
 - You own the `if:` conditions. The generated caller runs each job only for the events its workflow was built for. Copy them from a generated file (`mordecai sync --dry-run`) rather than writing them from memory.
-- The reusable workflows are in `Cabeda/mordecai/.github/workflows/`. They are one-way doors in Mordecai. Pin a full commit SHA, never a branch.
+- The reusable workflows are in `OWNER/mordecai/.github/workflows/`. They are one-way doors in Mordecai. Pin a full commit SHA, never a branch.
 
 ## Anatomy of a call
 
@@ -18,10 +18,10 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    uses: Cabeda/mordecai/.github/workflows/factory-reviewer.yml@<40-hex sha> # v1.6.0
+    uses: OWNER/mordecai/.github/workflows/factory-reviewer.yml@<40-hex sha> # v1.6.0
     secrets: inherit
     with:
-      runtime-repository: Cabeda/mordecai
+      runtime-repository: OWNER/mordecai
       runtime-ref: "<the same 40-hex sha>"
 ```
 

@@ -21,7 +21,7 @@ Named for Dungeon Crawler Carl's guildmaster: the trainer who knows the System's
 
 `init`, `try`, `doctor` and `setup` ask `gh` for the repository, or take `--repo OWNER/REPO`. Run them from any directory. `sync`, `explain` and `sync --migrate` read `factory.yaml` from the current directory. Run them from the repository root, or set `FACTORY_CONFIG` to the file's path for `explain`. Each journey ends with `mordecai try`, which shows Mordecai working on your repository.
 
-No released tag up to v1.22.0 has callable workflows, so every journey pins a commit. Replace `<commit>` with a full 40-character SHA of `Cabeda/mordecai` that has them, and `PATH` with a local clone of `Cabeda/mordecai` at that commit. See [Pin a commit](docs/tutorials/review-your-first-pull-request.md#pin-a-commit).
+No released tag up to v1.22.0 has callable workflows, so every journey pins a commit. Replace `<commit>` with a full 40-character SHA of `OWNER/mordecai` that has them, and `PATH` with a local clone of `OWNER/mordecai` at that commit. See [Pin a commit](docs/tutorials/review-your-first-pull-request.md#pin-a-commit).
 
 ### Review pull requests
 
@@ -98,23 +98,23 @@ The [evals design](docs/factory/design/evals.md) lists exactly what each journey
   [add an MCP tool](docs/how-to/add-an-mcp-tool.md),
   [call the reusable workflows](docs/how-to/call-the-reusable-workflows.md).
 - Reference: [`factory.yaml`](docs/reference/factory-yaml.md), [CLI](docs/reference/cli.md), [permissions](docs/reference/permissions.md), [one-way paths](docs/reference/one-way-paths.md), [expert contract](docs/reference/expert-contract.md).
-- Explanation: [how it works](docs/explanation/how-it-works.md), [vision](VISION.md).
+- Explanation: [how it works](docs/explanation/how-it-works.md), [adoption roadmap](docs/explanation/roadmap.md), [vision](VISION.md).
 - Operating manual for contributors and owners: [docs/factory/README.md](docs/factory/README.md), [glossary](docs/factory/CONTEXT.md), [design notes](docs/factory/design/modular-adoption.md), [evals](docs/factory/design/evals.md).
-- Examples: [`examples/v1/`](examples/v1) holds module-shape files. [`examples/convocados.factory.yaml`](examples/convocados.factory.yaml) and [`examples/dotfiles.factory.yaml`](examples/dotfiles.factory.yaml) use the legacy shape. `examples/convocados.factory.yaml` is the current legacy example on `main`, not a release policy. Compare it with your own `factory.yaml` rather than copying it.
+- Examples: [`examples/v1/`](examples/v1) holds module-shape files. [`examples/web-app.factory.yaml`](examples/web-app.factory.yaml) and [`examples/dotfiles.factory.yaml`](examples/dotfiles.factory.yaml) use the legacy shape. `examples/web-app.factory.yaml` is the current legacy example on `main`, not a release policy. Compare it with your own `factory.yaml` rather than copying it.
 
 ## Reference notes
 
 - **Configuration precedence**, highest first: `FACTORY_*` environment variables (repository variables that workflows bind in), then `factory.yaml`, then the release defaults. A legacy install falls back to `factory.json` when it has no YAML. `FACTORY_PAUSED` is read only from the environment. Check the seam without credentials: `FACTORY_CONFIG=./factory.yaml node scripts/smoke-config.mjs`. Full table: [factory.yaml reference](docs/reference/factory-yaml.md).
 - **Versions** are semver tags on `main`. Pushing `vX.Y.Z` makes the release workflow float `vX`. The generated workflow pins a full commit SHA with the tag as a comment, so an upgrade is a one-line diff (`mordecai sync --upgrade vX.Y.Z`). The generated caller calls Mordecai's workflows with `workflow_call`, so the pin must be a release or commit whose workflows accept that trigger. No tag up to v1.22.0 does.
   - `init` and `sync` pick the newest `vX.Y.Z` release whose workflows accept `workflow_call`, and print `pinning vX.Y.Z (newest release)` when they pick a tag. If none qualifies, they stop with `Pin a commit: mordecai <init|sync> --sha <commit> --runtime PATH (<reason>)`, naming the command you ran.
-  - With neither `--sha` nor `--runtime`, `init` and `sync` run `git ls-remote --tags https://github.com/Cabeda/mordecai` to find the newest release. `--runtime PATH` avoids that network call.
-  - `--runtime PATH` is a local clone of `Cabeda/mordecai` at the pinned commit. With it, `init` and `sync` check the pin locally and refuse one that predates callable workflows. Uppercase SHAs are accepted. A pin that is not in that checkout fails with `commit <sha> is not in --runtime PATH; fetch it there or pass a commit it has`, and the command never uses the network.
+  - With neither `--sha` nor `--runtime`, `init` and `sync` run `git ls-remote --tags https://github.com/OWNER/mordecai` to find the newest release. `--runtime PATH` avoids that network call.
+  - `--runtime PATH` is a local clone of `OWNER/mordecai` at the pinned commit. With it, `init` and `sync` check the pin locally and refuse one that predates callable workflows. Uppercase SHAs are accepted. A pin that is not in that checkout fails with `commit <sha> is not in --runtime PATH; fetch it there or pass a commit it has`, and the command never uses the network.
   - Without `--runtime`, `init` and `sync` fetch the workflow files from `raw.githubusercontent.com` to check the pin. On success they print `verified <label> accepts workflow_call (raw.githubusercontent.com)`. If that fails they exit 2: `could not verify ...; pass --runtime PATH, or --no-verify-pin to skip`. Only `--no-verify-pin` skips the check.
   - `mordecai explain` prints `Pinned: <sha> (<tag>|untagged)` from `mordecai.yml`. Its header's `CLI` line shows the checkout the command runs from.
 - **Gate 1 stays consumer-owned.** `scripts/factory/gate.sh` runs your validation commands. Delivery needs Gate 1, or `modules.delivery.checks.required`, before it starts.
 - **Unknown commands.** `mordecai <x>` with an unknown command prints `Unknown command '<x>'. Did you mean '<closest>'? Run mordecai --help.` and exits 2.
 - **Usage errors.** Every usage error exits 2, including an unknown flag.
-- **Status**: Convocados consumes Mordecai live with the legacy shape. [`examples/v1/convocados.factory.yaml`](examples/v1/convocados.factory.yaml) expresses the same policy in the module shape.
+- **Status**: [`examples/web-app.factory.yaml`](examples/web-app.factory.yaml) is a legacy-shape policy; [`examples/v1/web-app.factory.yaml`](examples/v1/web-app.factory.yaml) expresses the same policy in the module shape.
 
 ## Mordecai as a consumer
 

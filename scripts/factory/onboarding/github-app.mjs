@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { MODULE_NAMES, appPermissions } from "../modules.mjs";
+import { canonicalRepository } from "../repository.mjs";
 
 export const APP_PERMISSIONS = {
   actions: "read",
@@ -15,7 +16,7 @@ export const APP_PERMISSIONS = {
 const slugPattern = /^[a-z0-9][a-z0-9-]*$/i;
 const github = "https://github.com";
 
-const HOMEPAGE = `${github}/Cabeda/mordecai`;
+const HOMEPAGE = `${github}/${canonicalRepository()}`;
 
 /**
  * Official URL-parameter registration template: a pre-filled "new app" form.

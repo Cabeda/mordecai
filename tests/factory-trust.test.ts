@@ -45,9 +45,9 @@ function fixture(context: TestContext) {
 test("only the owner's current offer admits an issue", () => {
   const event = (login: string, type = "labeled") =>
     ({ event: type, label: { name: "ready-for-agent" }, actor: { login } });
-  assert.equal(ownerOffered([event("CABEDA")], "Cabeda"), true);
-  assert.equal(ownerOffered([event("Cabeda"), event("guest", "unlabeled"), event("guest")], "Cabeda"), false);
-  assert.equal(ownerOffered([event("guest"), event("Cabeda", "unlabeled")], "Cabeda"), false);
+  assert.equal(ownerOffered([event("OWNER")], "owner"), true);
+  assert.equal(ownerOffered([event("owner"), event("guest", "unlabeled"), event("guest")], "owner"), false);
+  assert.equal(ownerOffered([event("guest"), event("owner", "unlabeled")], "owner"), false);
 });
 
 test("incomplete or failed reviews cannot approve", () => {

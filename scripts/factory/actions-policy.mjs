@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { requireRepository } from "./repository.mjs";
 
 /**
  * The generated consumer workflow (`mordecai sync`) gets its own policy, never
@@ -71,7 +72,7 @@ function main() {
     ? consumerPolicy()
     : JSON.parse(readFileSync(new URL("../../.github/factory-actions-policy.json", import.meta.url), "utf8"));
   validate(desired);
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const repo = requireRepository();
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("Invalid GITHUB_REPOSITORY");
   const base = `repos/${repo}/actions/policies`;
   const gh = (endpoint, extra = [], input) => JSON.parse(execFileSync("gh", ["api", endpoint,

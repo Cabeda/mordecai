@@ -14,6 +14,7 @@ import { checkGithubCaller, checkGitlabCi, readCalledWorkflow, readCaller } from
 import { findSignedReview, parseDuration } from "../scripts/evals/tiers/live.mjs";
 import { forgeOf, parseTap } from "../scripts/evals/tiers/contract.mjs";
 import { cleanEnv } from "./fixtures/clean-env.ts";
+import { GITLAB_SLUG } from "./fixtures/slug.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const RUN = join(ROOT, "scripts/evals/run.mjs");
@@ -150,7 +151,7 @@ describe("E1 generation", { timeout: 120_000 }, () => {
       const ci = gitlabCi(review, { sha: EVAL_SHA, tag: EVAL_TAG });
       const run = (candidate: string) => Object.fromEntries((checkGitlabCi({ text: candidate, modules: review }) as Check[]).map(check => [check.name, check.status]));
       assert.deepEqual(run(ci), { "component-path": "pass", pin: "pass", rules: "pass", schedule: "pass", "gitlab-ci-schema": "unsupported" });
-      assert.equal(run(ci.replace("gitlab.com/cabeda/mordecai/", "gitlab.com/evil/mordecai/"))["component-path"], "fail");
+      assert.equal(run(ci.replace(`gitlab.com/${GITLAB_SLUG}/`, "gitlab.com/evil/mordecai/"))["component-path"], "fail");
       assert.equal(run(ci.replace(/@[0-9a-f]{40}/, "@main"))["pin"], "fail");
       assert.equal(run(ci.replace("merge_request_event", "push")).rules, "fail");
     });

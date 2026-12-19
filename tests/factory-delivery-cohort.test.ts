@@ -98,7 +98,7 @@ test("a newer head invalidates earlier evidence; rescue and missing evidence nev
 
 test("exclusions are published, duplicates keep the earliest clock, relabels do not reset it", () => {
   const record = {
-    version: 1, repository: "o/r", issue: 9, owner: "Cabeda",
+    version: 1, repository: "o/r", issue: 9, owner: "owner",
     firstAuthorizedAt: iso(0),
     episodes: [],
     unattachedDecisions: [], unattachedAttempts: [], unattachedLinkedPrs: [], incomplete: [],
@@ -153,7 +153,7 @@ test("complete late handoff survives an unrelated incomplete attempt; withdrawn 
   assert.equal(latePlusUnknown.issues[0].evidenceReadyAt, iso(30));
 
   const incompleteRecord = {
-    version: 1, repository: "o/r", issue: 2, owner: "Cabeda", firstAuthorizedAt: iso(0),
+    version: 1, repository: "o/r", issue: 2, owner: "owner", firstAuthorizedAt: iso(0),
     episodes: [], unattachedDecisions: [], unattachedAttempts: [], unattachedLinkedPrs: [],
     incomplete: ["timeline incomplete"],
   };
@@ -208,7 +208,7 @@ test("contradictory duplicate handoffs and unknown current head never pass", () 
 
 test("records[] enrolls with its clock and cannot be beaten by a later duplicate clock", () => {
   const rec = (issue: number, at: string) => ({
-    version: 1, repository: "o/r", issue, owner: "Cabeda", firstAuthorizedAt: at,
+    version: 1, repository: "o/r", issue, owner: "owner", firstAuthorizedAt: at,
     episodes: [], unattachedDecisions: [], unattachedAttempts: [], unattachedLinkedPrs: [], incomplete: [],
   });
   const only = buildCohortReport([

@@ -16,6 +16,7 @@ import { blockKind, blockNotice, technicalBlockNotice, type BlockKind } from "./
 import { changesetMarker } from "./changeset.ts";
 import { blockedLabel, loadConfig } from "./config.mjs";
 import { reportDefect, upstreamFeedbackEnabled, type ReportKind } from "./upstream-report.ts";
+import { requireRepository } from "./repository.mjs";
 
 export type Status = "review" | "blocked";
 
@@ -146,7 +147,7 @@ function run(command: string, args: string[], env?: NodeJS.ProcessEnv): string {
 }
 
 function main(): number {
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const repo = requireRepository();
   const issue = Number(process.env.ISSUE ?? "");
   const runUrl = process.env.RUN_URL ?? "";
   const dir = process.env.HANDOFF_DIR ?? ".factory-handoff";

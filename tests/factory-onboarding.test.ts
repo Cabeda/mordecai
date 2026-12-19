@@ -14,6 +14,7 @@ import { appPermissions, normalizeConfig } from "../scripts/factory/modules.mjs"
 import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import { branchRules, environmentIsMainOnly, providerSecret, rulesMatch, safeDestination, setupIsFresh } from "../scripts/factory/onboarding/enrollment.mjs";
 import { cleanEnv } from "./fixtures/clean-env.ts";
+import { SLUG } from "./fixtures/slug.ts";
 
 test("the manifest uses a local callback and grants only factory permissions", () => {
   const manifest = buildManifest("Mordecai Fixture", "http://127.0.0.1:43100/callback");
@@ -30,7 +31,7 @@ test("the URL-parameter template pre-fills exactly the factory permissions", () 
   const url = new URL(registrationUrl("Mordecai Factory"));
   assert.equal(`${url.origin}${url.pathname}`, "https://github.com/settings/apps/new");
   assert.equal(url.searchParams.get("name"), "mordecai-factory");
-  assert.equal(url.searchParams.get("url"), "https://github.com/Cabeda/mordecai");
+  assert.equal(url.searchParams.get("url"), `https://github.com/${SLUG}`);
   assert.equal(url.searchParams.get("public"), "false");
   assert.equal(url.searchParams.get("webhook_active"), "false");
   for (const [permission, level] of Object.entries(APP_PERMISSIONS)) {
@@ -61,8 +62,10 @@ test("the guide's hand-copied registration URL matches registrationUrl's paramet
   const guide = readFileSync(new URL("../docs/factory/self-delivery.md", import.meta.url), "utf8");
   const literal = guide.match(/https:\/\/github\.com\/settings\/apps\/new\?[^\s`]+/)?.[0];
   assert.ok(literal);
+  // The guide names the repository as the placeholder OWNER/mordecai.
+  assert.ok(literal.includes("OWNER%2Fmordecai"));
   assert.deepEqual(
-    Object.fromEntries(new URL(literal).searchParams),
+    Object.fromEntries(new URL(literal.replace("OWNER%2Fmordecai", encodeURIComponent(SLUG))).searchParams),
     Object.fromEntries(new URL(registrationUrl("Mordecai Factory")).searchParams),
   );
 });
@@ -78,10 +81,10 @@ test("manifest callback requires a single matching state and code", () => {
 
 test("the existing-App flow validates install scope and never asks for admin permissions", () => {
   const app = { id: 42, permissions: APP_PERMISSIONS };
-  const installation = { app_id: 42, repository_selection: "selected", account: { login: "Cabeda" }, permissions: APP_PERMISSIONS };
-  assert.deepEqual(installationProblems(app, installation, "cabeda/mordecai"), []);
-  assert.ok(installationProblems(app, { ...installation, repository_selection: "all" }, "cabeda/mordecai").length);
-  assert.ok(installationProblems({ ...app, permissions: { administration: "write" } }, installation, "cabeda/mordecai").length);
+  const installation = { app_id: 42, repository_selection: "selected", account: { login: "owner" }, permissions: APP_PERMISSIONS };
+  assert.deepEqual(installationProblems(app, installation, "owner/mordecai"), []);
+  assert.ok(installationProblems(app, { ...installation, repository_selection: "all" }, "owner/mordecai").length);
+  assert.ok(installationProblems({ ...app, permissions: { administration: "write" } }, installation, "owner/mordecai").length);
   assert.equal(installUrl("mordecai-fixture"), "https://github.com/apps/mordecai-fixture/installations/new");
   assert.throws(() => installUrl("https://example.invalid"));
 });
@@ -91,32 +94,32 @@ test("an installation needs at least what the enabled modules need; extras warn 
     normalizeConfig(parseSimpleYaml(`version: 1\nmodules:\n${names.map((name) => `  ${name}: {}`).join("\n")}\n`)).modules;
   const review = appPermissions(modules("pullRequestReview"));
   const app = { id: 42, permissions: review };
-  const installation = { app_id: 42, repository_selection: "selected", account: { login: "Cabeda" }, permissions: { ...review, metadata: "read" } };
+  const installation = { app_id: 42, repository_selection: "selected", account: { login: "owner" }, permissions: { ...review, metadata: "read" } };
 
   // A review-only installation passes for review, in either form of the argument, and fails the legacy full set.
-  assert.deepEqual(installationProblems(app, installation, "cabeda/mordecai", review), []);
-  assert.deepEqual(installationProblems(app, installation, "cabeda/mordecai", modules("pullRequestReview")), []);
+  assert.deepEqual(installationProblems(app, installation, "owner/mordecai", review), []);
+  assert.deepEqual(installationProblems(app, installation, "owner/mordecai", modules("pullRequestReview")), []);
   assert.deepEqual(installationWarnings(app, installation, review), []);
-  assert.ok(installationProblems(app, installation, "cabeda/mordecai").some((problem) => problem.includes("contents:write")));
+  assert.ok(installationProblems(app, installation, "owner/mordecai").some((problem) => problem.includes("contents:write")));
 
   // Delivery needs more than review grants.
-  const delivery = installationProblems(app, installation, "cabeda/mordecai", modules("delivery"));
+  const delivery = installationProblems(app, installation, "owner/mordecai", modules("delivery"));
   assert.ok(delivery.includes("The installation requires contents:write"));
   assert.ok(delivery.includes("The installation requires issues:write"));
 
   // The full legacy set is a superset of review: it passes, with a warning naming what is extra.
   const full = { ...installation, permissions: APP_PERMISSIONS };
-  assert.deepEqual(installationProblems(app, full, "cabeda/mordecai", review), []);
-  assert.deepEqual(installationProblems(app, full, "cabeda/mordecai"), []);
+  assert.deepEqual(installationProblems(app, full, "owner/mordecai", review), []);
+  assert.deepEqual(installationProblems(app, full, "owner/mordecai"), []);
   assert.match(installationWarnings(app, full, review)[0], /contents:write/);
   assert.match(installationWarnings(app, full, review)[0], /actions:read/);
   assert.deepEqual(installationWarnings(app, full), []);
 
   // Admin permissions are still refused, however much the modules need.
-  assert.ok(installationProblems(app, { ...installation, permissions: { ...review, administration: "write" } }, "cabeda/mordecai", review)
+  assert.ok(installationProblems(app, { ...installation, permissions: { ...review, administration: "write" } }, "owner/mordecai", review)
     .some((problem) => problem.includes("administration")));
   // A higher level satisfies a lower one.
-  assert.deepEqual(installationProblems(app, { ...installation, permissions: { ...review, issues: "write" } }, "cabeda/mordecai", review), []);
+  assert.deepEqual(installationProblems(app, { ...installation, permissions: { ...review, issues: "write" } }, "owner/mordecai", review), []);
 });
 
 test("the manifest and the registration URL request only the permission set they are given", () => {
@@ -166,10 +169,10 @@ test("readback detects extra bypass actors, missing checks, or non-main environm
 
 
 test("shared App keys require explicit consent within one ownership boundary", () => {
-  assert.doesNotThrow(() => verifySharedApp(["cabeda/mordecai"], false));
-  assert.doesNotThrow(() => verifySharedApp(["cabeda/mordecai", "cabeda/second"], true));
-  assert.throws(() => verifySharedApp(["cabeda/mordecai", "cabeda/second"], false));
-  assert.throws(() => verifySharedApp(["cabeda/mordecai", "another/second"], true));
+  assert.doesNotThrow(() => verifySharedApp(["owner/mordecai"], false));
+  assert.doesNotThrow(() => verifySharedApp(["owner/mordecai", "owner/second"], true));
+  assert.throws(() => verifySharedApp(["owner/mordecai", "owner/second"], false));
+  assert.throws(() => verifySharedApp(["owner/mordecai", "another/second"], true));
 });
 
 test("setup evidence must postdate the current credentials and runtime settings", () => {

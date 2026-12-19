@@ -13,8 +13,10 @@
  * GitLab: `.gitlab/mordecai.yml` that includes Mordecai CI/CD components.
  */
 
-export const DEFAULT_REPOSITORY = "Cabeda/mordecai";
-export const DEFAULT_GITLAB_PROJECT = "cabeda/mordecai";
+import { canonicalGitlabProject, canonicalRepository } from "../repository.mjs";
+
+export const DEFAULT_REPOSITORY = canonicalRepository();
+export const DEFAULT_GITLAB_PROJECT = canonicalGitlabProject();
 export const DEFAULT_GITLAB_HOST = "gitlab.com";
 export const GITHUB_WORKFLOW_PATH = ".github/workflows/mordecai.yml";
 export const GITLAB_CI_PATH = ".gitlab/mordecai.yml";

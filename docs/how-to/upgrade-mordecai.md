@@ -3,7 +3,7 @@
 A repository installed with `mordecai init` pins a Mordecai commit in `.github/workflows/mordecai.yml`. Each job calls a reusable workflow at a full commit SHA, with the tag as a comment when a tag points at it:
 
 ```yaml
-uses: Cabeda/mordecai/.github/workflows/factory-reviewer.yml@<40-hex sha> # vX.Y.Z
+uses: OWNER/mordecai/.github/workflows/factory-reviewer.yml@<40-hex sha> # vX.Y.Z
 ```
 
 The generated caller calls the workflows with `workflow_call`. The pin must be a release or commit whose workflows accept that trigger. No tag up to v1.22.0 does.
@@ -24,7 +24,7 @@ Until a release includes modular adoption, pin a commit. Every journey does this
 mordecai sync --sha <40-hex sha> --runtime PATH
 ```
 
-`PATH` is a local clone of `Cabeda/mordecai` at that commit. `--runtime PATH` lets `init` and `sync` check the pin with no network access. An uppercase SHA is accepted. If the pin is not in that checkout, the command fails with `commit <sha> is not in --runtime PATH; fetch it there or pass a commit it has`, and it does not use the network. Fetch the commit into `PATH`, or pass a commit it has.
+`PATH` is a local clone of `OWNER/mordecai` at that commit. `--runtime PATH` lets `init` and `sync` check the pin with no network access. An uppercase SHA is accepted. If the pin is not in that checkout, the command fails with `commit <sha> is not in --runtime PATH; fetch it there or pass a commit it has`, and it does not use the network. Fetch the commit into `PATH`, or pass a commit it has.
 
 Without `--runtime`, `init` and `sync` fetch the workflow files from `raw.githubusercontent.com` to check the pin. If that fails they exit 2:
 

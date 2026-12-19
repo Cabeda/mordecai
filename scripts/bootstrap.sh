@@ -3,7 +3,7 @@
 #
 # Run inside the consumer repo you administer:
 #   cd <your-repo>
-#   bash <(curl -fsSL https://raw.githubusercontent.com/Cabeda/mordecai/v1/scripts/bootstrap.sh)
+#   bash <(curl -fsSL https://raw.githubusercontent.com/OWNER/mordecai/v1/scripts/bootstrap.sh)
 # or from a Mordecai clone:  MORDECAI_LOCAL_DIR=../mordecai bash ../mordecai/scripts/bootstrap.sh
 #
 # The only step no script can do for you is registering the GitHub App in your
@@ -13,7 +13,8 @@
 # the trusted-events policy, the Factory Review ruleset and the setup check.
 # It leaves FACTORY_PAUSED=true; you flip it after the setup check goes green.
 #
-# Overrides (env): MORDECAI_LOCAL_DIR, MORDECAI_REF (default v1), MORDECAI_MODEL,
+# Overrides (env): MORDECAI_LOCAL_DIR, MORDECAI_REPOSITORY (OWNER/mordecai, needed
+# only when the runtime is downloaded), MORDECAI_REF (default v1), MORDECAI_MODEL,
 # MORDECAI_PROVIDER_KEY / OPENCODE_API_KEY, FACTORY_APP_ID, PEM_PATH,
 # MORDECAI_APP_SLUG, MORDECAI_NO_PUSH=1 (skip commit/push and everything after).
 set -euo pipefail
@@ -87,8 +88,10 @@ if [[ -n "${MORDECAI_LOCAL_DIR:-}" ]]; then
 elif [[ -f scripts/bootstrap.sh && -f scripts/factory/config.mjs ]]; then
   SRC="."
 else
-  say "downloading Mordecai @$REF ..."
-  curl -fsSL "https://codeload.github.com/Cabeda/mordecai/tar.gz/refs/tags/$REF" | tar xz -C "$TMP" \
+  [[ "${MORDECAI_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+    || die "set MORDECAI_REPOSITORY=OWNER/mordecai (the repository to download), or MORDECAI_LOCAL_DIR to a clone."
+  say "downloading Mordecai $MORDECAI_REPOSITORY @$REF ..."
+  curl -fsSL "https://codeload.github.com/$MORDECAI_REPOSITORY/tar.gz/refs/tags/$REF" | tar xz -C "$TMP" \
     || die "download failed. Check the ref ($REF) or clone mordecai and set MORDECAI_LOCAL_DIR."
   SRC=$(printf '%s\n' "$TMP"/mordecai-*/)
   SRC="${SRC%/}"
@@ -200,7 +203,7 @@ if [[ ! -f scripts/factory/gate.sh ]]; then
     printf '#!/usr/bin/env bash\n'
     printf '# Mordecai Gate 1 for this repo. Replace the command with your lint/typecheck/test\n'
     printf '# line(s): a factory Change may only merge when this exits 0. Workflow flags\n'
-    printf '# (--base main, --skip-android, ...) are accepted and ignored by this minimal gate.\n'
+    printf '# (--base main, --skip-*, ...) are accepted and ignored by this minimal gate.\n'
     printf 'set -euo pipefail\n'
     if [[ -n "$GATE_CMD" ]]; then
       printf '%s\n' "$GATE_CMD"

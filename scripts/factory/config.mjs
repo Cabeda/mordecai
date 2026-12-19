@@ -6,6 +6,8 @@ import { parseSimpleYaml } from "./factory-yaml.mjs";
 import { parseModelChain } from "./model-chain.mjs";
 import { MIGRATE_HINT, isV1, legacyKeysOf, legacyModules, normalizeConfig } from "./modules.mjs";
 import { BUILTIN_EXPERTS } from "./release-defaults.mjs";
+import { pathGlobProblem } from "./path-globs.mjs";
+import { canonicalRepository } from "./repository.mjs";
 
 /**
  * Factory configuration, in precedence order (highest first):
@@ -52,7 +54,7 @@ export function configLoadMessage(path, error) {
 
 export class NoConfigError extends Error {
   constructor(cwd) {
-    super(`No factory.yaml in ${cwd}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` (PATH is a local clone of Cabeda/mordecai; see docs/tutorials/review-your-first-pull-request.md#pin-a-commit) to start, or set FACTORY_CONFIG.`);
+    super(`No factory.yaml in ${cwd}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` (PATH is a local clone of ${canonicalRepository()}; see docs/tutorials/review-your-first-pull-request.md#pin-a-commit) to start, or set FACTORY_CONFIG.`);
     this.name = "NoConfigError";
   }
 }
@@ -162,7 +164,7 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
     // Dedupe: FACTORY_MODEL may equal a later chain entry (a consumer pinning
     // today's fallback as primary). Manufacturing a duplicate chain made
     // parseModelChain reject the config and killed every agent run at
-    // startup (Convocados reviewer, 2026-12-11).
+    // startup.
     const rest = parseModelChain(config.runtime.modelChain ?? [model]).slice(1)
       .filter((entry) => `${entry.providerID}/${entry.id}` !== model);
     config.runtime.modelChain = [model, ...rest.map((entry) => `${entry.providerID}/${entry.id}`)];
@@ -257,6 +259,7 @@ function loadV1(raw, sourceEnv) {
 export function legacyConfigFrom(raw, sourceEnv = env) {
   const { version: _version, modules: _modules, ...legacy } = structuredClone(raw);
   const config = applyFactoryEnvOverrides(legacy, sourceEnv);
+  assertLegacyExtras(config);
   config.version = 0;
   config.modules = legacyModules(config);
   return config;
@@ -291,9 +294,67 @@ export function loadConfig(file, sourceEnv = env, options = {}) {
     throw new Error(`modules: requires a version: 1 line in ${basename(String(target))}; ${MIGRATE_HINT}.`);
   }
   const config = applyFactoryEnvOverrides(raw, sourceEnv);
+  assertLegacyExtras(config);
   config.version = 0;
   config.modules = legacyModules(config);
   return config;
+}
+
+const BOT_LOGIN = /^[\w-]+\[bot\]$/;
+
+/**
+ * What is wrong with the legacy-only extras a file may carry: `identities.<id>.legacyLogins` (bot logins an earlier
+ * installation acted as) and `delivery.oneWayPaths` (repository path globs). Version 1 validates its own spellings
+ * (`overrides.legacyLogins`, `modules.delivery.oneWayPaths`) in modules.mjs.
+ * @returns {string[]}
+ */
+export function legacyExtrasProblems(config) {
+  const problems = [];
+  const identities = config?.identities;
+  if (identities !== null && typeof identities === "object" && !Array.isArray(identities)) {
+    for (const [name, account] of Object.entries(identities)) {
+      if (account === null || typeof account !== "object" || !Object.hasOwn(account, "legacyLogins")) continue;
+      const logins = account.legacyLogins;
+      if (!Array.isArray(logins)) problems.push(`identities.${name}.legacyLogins: expected a list of bot logins`);
+      else logins.forEach((login, index) => {
+        if (typeof login !== "string" || !BOT_LOGIN.test(login)) problems.push(`identities.${name}.legacyLogins[${index}]: expected a bot login such as old-factory[bot]`);
+      });
+    }
+  }
+  const delivery = config?.delivery;
+  if (delivery !== null && typeof delivery === "object" && Object.hasOwn(delivery, "oneWayPaths")) {
+    const paths = delivery.oneWayPaths;
+    if (!Array.isArray(paths)) problems.push("delivery.oneWayPaths: expected a list of path globs");
+    else paths.forEach((glob, index) => {
+      const problem = pathGlobProblem(glob);
+      if (problem) problems.push(`delivery.oneWayPaths[${index}]: ${problem} (expected a repository-relative path glob)`);
+    });
+  }
+  return problems;
+}
+
+function assertLegacyExtras(config) {
+  const problems = legacyExtrasProblems(config);
+  if (problems.length > 0) throw new Error(problems.join("\n"));
+}
+
+/**
+ * Bot logins an earlier factory installation acted as, from `identities.<id>.legacyLogins`
+ * (legacy shape) or `overrides.legacyLogins` (version 1). Historical comments and commits
+ * from them still count as the factory's own. None by default.
+ * @returns {string[]}
+ */
+export function legacyLogins(config = loadConfig()) {
+  const logins = Object.values(config?.identities ?? {}).flatMap((account) => (Array.isArray(account?.legacyLogins) ? account.legacyLogins : []));
+  return [...new Set(logins.filter((login) => typeof login === "string" && BOT_LOGIN.test(login)))];
+}
+
+/** The configured owner, or an error that says where it comes from. */
+export function requireOwner(config = loadConfig()) {
+  if (typeof config?.owner !== "string" || config.owner === "") {
+    throw new Error("No owner configured: set owner in factory.yaml or the FACTORY_OWNER variable");
+  }
+  return config.owner;
 }
 
 export function resolveRole(config, role) {
@@ -314,8 +375,8 @@ export function claAllowlist(config = loadConfig()) {
   const accounts = Object.keys(config.roles).map(role => resolveRole(config, role).login);
   return [...new Set([
     config.owner, "GitHub", "web-flow", "dependabot[bot]", "github-actions[bot]", "renovate[bot]",
-    // Historical commits still belong to the previous factory installation.
-    "convocarados-factory[bot]", "convocados-factory[bot]", ...accounts,
+    // Historical commits may still belong to a previous factory installation.
+    ...legacyLogins(config), ...accounts,
   ])].join(",");
 }
 

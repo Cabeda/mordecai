@@ -65,8 +65,8 @@ Tier small · Door two-way · Blocked by none
 - README quick start says merges stay manual until the owner enables
   two-way-door merging, and requires Node 24.
 - `examples/dotfiles.factory.yaml` uses a placeholder bot login.
-- Convocados issue numbers in `docs/factory/` are qualified
-  (`Cabeda/convocados#N`).
+- Consumer issue numbers in `docs/factory/` are qualified with their
+  repository.
 - `docs/factory/README.md` role table no longer says the Reviewer pushes
   fixes. One Fixer round limit is used in README.md and CONTEXT.md.
 - CONTEXT.md defines one-way door and two-way door.
@@ -123,7 +123,7 @@ Tier strong · Door one-way · Blocked by T3
 Tier strong · Door one-way (`.github/`) · Blocked by T1
 - Same jobs, environments, container isolation, input bounds and signing as
   `factory-reviewer.yml`, exposed via `workflow_call`. Uses
-  `Cabeda/mordecai/...factory-token@<ref>` instead of the local action.
+  `OWNER/mordecai/...factory-token@<ref>` instead of the local action.
 - `factory-reviewer.yml` is unchanged and still in force.
 - Policy entry for the new file in `factory-actions-policy.json` if T1 shows
   it is needed.
@@ -184,7 +184,7 @@ Tier strong · Door one-way · Blocked by T1, T11
   enabled replaces them). Takes a `publish` input. Publish token has
   `issues: write` only when `publish` is not `preview`.
 - `pick-lenses.mjs` uses `appliesTo` globs per built-in expert instead of the
-  Convocados path rules.
+  repository-specific path rules.
 
 ### T13. Daily schedule through `sync`; `try` for daily
 Tier standard · Door one-way · Blocked by T7, T12
@@ -263,5 +263,5 @@ Tier standard · Door one-way · Blocked by T7
 ### T25. Documentation tree
 Tier small · Door two-way · Blocked by T10; extended in each milestone
 - Moves existing docs into tutorials, how-to, reference and explanation as in
-  design §6. Convocados-specific material is moved under a labelled example.
+  design §6. Repository-specific material is moved under a labelled example.
   Every old path keeps a stub link for one release.

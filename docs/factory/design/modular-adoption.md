@@ -19,7 +19,7 @@ flow. The documentation also promises things the installation does not do:
   install ([enrollment.mjs:299](../../../scripts/factory/onboarding/enrollment.mjs)).
 - The README says Node ≥ 18, but the runtime and tests need Node 24.
 - [examples/dotfiles.factory.yaml](../../../examples/dotfiles.factory.yaml)
-  still names `convocados-master[bot]`.
+  still names `web-app-factory[bot]`.
 
 ## Goal
 
@@ -43,8 +43,7 @@ first report.
 - Replacing the delivery loop. Delivery keeps its admission, repair, review and
   merge gates. The module only changes how it is configured and installed.
 - Changing the signed verdict format or the merge gate during milestone 1.
-- Removing the legacy configuration shape. Existing consumers such as
-  Convocados keep working unchanged.
+- Removing the legacy configuration shape. Existing consumers keep working unchanged.
 
 ## Design
 
@@ -57,7 +56,7 @@ Detection uses only `version`, never the structure, because top-level
 
 ```yaml
 version: 1
-owner: Cabeda                  # optional; FACTORY_OWNER wins
+owner: your-github-login       # optional; FACTORY_OWNER wins
 
 modules:                       # omitted = disabled; {} = this release's defaults
   pullRequestReview:
@@ -146,7 +145,7 @@ jobs:
   pull-request-review:
     if: github.event_name != 'workflow_dispatch' || inputs.pr != ''
     permissions: { contents: read, issues: read, pull-requests: read }
-    uses: Cabeda/mordecai/.github/workflows/mordecai-pr-review.yml@<40-hex sha> # v1.7.0
+    uses: OWNER/mordecai/.github/workflows/mordecai-pr-review.yml@<40-hex sha> # v1.7.0
     secrets: inherit
 ```
 
@@ -168,7 +167,7 @@ jobs:
 Work in this repository: add `mordecai-pr-review.yml`, then
 `mordecai-daily-review.yml`, then `mordecai-delivery.yml`, as `workflow_call`
 workflows. Build them beside the existing `factory-*.yml` files, which stay in
-force for Convocados and Mordecai until the owner approves a cutover. These
+force for existing consumers and Mordecai until the owner approves a cutover. These
 files are one-way doors (`^\.github\/` in `ONE_WAY_PATHS`).
 
 Open questions for the spike ticket (T1), to verify on a scratch repository
@@ -227,7 +226,7 @@ The daily workflow is switched off today because its publisher scripts
 - Daily review never adds `ready-for-agent` by itself. Promotion
   (`promotion.ts`) runs only when the delivery module is enabled and its
   triage policy allows it. Today the skill couples the two.
-- Replace the Convocados-specific path rules in `pick-lenses.mjs` with
+- Replace the repository-specific path rules in `pick-lenses.mjs` with
   `appliesTo` globs on each built-in expert.
 
 ### 5. One expert contract
@@ -274,7 +273,7 @@ ExpertResult {
 ### 6. Documentation for the full SDLC
 
 Restructure `docs/` by purpose. Existing files move rather than being
-rewritten. Convocados-specific material goes under a labelled example.
+rewritten. Repository-specific material goes under a labelled example.
 
 ```text
 README.md                         what Mordecai does, the three journeys, links
@@ -309,8 +308,8 @@ Corrections to make immediately, independent of the new interface:
 
 - README: say what the example actually does (merges stay manual until the
   owner enables two-way-door merging), and require Node 24.
-- `dotfiles.factory.yaml`: replace `convocados-master[bot]` with a placeholder.
-- Qualify Convocados issue numbers (`Cabeda/convocados#2117`).
+- `dotfiles.factory.yaml`: replace `web-app-factory[bot]` with a placeholder.
+- Qualify consumer issue numbers with their repository.
 - Reconcile the role table (the Reviewer does not push fixes) and the Fixer's
   round limit (three or ten).
 

@@ -15,6 +15,7 @@ import { netAttempts } from "./decisions.ts";
 import { loadConfig } from "./config.mjs";
 import { latestSignedVerdict, reviewEntries } from "./verdict-ledger.ts";
 import { execFileSync } from "node:child_process";
+import { requireRepository } from "./repository.mjs";
 
 export const NEEDS_HUMAN = "needs-human";
 /** The machine marker the Sweeper writes; prose titles are kept as a fallback. */
@@ -110,7 +111,7 @@ export function deletableFactoryBranches(branches: string[], changes: BranchChan
 
 function main(args: string[]): number {
   const dryRun = args.includes("--dry-run");
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const repo = requireRepository();
   let changed = 0;
   let failed = 0;
 

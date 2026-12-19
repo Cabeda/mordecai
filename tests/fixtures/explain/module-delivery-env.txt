@@ -57,3 +57,4 @@ Resolved values for delivery
   modules.delivery.limits.issuesPerDay       5                     env FACTORY_ISSUES_PER_DAY
   modules.delivery.limits.riskLabels         ["billing"]           env FACTORY_RISK_LABELS
   modules.delivery.generatedPaths            ["dist/schema.d.ts"]  factory.yaml
+  modules.delivery.oneWayPaths               []                    release default

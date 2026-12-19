@@ -44,8 +44,8 @@ default, file, or `FACTORY_*` variable) are computed by
 
 Worked files: [`examples/v1/review-only.factory.yaml`](../examples/v1/review-only.factory.yaml),
 [`full.factory.yaml`](../examples/v1/full.factory.yaml) and
-[`convocados.factory.yaml`](../examples/v1/convocados.factory.yaml), which
-expresses the legacy [`examples/convocados.factory.yaml`](../examples/convocados.factory.yaml).
+[`web-app.factory.yaml`](../examples/v1/web-app.factory.yaml), which
+expresses the legacy [`examples/web-app.factory.yaml`](../examples/web-app.factory.yaml).
 
 ## Validate
 

@@ -4,30 +4,17 @@ A machine merges only what a person could undo by reverting one commit. A change
 
 This applies when you set `modules.delivery.merge: twoWayDoors`. With `merge: manual` (the default) Mordecai merges nothing.
 
-**The code is the source of truth.** The list below was copied from `ONE_WAY_PATHS` in [`scripts/factory/automerge-eligibility.ts`](../../scripts/factory/automerge-eligibility.ts). If this page and that file disagree, the file wins. Read the file, not this page, before you rely on the list. A change to the list is a one-way door itself, and needs the owner's approval in the pull request thread.
+**The code is the source of truth.** The generic rules below are copied from `ONE_WAY_PATHS` in [`scripts/factory/automerge-eligibility.ts`](../../scripts/factory/automerge-eligibility.ts). If this page and that file disagree, the file wins. A change to the list is a one-way door itself, and needs the owner's approval in the pull request thread.
 
-A change is a one-way door if any changed file matches any pattern. Patterns are tested against the repository-relative path. The `i` flag makes a pattern case-insensitive.
+A change is a one-way door if any changed file matches any generic rule or any path you declare. Rules are tested against the repository-relative path. The generic rules are regular expressions; yours are globs.
 
-Many entries describe Convocados paths (`prisma/`, `src/pages/api/`, `android-app/`, `fly.toml`). They exist because Mordecai first ran there. Check your own layout against the list before you enable `twoWayDoors`. A path that matters to you and that no pattern names is not protected.
+## Generic rules
+
+These hold for any repository. They protect the factory itself.
 
 | Pattern | Why it is one-way |
 |---|---|
 | `/^factory\.(ya?ml\|json)$/` | the factory authority configuration |
-| `/^prisma\/migrations\//` | a database migration |
-| `/^prisma\/schema\.prisma$/` | a schema change |
-| `/^src\/lib\/[^/]*(auth\|token\|oauth\|session\|cron\|schedul\|vapid\|apikey\|jwks\|secret\|credential\|admin)[^/]*\.server\.ts$/i` | auth, token or scheduler handling |
-| `/^src\/pages\/api\/auth\//` | an auth route |
-| `/^src\/pages\/api\/(cron\|internal\|admin)\//` | a privileged route |
-| `/^src\/pages\/api\/push\//` | push credentials |
-| `/^src\/pages\/api\/.*push[^/]*\.ts$/` | push credentials |
-| `/^src\/pages\/api\/me\/(credentials\|api-keys)/` | account credentials |
-| `/^src\/lib\/merge[^/]*\.server\.ts$/` | account merging — it hard-deletes users |
-| `/(^\|\/)[^/]*(merge\|purge\|delete\|backfill\|invite\|account\|payment\|billing)[^/]*(\/\|$\|\.)/i` | irreversible data or money |
-| `/^src\/lib\/invite[^/]*\.server\.ts$/` | invite tokens |
-| `/^src\/pages\/api\/events\/\[id\]\/invites\.ts$/` | invite tokens |
-| `/^src\/pages\/api\/(me\/calendar-token\|oauth-callback\|invite\/)/` | a token route |
-| `/^scheduler\//` | the scheduler service |
-| `/^src\/lib\/oauth/` | OAuth and token handling |
 | `/^\.github\//` | the workflows that run the factory |
 | `/^scripts\/factory(\/\|$)/` | the factory's own decision code |
 | `/^\.factory-runtime(\/\|$)/` | the factory runtime pin |
@@ -36,11 +23,40 @@ Many entries describe Convocados paths (`prisma/`, `src/pages/api/`, `android-ap
 | `/^\.opencode(\/\|$)/` | the roles' instructions |
 | `/^AGENTS\.md$/` | the constitution |
 | `/^(package\.json\|pnpm-lock\.yaml)$/` | dependencies |
-| `/^android-app\/(gradle\|libs\.versions\.toml\|.*\.gradle\.kts?$)/` | the Android build |
-| `/^(fly\.toml\|Dockerfile\|deploy\/\|litestream\.ya?ml$)/` | deploy configuration |
-| `/^scripts\/[^/]*(schedul\|backfill\|cron)/i` | the scheduler |
-| `/^scripts\/(ci-gate\|check-pr-closing-keyword\|route-coverage)/` | a required check |
+| `/^scripts\/(ci-gate\|check-pr-closing-keyword)/` | a required check |
 | `/^(vitest\|stryker\|playwright)\.config\./` | the measurement itself |
+
+## Add your own
+
+The generic rules know nothing about your layout. A path that matters to you and that no rule names is not protected, so list yours before you enable `twoWayDoors`: database migrations, authentication and token handling, payment code, deploy configuration, the scheduler.
+
+Declare them in `factory.yaml`:
+
+```yaml
+version: 1
+modules:
+  delivery:
+    merge: twoWayDoors
+    oneWayPaths:
+      - db/migrations/
+      - src/auth/**
+      - deploy/**
+      - "**/*.sql"
+```
+
+A legacy-shape file spells the same list `delivery.oneWayPaths`.
+
+Glob syntax, tested against the repository-relative path with `/` separators:
+
+| Glob | Matches |
+|---|---|
+| `*` | any characters except `/` |
+| `**` | any characters including `/`; `**/` also matches zero directories |
+| `?` | one character except `/` |
+| a trailing `/` | everything under that directory |
+| anything else | itself, case-sensitive |
+
+Declared paths only add to the generic rules. They can never remove one: a change to `.github/workflows/ci.yml` stays one-way whatever your list says. A glob that is empty, absolute, longer than 200 characters, or that contains `..`, a backslash or a control character is refused when the file loads, with its key path.
 
 ## Other conditions to merge
 

@@ -9,6 +9,7 @@ import { dispatchTarget } from "../scripts/factory/dispatch.mjs";
 import { checkWorkflow } from "../scripts/factory/check-workflows.mjs";
 import { CONSUMER_EVENTS, CONSUMER_POLICY_NAME, CONSUMER_WORKFLOW, consumerPolicy, validate } from "../scripts/factory/actions-policy.mjs";
 import { cleanEnv } from "./fixtures/clean-env.ts";
+import { SLUG } from "./fixtures/slug.ts";
 
 // The workflows a generated consumer workflow calls (implementation contract §2).
 const CALLABLE = [
@@ -262,7 +263,7 @@ const caller = (ref: string) => [
   "  pull-request-review:",
   "    permissions:",
   "      contents: read",
-  `    uses: Cabeda/mordecai/.github/workflows/factory-reviewer.yml@${ref} # v1.9.0`,
+  `    uses: ${SLUG}/.github/workflows/factory-reviewer.yml@${ref} # v1.9.0`,
   "    secrets: inherit",
   "",
 ].join("\n");
@@ -274,7 +275,7 @@ test("check-workflows --consumer accepts a SHA-pinned generated caller and refus
   assert.equal(checkWorkflow("mordecai.yml", caller("main"), true).length, 1);
   assert.equal(checkWorkflow("mordecai.yml", caller("A".repeat(40)), true).length, 1);
   // Actions keep accepting a version tag.
-  const action = "jobs:\n  a:\n    steps:\n      - uses: Cabeda/mordecai/.github/actions/factory-token@v1\n";
+  const action = `jobs:\n  a:\n    steps:\n      - uses: ${SLUG}/.github/actions/factory-token@v1\n`;
   assert.deepEqual(checkWorkflow("x.yml", action, true), []);
   assert.equal(checkWorkflow("x.yml", "jobs:\n  a:\n    uses: ./.github/workflows/factory-reviewer.yml\n", true).length, 1);
 });
@@ -405,7 +406,7 @@ test("the reviewer and issue runtimes default to this repository at the variable
     assert.equal(repo({}), "acme/app", name);
     assert.equal(sha({ "runtime-ref": "", "runtime-repository": "" }), SHA, name);
     assert.equal(sha({ "runtime-ref": OTHER }), OTHER, name);
-    assert.equal(repo({ "runtime-repository": "Cabeda/mordecai" }), "Cabeda/mordecai", name);
+    assert.equal(repo({ "runtime-repository": SLUG }), SLUG, name);
   }
 });
 
@@ -433,11 +434,11 @@ test("the runtime guard refuses half a caller pin, a bad repository and a mutabl
   assert.equal(run({}), 0, "direct run at a full SHA");
   assert.notEqual(run({}, "v1.9.0"), 0, "direct run at a tag");
   assert.notEqual(run({}, ""), 0, "direct run without the variable");
-  assert.equal(run({ "runtime-repository": "Cabeda/mordecai", "runtime-ref": OTHER }), 0, "caller pin");
-  assert.equal(run({ "runtime-repository": "Cabeda/mordecai", "runtime-ref": OTHER }, ""), 0, "caller pin needs no variable");
-  assert.notEqual(run({ "runtime-repository": "Cabeda/mordecai" }), 0, "repository without ref");
+  assert.equal(run({ "runtime-repository": SLUG, "runtime-ref": OTHER }), 0, "caller pin");
+  assert.equal(run({ "runtime-repository": SLUG, "runtime-ref": OTHER }, ""), 0, "caller pin needs no variable");
+  assert.notEqual(run({ "runtime-repository": SLUG }), 0, "repository without ref");
   assert.notEqual(run({ "runtime-ref": OTHER }), 0, "ref without repository");
-  assert.notEqual(run({ "runtime-repository": "Cabeda/mordecai", "runtime-ref": "v1.9.0" }), 0, "caller tag");
+  assert.notEqual(run({ "runtime-repository": SLUG, "runtime-ref": "v1.9.0" }), 0, "caller tag");
   assert.notEqual(run({ "runtime-repository": "../evil", "runtime-ref": OTHER }), 0, "bad repository");
   assert.notEqual(run({ "runtime-repository": "a/b;c", "runtime-ref": OTHER }), 0, "shell metacharacters");
 });
@@ -503,7 +504,7 @@ test("the container boundaries are unchanged by the separate runtime", () => {
     ["inputs.runtime-repository != '' && '.factory-target' || '.'", { direct: ".", called: ".factory-target" }],
   ] as const) {
     assert.equal(render(evaluate(expr, { inputs: {} })), expected.direct);
-    assert.equal(render(evaluate(expr, { inputs: { "runtime-repository": "Cabeda/mordecai" } })), expected.called);
+    assert.equal(render(evaluate(expr, { inputs: { "runtime-repository": SLUG } })), expected.called);
   }
 });
 
@@ -514,7 +515,7 @@ test("factory-runtime workflows materialize the caller's pin, or the variable, a
   for (const name of CALLABLE) {
     for (const s of Object.values(jobSteps(read(name))).flat()) {
       const text = s.join("\n");
-      if (!/uses: Cabeda\/mordecai\/\.github\/actions\/factory-runtime@/.test(text)) continue;
+      if (!/uses: [\w.-]+\/mordecai\/\.github\/actions\/factory-runtime@/.test(text)) continue;
       uses += 1;
       refs.add(text.match(/^\s+ref: (.*)$/m)?.[1] ?? "");
       repositories.add(text.match(/^\s+repository: (.*)$/m)?.[1] ?? "");
@@ -527,8 +528,8 @@ test("factory-runtime workflows materialize the caller's pin, or the variable, a
   const repository = (inputs: Record<string, Value>) => render(evaluate(exprOf([...repositories][0]), { inputs }));
   assert.equal(ref({}), SHA);
   assert.equal(ref({}, null), "", "an unset variable stays empty, which the action refuses");
-  assert.equal(repository({}), "Cabeda/mordecai");
-  assert.equal(ref({ "runtime-repository": "Cabeda/mordecai", "runtime-ref": OTHER }), OTHER);
+  assert.equal(repository({}), "", "a direct run passes no repository: the action falls back to the repository that publishes it");
+  assert.equal(ref({ "runtime-repository": SLUG, "runtime-ref": OTHER }), OTHER);
   assert.equal(repository({ "runtime-repository": "acme/mordecai-fork" }), "acme/mordecai-fork");
   assert.equal(ref({ "runtime-repository": "acme/mordecai-fork" }), "", "repository alone");
   assert.equal(ref({ "runtime-ref": OTHER }), "", "ref alone");

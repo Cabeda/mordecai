@@ -9,11 +9,11 @@ import { cleanEnv } from "./fixtures/clean-env.ts";
 
 // Keeps the documentation honest: every version 1 YAML example in README.md and
 // docs/** (except docs/factory/**) must load, unless it is marked as intentionally
-// invalid. The Convocados example's bot login must follow FACTORY_APP_SLUG.
+// invalid. The web-app example's bot login must follow FACTORY_APP_SLUG.
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const at = (path: string) => join(ROOT, path);
-const EXAMPLE = at("examples/v1/convocados.factory.yaml");
+const EXAMPLE = at("examples/v1/web-app.factory.yaml");
 const INVALID_MARKER = "<!-- invalid-example -->";
 const FENCE_OPEN = /^(\s*)```yaml\s*$/;
 const VERSION_ONE = /^version:\s*1\s*(#.*)?$/;
@@ -95,10 +95,10 @@ for (const block of versionOneBlocks) {
   });
 }
 
-test("the v1 Convocados example takes its bot login from FACTORY_APP_SLUG", () => {
+test("the v1 web-app example takes its bot login from FACTORY_APP_SLUG", () => {
   const plain = loadConfig(undefined, cleanEnv({ FACTORY_CONFIG: EXAMPLE }));
   assert.equal(plain.identities[plain.identity].login, "mordecai-factory[bot]");
 
-  const slugged = loadConfig(undefined, cleanEnv({ FACTORY_CONFIG: EXAMPLE, FACTORY_APP_SLUG: "convocados-master" }));
-  assert.equal(slugged.identities[slugged.identity].login, "convocados-master[bot]");
+  const slugged = loadConfig(undefined, cleanEnv({ FACTORY_CONFIG: EXAMPLE, FACTORY_APP_SLUG: "web-app-factory" }));
+  assert.equal(slugged.identities[slugged.identity].login, "web-app-factory[bot]");
 });

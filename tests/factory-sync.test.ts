@@ -18,6 +18,7 @@ import {
 import { planMigration } from "../scripts/factory/sync/migrate.mjs";
 import { callableFetch, noFetch, writeCallableWorkflows } from "./fixtures/callable.ts";
 import { cleanEnv } from "./fixtures/clean-env.ts";
+import { GITLAB_SLUG, SLUG } from "./fixtures/slug.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const fixtures = join(root, "tests/fixtures/sync");
@@ -67,7 +68,7 @@ const GITHUB_GOLDENS: Array<[string, string[], Modules]> = [
 
 for (const [name, enabled, overrides] of GITHUB_GOLDENS) {
   test(`golden ${name}`, () => {
-    golden(name, githubWorkflow(modules(enabled, overrides), pin));
+    golden(name, githubWorkflow(modules(enabled, overrides), { ...pin, repository: "example/mordecai" }));
   });
 }
 
@@ -79,7 +80,7 @@ test("goldens pass actionlint", { skip: hasActionlint ? false : "actionlint is n
 });
 
 test("golden gitlab-review-daily.yml", () => {
-  golden("gitlab-review-daily.yml", gitlabCi(modules(["pullRequestReview", "dailyReview"], lisbon), pin));
+  golden("gitlab-review-daily.yml", gitlabCi(modules(["pullRequestReview", "dailyReview"], lisbon), { ...pin, project: "example/mordecai" }));
 });
 
 test("the generated caller starts with the do-not-edit header and grants nothing at the top", () => {
@@ -88,7 +89,7 @@ test("the generated caller starts with the do-not-edit header and grants nothing
   assert.match(text, /^permissions: \{\}$/m);
   assert.doesNotMatch(text, /^concurrency:/m);
   assert.match(text, /secrets: inherit/);
-  assert.match(text, new RegExp(`uses: Cabeda/mordecai/\\.github/workflows/factory-reviewer\\.yml@${SHA} # v1\\.6\\.0`));
+  assert.match(text, new RegExp(`uses: ${SLUG}/\\.github/workflows/factory-reviewer\\.yml@${SHA} # v1\\.6\\.0`));
 });
 
 // ---------------------------------------------------------------- routing
@@ -459,7 +460,7 @@ test("with no factory.yaml here, sync fails with exit 2 and never reads Mordecai
     const env = cleanEnv({ FACTORY_CONFIG: undefined });
     const result = spawnSync(process.execPath, [join(root, "bin/mordecai.mjs"), "sync", "--forge", "github", "--sha", SHA], { cwd: dir, env, encoding: "utf8" });
     assert.equal(result.status, 2);
-    assert.match(result.stderr, /No factory\.yaml in .+\. Run `mordecai init --module pullRequestReview --sha <commit> --runtime PATH` \(PATH is a local clone of Cabeda\/mordecai; see docs\/tutorials\/review-your-first-pull-request\.md#pin-a-commit\) to start, or set FACTORY_CONFIG\./);
+    assert.match(result.stderr, /No factory\.yaml in .+\. Run `mordecai init --module pullRequestReview --sha <commit> --runtime PATH` \(PATH is a local clone of [\w.-]+\/mordecai; see docs\/tutorials\/review-your-first-pull-request\.md#pin-a-commit\) to start, or set FACTORY_CONFIG\./);
     assert.doesNotMatch(result.stderr, /ENOENT|Usage:/);
     assert.equal(existsSync(join(dir, ".github")), false);
   } finally {
@@ -659,7 +660,7 @@ test("the pin is never floating: --upgrade resolves a tag to a SHA, peeled tag f
     };
     const run = harnessNet(dir, ["pullRequestReview"], { git });
     assert.equal(await main(["--forge", "github", "--upgrade", "v1.7.0"], run.io), 0);
-    assert.deepEqual(calls, [["ls-remote", "https://github.com/Cabeda/mordecai", "refs/tags/v1.7.0^{}"]]);
+    assert.deepEqual(calls, [["ls-remote", `https://github.com/${SLUG}`, "refs/tags/v1.7.0^{}"]]);
     const text = readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8");
     assert.match(text, new RegExp(`@${SHA2} # v1\\.7\\.0`));
 
@@ -710,7 +711,7 @@ test("without a file, --sha or --upgrade the pin is the newest vX.Y.Z tag on the
     // v1.22.0 beats v1.9.0 numerically (not by name), prereleases and non-release tags are ignored, and the peeled commit is used.
     assert.match(readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"), new RegExp(`@${SHA} # v1\\.22\\.0`));
     assert.equal(run.err(), "pinning v1.22.0 (newest release)\n");
-    assert.deepEqual(calls.filter((args) => args[0] === "ls-remote"), [["ls-remote", "--tags", "https://github.com/Cabeda/mordecai"]]);
+    assert.deepEqual(calls.filter((args) => args[0] === "ls-remote"), [["ls-remote", "--tags", `https://github.com/${SLUG}`]]);
     // The package version is not consulted: the repository's own package.json says 1.6.0.
     assert.doesNotMatch(readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"), /v1\.6\.0/);
 
@@ -729,11 +730,11 @@ test("a failed release lookup says how to pin by hand and writes nothing", async
   try {
     const run = harness(dir, ["pullRequestReview"]);
     assert.equal(await main(["--forge", "github"], run.io), 2);
-    assert.match(run.err(), /^mordecai sync: Pin a commit: mordecai sync --sha <a commit of Cabeda\/mordecai that includes modular adoption> --runtime PATH \(could not look up the newest Mordecai release: git ls-remote https:\/\/github\.com\/Cabeda\/mordecai failed: no network in tests\)\n$/);
+    assert.match(run.err(), /^mordecai sync: Pin a commit: mordecai sync --sha <a commit of [\w.-]+\/mordecai that includes modular adoption> --runtime PATH \(could not look up the newest Mordecai release: git ls-remote https:\/\/github\.com\/[\w.-]+\/mordecai failed: no network in tests\)\n$/);
     assert.equal(existsSync(join(dir, ".github/workflows/mordecai.yml")), false);
     const none = harness(dir, ["pullRequestReview"], { git: () => ({ status: 0, stdout: `${SHA}\trefs/tags/nightly\n`, stderr: "" }) });
     assert.equal(await main(["--forge", "github"], none.io), 2);
-    assert.match(none.err(), /^mordecai sync: Pin a commit: mordecai sync --sha <a commit of Cabeda\/mordecai that includes modular adoption> --runtime PATH \(no vX\.Y\.Z release tag was found in Cabeda\/mordecai\)\n$/);
+    assert.match(none.err(), /^mordecai sync: Pin a commit: mordecai sync --sha <a commit of [\w.-]+\/mordecai that includes modular adoption> --runtime PATH \(no vX\.Y\.Z release tag was found in [\w.-]+\/mordecai\)\n$/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -747,7 +748,7 @@ test("workflow_run names given once are remembered by the file", async () => {
     const again = harnessNet(dir, ["delivery"]);
     assert.equal(await main(["--check", "--forge", "github"], again.io), 0, again.out());
     assert.deepEqual(readExisting(readFileSync(join(dir, ".github/workflows/mordecai.yml"), "utf8"), "github"), {
-      repository: "Cabeda/mordecai",
+      repository: SLUG,
       sha: SHA,
       tag: undefined,
       ci: ["Build"],
@@ -793,8 +794,8 @@ test("usage errors exit 2", async () => {
 
 test("gitlab output includes components with inputs and the forge's rules", () => {
   const text = gitlabCi(modules(["pullRequestReview", "dailyReview"], lisbon), pin);
-  assert.match(text, new RegExp(`- component: gitlab\\.com/cabeda/mordecai/pull-request-review@${SHA} # v1\\.6\\.0`));
-  assert.match(text, new RegExp(`- component: gitlab\\.com/cabeda/mordecai/daily-review@${SHA} # v1\\.6\\.0`));
+  assert.match(text, new RegExp(`- component: gitlab\\.com/${GITLAB_SLUG}/pull-request-review@${SHA} # v1\\.6\\.0`));
+  assert.match(text, new RegExp(`- component: gitlab\\.com/${GITLAB_SLUG}/daily-review@${SHA} # v1\\.6\\.0`));
   assert.match(text, /- if: '\$CI_PIPELINE_SOURCE == "merge_request_event"'/);
   assert.match(text, /- if: '\$CI_PIPELINE_SOURCE == "schedule" && \$MORDECAI_SCHEDULE == "dailyReview"'/);
   assert.doesNotMatch(text, /cron/i, "schedules are not YAML on GitLab");
@@ -831,7 +832,7 @@ test("gitlab sync prints the pipeline schedule to create and never applies it", 
 
 test("gitlab pin is reused from the generated file", () => {
   const text = gitlabCi(modules(["pullRequestReview"]), pin);
-  assert.deepEqual(readExisting(text, "gitlab"), { host: "gitlab.com", project: "cabeda/mordecai", sha: SHA, tag: "v1.6.0", modules: ["pullRequestReview"] });
+  assert.deepEqual(readExisting(text, "gitlab"), { host: "gitlab.com", project: GITLAB_SLUG, sha: SHA, tag: "v1.6.0", modules: ["pullRequestReview"] });
 });
 
 test("component templates keep to the catalog layout and the generator's rules", () => {

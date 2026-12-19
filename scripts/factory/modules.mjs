@@ -16,6 +16,7 @@
  * ConfigV1Error. Dependency-free by design: factory jobs run with no install.
  */
 import { parseModelChain } from "./model-chain.mjs";
+import { pathGlobProblem } from "./path-globs.mjs";
 import { BUILTIN_EXPERTS, RELEASE_DEFAULTS, ROLE_NAMES } from "./release-defaults.mjs";
 
 export const MODULE_NAMES = ["pullRequestReview", "dailyReview", "delivery", "operations"];
@@ -26,13 +27,13 @@ export const V1_KEYS = Object.freeze({
   modules: MODULE_NAMES,
   pullRequestReview: ["skills"],
   dailyReview: ["schedule", "timezone", "experts", "publish"],
-  delivery: ["intake", "merge", "conflicts", "checks", "limits", "generatedPaths"],
+  delivery: ["intake", "merge", "conflicts", "checks", "limits", "generatedPaths", "oneWayPaths"],
   checks: ["required"],
   limits: ["concurrentChanges", "concurrentReviews", "attemptsPerTask", "issuesPerDay", "riskLabels"],
   operations: ["url", "apps", "recovery"],
   expert: ["instructions", "tools"],
   tool: ["type", "url", "tokenFrom"],
-  overrides: ["roles", "limits", "runtime"],
+  overrides: ["roles", "limits", "runtime", "legacyLogins"],
   role: ["model", "permissions"],
   runtime: ["opencode", "browser", "modelChain", "compaction"],
   compaction: ["keepTokens", "buffer"],
@@ -228,6 +229,23 @@ function listOf(item, { min = 0 } = {}) {
   };
 }
 
+/** A repository path glob for `modules.delivery.oneWayPaths`: a repository-relative path, `*`, `**`, `?` and a trailing `/` allowed. */
+const pathGlob = (value, path, issues) => {
+  const problem = pathGlobProblem(value);
+  if (problem) {
+    issues.add(path, `${problem} (expected a repository-relative path glob)`);
+    return undefined;
+  }
+  return value;
+};
+
+/** A bot login an earlier installation acted as. */
+const botLogin = (value, path, issues) => {
+  if (typeof value === "string" && /^[\w-]+\[bot\]$/.test(value)) return value;
+  issues.add(path, "expected a bot login such as old-factory[bot]");
+  return undefined;
+};
+
 const nonEmptyLine = (what, { max = 200, forbid } = {}) => (value, path, issues) => {
   // eslint-disable-next-line no-control-regex
   if (typeof value !== "string" || value.trim() === "" || value.length > max || /[\u0000-\u001f]/.test(value) || (forbid && forbid.test(value))) {
@@ -410,6 +428,7 @@ export function legacyModules(config, defaults = RELEASE_DEFAULTS) {
       requiredChecks: [...(config.delivery?.requiredChecks ?? [])],
       limits: { ...clone(base.delivery.limits), ...clone(config.limits ?? {}) },
       generatedPaths: [...(config.workspace?.generatedPaths ?? [])],
+      oneWayPaths: [...(config.delivery?.oneWayPaths ?? [])],
     },
     operations: {
       enabled: isMap(config.operations),
@@ -421,6 +440,12 @@ export function legacyModules(config, defaults = RELEASE_DEFAULTS) {
 }
 
 // ---- compile: validate and normalize in one pass ----
+
+/** `identities` with the default identity's legacyLogins set (only when there are any). */
+function withLegacyLogins(identities, identity, logins) {
+  if (logins.length > 0 && isMap(identities[identity])) identities[identity].legacyLogins = [...logins];
+  return identities;
+}
 
 function compile(raw, defaults) {
   const issues = new Issues();
@@ -549,6 +574,7 @@ function compile(raw, defaults) {
       listOf(nonEmptyLine("a check name"))),
     limits: deliveryLimits,
     generatedPaths: field(deliveryModule.map, "generatedPaths", deliveryModule.at, issues, sources, base.delivery.generatedPaths, listOf(repoPath())),
+    oneWayPaths: field(deliveryModule.map, "oneWayPaths", deliveryModule.at, issues, sources, base.delivery.oneWayPaths, listOf(pathGlob)),
   };
 
   const ops = moduleMap("operations");
@@ -612,6 +638,11 @@ function compile(raw, defaults) {
     }
     roleOverrides[role] = parsed;
   }
+
+  // Bot logins an earlier installation acted as; recorded on the identity so every reader finds them in one place.
+  const legacyLoginList = Object.hasOwn(overridesMap, "legacyLogins")
+    ? field(overridesMap, "legacyLogins", "overrides", issues, sources, [], listOf(botLogin))
+    : [];
 
   const limitOverrides = {};
   const limitOverridesMap = optionalMap(overridesMap, "limits", "overrides", issues, V1_KEYS.limits);
@@ -702,7 +733,7 @@ function compile(raw, defaults) {
   const config = {
     version: 1,
     identity: defaults.identity,
-    identities: clone(defaults.identities),
+    identities: withLegacyLogins(clone(defaults.identities), defaults.identity, legacyLoginList),
     roles,
     autonomy: {
       triageMode: delivery.intake,
@@ -714,7 +745,7 @@ function compile(raw, defaults) {
     experts,
     runtime,
     workspace: { generatedPaths: [...delivery.generatedPaths] },
-    delivery: { requiredChecks: [...delivery.requiredChecks] },
+    delivery: { requiredChecks: [...delivery.requiredChecks], oneWayPaths: [...delivery.oneWayPaths] },
     ...(operations.enabled ? { operations: { url: operations.url, apps: [...operations.apps], recovery: operations.recovery } } : {}),
     ...(owner === undefined ? {} : { owner }),
     modules,

@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import assert from "node:assert/strict";
 import { MODULE_WORKFLOWS } from "../../scripts/factory/sync/generate.mjs";
 import { acceptsWorkflowCall } from "../../scripts/factory/sync/callable.mjs";
+import { SLUG } from "./slug.ts";
 
 /** Every workflow file a generated caller can call, from the generator's own table. */
 export const CALLED_FILES: string[] = [...new Set(
@@ -93,5 +94,5 @@ export function noFetch(context?: { after: (fn: () => void) => void }) {
 }
 
 /** The raw URL sync fetches for a workflow file of a commit. */
-export const rawUrl = (sha: string, file: string, repository = "Cabeda/mordecai"): string =>
+export const rawUrl = (sha: string, file: string, repository = SLUG): string =>
   `https://raw.githubusercontent.com/${repository}/${sha}/.github/workflows/${file}`;

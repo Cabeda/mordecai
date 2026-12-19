@@ -21,7 +21,7 @@
  * Dependency-free: the output is the subset factory-yaml.mjs parses, comments
  * left out, one deterministic layout.
  */
-import { resolveRole, triageMode } from "../config.mjs";
+import { legacyLogins, resolveRole, triageMode } from "../config.mjs";
 import { parseSimpleYaml } from "../factory-yaml.mjs";
 import { ConfigV1Error, GRANTABLE_SCOPES, MODULE_NAMES, V1_KEYS, legacyKeysOf, modulePermissions, normalizeConfig, notGrantable } from "../modules.mjs";
 import { BUILTIN_EXPERTS, RELEASE_DEFAULTS, ROLE_NAMES } from "../release-defaults.mjs";
@@ -180,6 +180,20 @@ function plan(legacy) {
     refuse(`identity ${scalarText(name)}`, ONE_IDENTITY);
   }
 
+  // Bot logins an earlier installation acted as: the one identity version 1 has can carry them.
+  const legacyLoginList = [];
+  if (isMap(legacy.identities)) {
+    for (const [name, entry] of Object.entries(legacy.identities)) {
+      if (!isMap(entry) || entry.legacyLogins === undefined || entry.legacyLogins === null) continue;
+      const at = `identities.${name}.legacyLogins`;
+      if (!Array.isArray(entry.legacyLogins)) refuse(at, "expected a list of bot logins");
+      else entry.legacyLogins.forEach((login, index) => {
+        if (typeof login !== "string" || !/^[\w-]+\[bot\]$/.test(login)) refuse(`${at}[${index}]`, "expected a bot login such as old-factory[bot]");
+        else if (name === "master") legacyLoginList.push(login);
+      });
+    }
+  }
+
   // Modules: what the legacy file switches on.
   const lensesRaw = isMap(legacy.experts) ? legacy.experts.lenses : undefined;
   const expertsSection = section("experts", ["orchestratorPrompt", "lenses"]);
@@ -224,10 +238,12 @@ function plan(legacy) {
   const limits = section("limits", V1_KEYS.limits);
   const workspace = section("workspace", ["generatedPaths"]);
   const generatedPaths = workspace.generatedPaths ?? [];
-  const deliverySection = section("delivery", ["requiredChecks"]);
+  const deliverySection = section("delivery", ["requiredChecks", "oneWayPaths"]);
   const requiredChecks = deliverySection.requiredChecks ?? [];
+  const oneWayPaths = deliverySection.oneWayPaths ?? [];
   if (!state.delivery && generatedPaths.length > 0) refuse("workspace.generatedPaths", "belongs to delivery, which this file does not enable (roles.implementer has no permissions)");
   if (!state.delivery && requiredChecks.length > 0) refuse("delivery.requiredChecks", "belongs to delivery, which this file does not enable (roles.implementer has no permissions)");
+  if (!state.delivery && oneWayPaths.length > 0) refuse("delivery.oneWayPaths", "belongs to delivery, which this file does not enable (roles.implementer has no permissions)");
 
   const operations = section("operations", V1_KEYS.operations);
   const runtime = section("runtime", V1_KEYS.runtime);
@@ -247,6 +263,7 @@ function plan(legacy) {
     const kept = Object.fromEntries(V1_KEYS.limits.filter((key) => Object.hasOwn(limits, key)).map((key) => [key, limits[key]]));
     if (Object.keys(kept).length > 0) delivery.limits = kept;
     if (generatedPaths.length > 0) delivery.generatedPaths = [...generatedPaths];
+    if (oneWayPaths.length > 0) delivery.oneWayPaths = [...oneWayPaths];
     modules.delivery = delivery;
   }
   if (state.operations) {
@@ -298,6 +315,7 @@ function plan(legacy) {
   }
 
   const overrides = {};
+  if (legacyLoginList.length > 0) overrides.legacyLogins = [...new Set(legacyLoginList)];
   if (Object.keys(roleOverrides).length > 0) overrides.roles = roleOverrides;
   if (!state.delivery && Object.keys(limits).length > 0) overrides.limits = Object.fromEntries(V1_KEYS.limits.filter((key) => Object.hasOwn(limits, key)).map((key) => [key, limits[key]]));
   const runtimeOverrides = {};
@@ -323,6 +341,7 @@ function plan(legacy) {
     for (const [key, value] of Object.entries(modules.delivery.limits ?? {})) differing(`delivery.limits.${key}`, value, RELEASE_DEFAULTS.modules.delivery.limits[key]);
     differing("delivery.checks.required", modules.delivery.checks?.required ?? [], RELEASE_DEFAULTS.modules.delivery.checks.required);
     differing("delivery.generatedPaths", modules.delivery.generatedPaths ?? [], RELEASE_DEFAULTS.modules.delivery.generatedPaths);
+    differing("delivery.oneWayPaths", modules.delivery.oneWayPaths ?? [], RELEASE_DEFAULTS.modules.delivery.oneWayPaths);
   }
 
   // What goes: the bot login. version 1 takes it from FACTORY_APP_SLUG.
@@ -354,7 +373,7 @@ function opinions(name, modules) {
   if (name === "delivery") {
     return {
       intake: view.intake, merge: view.merge, conflicts: view.conflicts, requiredChecks: view.requiredChecks,
-      generatedPaths: view.generatedPaths, limits: view.limits,
+      generatedPaths: view.generatedPaths, oneWayPaths: view.oneWayPaths, limits: view.limits,
     };
   }
   if (name === "operations") return { url: view.url, apps: view.apps, recovery: view.recovery };
@@ -562,6 +581,8 @@ export function equivalenceReport(legacy, converted) {
     : undefined, converted.operations);
   compare("owner", legacy.owner, converted.owner);
   compare("delivery.requiredChecks", legacy.delivery?.requiredChecks ?? [], converted.delivery.requiredChecks);
+  compare("delivery.oneWayPaths", legacy.delivery?.oneWayPaths ?? [], converted.delivery.oneWayPaths ?? []);
+  compare("identities.legacyLogins", legacyLogins(legacy), legacyLogins(converted));
 
   // A runtime key the legacy file states must come out the same (a real difference otherwise, even with --accept-defaults);
   // one it omits is filled in with the release's value: a default the maintainer accepts.

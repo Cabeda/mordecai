@@ -68,6 +68,7 @@ export const RELEASE_DEFAULTS = deepFreeze({
       checks: { required: [] },
       limits: { ...DELIVERY_LIMITS },
       generatedPaths: [],
+      oneWayPaths: [],
     },
     operations: { url: null, apps: [], recovery: "report" },
   },

@@ -56,7 +56,7 @@ Gate 1 is a script you own (`scripts/factory/gate.sh`) or the checks in `deliver
 
 The reviewer judges the change and writes a verdict. It holds no approval authority and writes no code: a reviewer that repaired its own finding would stop being an independent check. The repair rounds belong to a separate role.
 
-The repair budget is `limits.attemptsPerTask`. The release default is 3. Mordecai's own `factory.yaml` and Convocados set 10. Past the budget the issue is blocked with the evidence and waits for you.
+The repair budget is `limits.attemptsPerTask`. The release default is 3. Mordecai's own `factory.yaml` sets 10. Past the budget the issue is blocked with the evidence and waits for you.
 
 ## Trust boundaries
 

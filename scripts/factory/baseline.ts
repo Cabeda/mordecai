@@ -11,7 +11,7 @@
  */
 import { reportedBlockKind, type BlockKind } from "./block-report.ts";
 import { dispatchTarget } from "./dispatch.mjs";
-import { blockedLabel, loadConfig, resolveRole } from "./config.mjs";
+import { blockedLabel, legacyLogins, loadConfig, resolveRole } from "./config.mjs";
 import { execFileSync } from "node:child_process";
 
 export interface BaselinePR {
@@ -215,7 +215,7 @@ function main(args: string[]): number {
     "--json", "number,createdAt,labels",
   ]);
   const config = loadConfig();
-  const publishers = [config.owner, "github-actions[bot]", "convocarados-factory[bot]",
+  const publishers = [config.owner, "github-actions[bot]", ...legacyLogins(config),
     ...Object.keys(config.roles).map(role => resolveRole(config, role).login)];
   for (const issue of blockedIssues) {
     const events = gh<Array<Array<{ event: string; created_at: string; label?: { name: string } }>>>([

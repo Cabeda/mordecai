@@ -2,7 +2,7 @@
 #
 # Two machines arguing forever is not convergence, so the loop is bounded: the
 # Reviewer states findings, the Fixer answers them on the same branch, and after
-# ten rounds the disagreement is Cabeda's. The round count lives on GitHub
+# ten rounds the disagreement is the owner's. The round count lives on GitHub
 # (`scripts/factory/attempt.ts` reads it from the PR's own comments), so a run
 # that dies does not get a free round. That ledger also bounds a nastier loop: a
 # failing run of *this* workflow completes a check suite on the branch, which
@@ -64,9 +64,9 @@ on:
         default: false
       # Set together by a generated caller to its own pin: the runtime is
       # materialized from runtime-repository at runtime-ref. Empty (direct
-      # runs): Cabeda/mordecai at FACTORY_RUNTIME_SHA, as before.
+      # runs): the Mordecai repository at FACTORY_RUNTIME_SHA, as before.
       runtime-repository:
-        description: "Repository the runtime is materialized from (owner/name). Empty: Cabeda/mordecai."
+        description: "Repository the runtime is materialized from (owner/name). Empty: the repository that publishes this workflow."
         required: false
         type: string
         default: ""
@@ -156,8 +156,8 @@ jobs:
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
           # Both runtime inputs or neither: one alone yields an empty ref, which
-          # the action refuses. Direct runs keep Cabeda/mordecai at the variable.
-          repository: ${{ inputs.runtime-repository || 'Cabeda/mordecai' }}
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
           ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -282,8 +282,8 @@ jobs:
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
           # Both runtime inputs or neither: one alone yields an empty ref, which
-          # the action refuses. Direct runs keep Cabeda/mordecai at the variable.
-          repository: ${{ inputs.runtime-repository || 'Cabeda/mordecai' }}
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
           ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -350,7 +350,7 @@ jobs:
           printf '%s\n' "$check_output"
           if [ "$check" -eq 1 ] && printf '%s' "$check_output" | grep -q "budget spent"; then
             gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body \
-              "factory: three fix rounds are spent. The findings that remain are a disagreement for Cabeda, not another round."
+              "factory: three fix rounds are spent. The findings that remain are a disagreement for the owner, not another round."
             echo "run=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -405,21 +405,26 @@ jobs:
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
           # Both runtime inputs or neither: one alone yields an empty ref, which
-          # the action refuses. Direct runs keep Cabeda/mordecai at the variable.
-          repository: ${{ inputs.runtime-repository || 'Cabeda/mordecai' }}
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
           ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+
       - name: Set the committer identity
         # The action sets a global `opencode-agent[bot]` identity, and the CLA
         # check reads commit authors: a Change whose commits carry a name the
         # allowlist does not list fails the CLA and can never be merged (#1807).
-        # Repo-local config wins over the action's global config.
+        # Repo-local config wins over the action's global config. The name is
+        # the factory's own login from the configuration, never a literal.
+        env:
+          FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
         run: |
-          git config user.name "convocarados-factory[bot]"
-          git config user.email "convocarados-factory[bot]@users.noreply.github.com"
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
+          login="$(node --input-type=module -e 'import { roleLogin } from "./scripts/factory/config.mjs"; process.stdout.write(roleLogin(process.argv[1]))' repairer)"
+          echo "FACTORY_BOT_LOGIN=$login" >> "$GITHUB_ENV"
+          git config user.name "$login"
+          git config user.email "$login@users.noreply.github.com"
 
       - name: Mint a token for the round
         id: app-token
@@ -494,10 +499,10 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           # The workflow's repo-local git identity does not reach commits the
           # agent runtime makes itself; env does, whichever path commits.
-          GIT_AUTHOR_NAME: "convocarados-factory[bot]"
-          GIT_AUTHOR_EMAIL: "convocarados-factory[bot]@users.noreply.github.com"
-          GIT_COMMITTER_NAME: "convocarados-factory[bot]"
-          GIT_COMMITTER_EMAIL: "convocarados-factory[bot]@users.noreply.github.com"
+          GIT_AUTHOR_NAME: ${{ env.FACTORY_BOT_LOGIN }}
+          GIT_AUTHOR_EMAIL: ${{ env.FACTORY_BOT_LOGIN }}@users.noreply.github.com
+          GIT_COMMITTER_NAME: ${{ env.FACTORY_BOT_LOGIN }}
+          GIT_COMMITTER_EMAIL: ${{ env.FACTORY_BOT_LOGIN }}@users.noreply.github.com
           REPAIR_PROMPT: |
             Repair pull request #${{ needs.ledger.outputs.pr }} as the Fixer, in repair mode.
 
@@ -588,8 +593,8 @@ jobs:
           git add -A
           if ! git diff --cached --quiet; then
             git -c core.hooksPath=/dev/null \
-                -c user.name="convocarados-factory[bot]" \
-                -c user.email="convocarados-factory[bot]@users.noreply.github.com" \
+                -c user.name="$FACTORY_BOT_LOGIN" \
+                -c user.email="$FACTORY_BOT_LOGIN@users.noreply.github.com" \
                 commit -m "factory: work in progress on PR #${{ needs.ledger.outputs.pr }}"
           fi
           # The action commits on its own `opencode/<kind>-…` branch, never on
@@ -655,8 +660,8 @@ jobs:
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
           # Both runtime inputs or neither: one alone yields an empty ref, which
-          # the action refuses. Direct runs keep Cabeda/mordecai at the variable.
-          repository: ${{ inputs.runtime-repository || 'Cabeda/mordecai' }}
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
           ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         continue-on-error: true

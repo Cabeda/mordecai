@@ -294,7 +294,7 @@ test("--migrate --from TAG without the tag anywhere names --runtime in the error
   const dir = scratch(context);
   const run = harnessNet(dir, ["pullRequestReview"], { git: () => ({ status: 0, stdout: "", stderr: "" }) });
   assert.equal(await main(["--migrate", "--forge", "github", "--sha", SHA, "--from", "v9.9.9"], run.io), 2);
-  assert.match(run.err(), /tag v9\.9\.9 was not found on github\.com \(git ls-remote https:\/\/github\.com\/Cabeda\/mordecai\); pass --runtime PATH .*--from SHA/);
+  assert.match(run.err(), /tag v9\.9\.9 was not found on github\.com \(git ls-remote https:\/\/github\.com\/[\w.-]+\/mordecai\); pass --runtime PATH .*--from SHA/);
 
   const help = harnessNet(dir, ["pullRequestReview"]);
   assert.equal(await main(["--help"], help.io), 0);
@@ -517,7 +517,7 @@ test("--migrate reads a legacy-shaped factory.yaml that has modules: and plans a
 // ---- K12: the conversion names the file it edits, and edits JSON as JSON ----
 
 /** `sync` with the real configuration loader in `dir`, the pin given, and nothing fetched. */
-function realLoader(dir: string, argv: string[], env: Record<string, string> = { FACTORY_APP_SLUG: "convocados-master" }) {
+function realLoader(dir: string, argv: string[], env: Record<string, string> = { FACTORY_APP_SLUG: "web-app-factory" }) {
   const out: string[] = [];
   const err: string[] = [];
   const code = main(["--forge", "github", "--sha", SHA, ...argv], {
@@ -555,8 +555,8 @@ test("--migrate on a factory.json that has modules: names factory.json and --app
 
 // ---- K13: a legacy file with a stray modules: key is converted, or refused when the block conflicts ----
 
-// The Convocados file is a complete legacy file; the stray modules: block is added at the end.
-const LEGACY = readFileSync(join(import.meta.dirname, "../examples/convocados.factory.yaml"), "utf8");
+// The web-app file is a complete legacy file; the stray modules: block is added at the end.
+const LEGACY = readFileSync(join(import.meta.dirname, "../examples/web-app.factory.yaml"), "utf8");
 const MIXED = `${LEGACY}modules:\n  pullRequestReview: {}\n`;
 
 test("--migrate on a legacy file with a conflicting stray modules: key names the conflicting modules, and --apply refuses until it is fixed", async (context) => {

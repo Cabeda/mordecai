@@ -46,6 +46,7 @@ modules:                    # a module that is absent is disabled
       issuesPerDay: 2
       riskLabels: []
     generatedPaths: []
+    oneWayPaths: []
   operations:
     url: https://example.com/health   # required when operations is enabled
     apps: []
@@ -60,7 +61,7 @@ The values shown are the release defaults. Only `operations.url` has none.
 
 ### `owner`
 
-A GitHub login. `FACTORY_OWNER` overrides it. The owner is the account whose `/factory resume` and `/factory agree` comments count.
+A GitHub login. `FACTORY_OWNER` overrides it. The owner is the account whose `/factory resume` and `/factory agree` comments count. A repository can leave `owner` out of `factory.yaml` and set the `FACTORY_OWNER` repository variable instead; Mordecai's own `factory.yaml` does.
 
 ### `modules.pullRequestReview`
 
@@ -93,13 +94,14 @@ Built-in experts: `ux`, `security`, `qa`, `tester`, `devops`, `architecture`, `s
 | `limits.issuesPerDay` | integer ≥ 0 | `2` | New issues admitted per day. |
 | `limits.riskLabels` | list of labels, each at most 50 characters, no commas | `[]` | Exclusive risk lanes: at most one issue with each label in flight. |
 | `generatedPaths` | list of repository paths | `[]` | Paths the workspace regenerates and ignores. |
+| `oneWayPaths` | list of path globs | `[]` | Paths whose changes keep the human gate under `merge: twoWayDoors`, added to the [built-in one-way paths](one-way-paths.md). It never removes a built-in one. |
 
 ### `modules.operations`
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `url` | `https` URL | none, required | No credentials, query string or fragment. |
-| `apps` | list of names (letters, digits, `.`, `_`, `-`; at most 63 characters) | `[]` | The apps `restart-once` may restart. |
+| `apps` | list of names (letters, digits, `.`, `_`, `-`; at most 63 characters) | `[]` | The apps `restart-once` may restart. An app whose name ends in `-scheduler` restarts with `FLY_SCHEDULER_TOKEN`; every other app with `FLY_DEPLOY_TOKEN`. |
 | `recovery` | `report`, `restart-once` | `report` | `report` never restarts. `restart-once` restarts each app once per incident. |
 
 ### `experts`
@@ -132,6 +134,7 @@ Advanced. `mordecai explain` shows what you override.
 | `roles.<role>.model` | A `provider/model` string. |
 | `roles.<role>.permissions` | Scope to `read`, `write` or `none`. See below. |
 | `limits.<key>` | Same keys and checks as `modules.delivery.limits`. Applies after the module value. |
+| `legacyLogins` | List of bot logins (`name[bot]`) an earlier factory installation acted as. Their historical comments and commits still count as the factory's own. Default none. |
 | `runtime.opencode`, `runtime.browser` | Pinned version such as `2.4.5`. Defaults `2.4.5` and `0.45.0`. |
 | `runtime.modelChain` | Ordered list of `provider/model`. Defaults `opencode-go/muse-ember-1.1-free`, then `opencode-go/deepseek-v4.1-flash`. |
 | `runtime.compaction.keepTokens`, `.buffer` | Integer ≥ 1, default `16000`. Percentage string such as `"15%"`, default `"15%"`. |
@@ -141,7 +144,7 @@ Role names: `orchestrator`, `implementer`, `repairer`, `integrator`, `reviewer`,
 Permission overrides follow these rules. Version 1 files and conversion apply the same rules.
 
 - Lowering is always allowed. You can change `write` to `read`, or `none` to remove a scope.
-- You can add a scope that the role's release profile does not have, on any role. The scope must be one of `contents`, `pull_requests`, `issues`, `checks`, `actions`, `discussions` or `statuses`. Convocados grants `orchestrator.discussions: write` this way for upstream defect reports.
+- You can add a scope that the role's release profile does not have, on any role. The scope must be one of `contents`, `pull_requests`, `issues`, `checks`, `actions`, `discussions` or `statuses`. A repository that files upstream defect reports as discussions grants `orchestrator.discussions: write` this way.
 - A role whose module is off can be granted up to its release profile. Conversion uses this for latent grants: a permission no enabled module needs stays as an explicit override, so behaviour does not change. `mordecai explain` shows such a role as `enabled by overrides (<scopes>)`.
 - You cannot raise a scope that the role's release profile already has. The validator names the key.
 - Any other scope is rejected with its key path. This includes `administration`, `workflows`, `secrets`, `organization_*`, `members`, `*_secrets`, `environments` and `repository_hooks`. The rule applies in version 1 files and in conversion.
@@ -176,9 +179,11 @@ A legacy install has no release-default layer and falls back to `factory.json` w
 
 ## Legacy shape
 
-A file without `version` is the legacy shape. Its top-level keys are `identity`, `identities`, `roles` (permissions per role), `autonomy`, `limits`, `experts` (`orchestratorPrompt` and `lenses`), `runtime`, `workspace`, `operations`, `delivery.requiredChecks` and `owner`. The files [`examples/convocados.factory.yaml`](../../examples/convocados.factory.yaml) and [`examples/dotfiles.factory.yaml`](../../examples/dotfiles.factory.yaml) show it.
+A file without `version` is the legacy shape. Its top-level keys are `identity`, `identities`, `roles` (permissions per role), `autonomy`, `limits`, `experts` (`orchestratorPrompt` and `lenses`), `runtime`, `workspace`, `operations`, `delivery.requiredChecks`, `delivery.oneWayPaths`, `identities.<id>.legacyLogins` and `owner`. The files [`examples/web-app.factory.yaml`](../../examples/web-app.factory.yaml) and [`examples/dotfiles.factory.yaml`](../../examples/dotfiles.factory.yaml) show it.
 
 A legacy file may set `delivery.requiredChecks`. The merge gate enforces these checks in addition to the built-in checks.
+
+A legacy file may set `delivery.oneWayPaths`, a list of path globs that keep the human gate (see [One-way paths](one-way-paths.md)), and `identities.<id>.legacyLogins`, a list of bot logins (`name[bot]`) an earlier factory installation acted as. Each is validated when the file loads and defaults to none.
 
 The legacy loader has no defaults. A role that a legacy file leaves out has no permissions, so that role is disabled. A legacy install gets a read-only `modules` view that `explain`, `doctor` and `sync` use:
 
@@ -205,10 +210,12 @@ Converting a legacy file maps each legacy key to a version 1 key:
 | `limits` | `delivery.limits` |
 | `workspace.generatedPaths` | `delivery` |
 | `delivery.requiredChecks` | `delivery` |
+| `delivery.oneWayPaths` | `delivery.oneWayPaths` |
+| `identities.master.legacyLogins` | `overrides.legacyLogins` |
 | `owner` | `owner` |
 | `identity` | Dropped. The bot login becomes `FACTORY_APP_SLUG`, which conversion requires in the environment and as a repository variable before it runs. |
 | `runtime` | `overrides`, when it differs from release defaults |
 
 The conversion checks that the converted file behaves the same as the legacy one. If it does not, the plan prints the difference and `--apply` refuses to write.
 
-To move a legacy install to version 1, see [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md#convert-factoryyaml-to-version-1). [`examples/v1/convocados.factory.yaml`](../../examples/v1/convocados.factory.yaml) is the Convocados legacy file expressed in version 1. It has no identity key, so it equals the legacy policy only when `FACTORY_APP_SLUG=convocados-master` is set.
+To move a legacy install to version 1, see [Migrate from copied workflows](../how-to/migrate-from-copied-workflows.md#convert-factoryyaml-to-version-1). [`examples/v1/web-app.factory.yaml`](../../examples/v1/web-app.factory.yaml) is the legacy web-app file expressed in version 1. It has no identity key, so it equals the legacy policy only when `FACTORY_APP_SLUG=web-app-factory` is set.

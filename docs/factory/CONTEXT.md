@@ -17,8 +17,8 @@ not the role), CI
 
 ## Issue
 A unit of work with an acceptance criterion, small enough to finish in one session. Explorers
-propose Issues labelled `factory:explored` as evidence. Cabeda or the trusted expert publisher
-may queue an Issue as `ready-for-agent` under the owner-approved promotion policy (ADR 0057).
+propose Issues labelled `factory:explored` as evidence. The owner or the trusted expert publisher
+may queue an Issue as `ready-for-agent` under the owner-approved promotion policy.
 The implementing model cannot promote its own finding.
 _Avoid_: ticket (use Issue), bug (an Issue may be a bug, a feature, or a chore)
 
@@ -26,7 +26,7 @@ _Avoid_: ticket (use Issue), bug (an Issue may be a bug, a feature, or a chore)
 The agent that repairs an existing Change after Review findings or a red Gate, reproducing
 the defect with a test that fails first. It answers the Reviewer on the Change's own branch,
 for at most the Round budget (`limits.attemptsPerTask`: 3 by default in a `version: 1` install,
-10 in Mordecai's own policy and Convocados'). Past that the disagreement is the owner's, because
+10 in Mordecai's own policy). Past that the disagreement is the owner's, because
 two machines arguing is not convergence.
 _Avoid_: triager (it does the work), auto-fixer (the name hides the reproduction contract), bot
 
@@ -34,7 +34,7 @@ _Avoid_: triager (it does the work), auto-fixer (the name hides the reproduction
 One repair cycle of the Fixer on a Change: it reads the findings or the red check, changes the
 branch, and pushes. The Round budget is `limits.attemptsPerTask` (`next-fix.ts` reads it as
 `ROUND_BUDGET`). The release default is 3. A consumer may set another value in `factory.yaml` or
-through `FACTORY_ATTEMPTS_PER_TASK`; Mordecai's own policy and Convocados set 10.
+through `FACTORY_ATTEMPTS_PER_TASK`; Mordecai's own policy sets 10.
 _Avoid_: iteration, retry, loop (the loop is the whole Fixer cycle, a Round is one pass)
 
 ## Change

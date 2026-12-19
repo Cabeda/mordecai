@@ -12,8 +12,9 @@
 import { execFileSync } from "node:child_process";
 import { loadConfig } from "./config.mjs";
 import { authorFacts, decideAutomerge, explain, requiredChecksFor, type Check, type GhAuthor, type PullRequestFacts } from "./automerge-eligibility.ts";
+import { requireRepository } from "./repository.mjs";
 
-const REPO = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+const REPO = requireRepository();
 const DRY_RUN = process.env.DRY_RUN === "true";
 
 interface RawPr {

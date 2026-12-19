@@ -1,8 +1,8 @@
 # Closing the Factory's gaps
 
-A proposal, not a decision. Every number below is a snapshot taken on 2026-11-27 at 14:55 UTC from
-`origin/main` and from a live `factory: merge` run (`46016039277`); re-measure before building,
-because `main` moved 62 commits while these Changes sat.
+A proposal, not a decision. Every number below is a snapshot of one installation's queue, taken from
+its default branch and from a live `factory: merge` run; re-measure before building, because the
+default branch moved while these Changes sat.
 
 The loop is described in [`README.md`](./README.md); the roles in `.opencode/agents/`.
 
@@ -10,7 +10,7 @@ The loop is described in [`README.md`](./README.md); the roles in `.opencode/age
 
 ```
 gh pr list --state open --label factory:review
-gh run view 46016039277 --log      # one verdict line per Change
+gh run view <run-id> --log        # one verdict line per Change
 ```
 
 | Fact | Value |
@@ -28,8 +28,8 @@ of those open Changes are refused on the code they carry.
 
 ## What is actually blocking the queue
 
-Not the stale base. A refuse names the **diff** — `Cabeda/convocados#1873` was refused for three code defects
-(reordering an ended roster, editable teams, a 409 raised before authorization), not for being
+Not the stale base. A refuse names the **diff** — one Change was refused for three code defects
+(an ordering bug, an editable field that should be fixed, a 409 raised before authorization), not for being
 behind — and a rebase rewrites the head without changing the diff. The Reviewer reads the same code
 and refuses again. The gate also already refreshes the one case where the base *is* the only block
 (`factory-merge-run.ts:139-140`, an approved Change that fell behind), so "refresh harder" would
@@ -205,7 +205,7 @@ of `scripts/factory/` to dodge the classification would be the gate being gamed,
 
 Publish first because it is the only item that makes the other 34 decidable, and because it needs no
 new behaviour from any agent — it surfaces decisions the gate already makes. Items 2–4 are
-independent. Four small Changes, each merged by Cabeda.
+independent. Four small Changes, each merged by the owner.
 
 ## What this deliberately does not do
 
@@ -224,7 +224,7 @@ independent. Four small Changes, each merged by Cabeda.
 
 Seventeen of the 35 open Changes are one-way doors the machine will never merge, and 32 are refused
 on the code they carry. Both numbers are statements about *what the Fixer is being asked to build*
-— payments, auth, scheduler, invite surfaces — not about the gate. If the share stays this high
+— payments, auth, scheduling, invite surfaces — not about the gate. If the share stays this high
 after item 1 makes it visible, the lever is Issue selection: the Explorer files what it finds, but
-`ready-for-agent` and the queue's composition are Cabeda's. Publishing the verdicts is what makes
+`ready-for-agent` and the queue's composition are the owner's. Publishing the verdicts is what makes
 that trade measurable before spending anything else on tooling.

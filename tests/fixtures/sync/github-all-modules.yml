@@ -81,11 +81,11 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    uses: Cabeda/mordecai/.github/workflows/factory-reviewer.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+    uses: example/mordecai/.github/workflows/factory-reviewer.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     secrets: inherit
     with:
       pr: ${{ inputs.pr }}
-      runtime-repository: Cabeda/mordecai
+      runtime-repository: example/mordecai
       runtime-ref: "0123456789abcdef0123456789abcdef01234567"
   daily-review:
     if: >-
@@ -97,12 +97,12 @@ jobs:
       issues: read
       pull-requests: read
       security-events: read
-    uses: Cabeda/mordecai/.github/workflows/factory-daily.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+    uses: example/mordecai/.github/workflows/factory-daily.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     secrets: inherit
     with:
       publish: ${{ inputs.publish || 'digest' }}
       module-enabled: true
-      runtime-repository: Cabeda/mordecai
+      runtime-repository: example/mordecai
       runtime-ref: "0123456789abcdef0123456789abcdef01234567"
   delivery-issue:
     if: >-
@@ -112,11 +112,11 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-    uses: Cabeda/mordecai/.github/workflows/factory-issue.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+    uses: example/mordecai/.github/workflows/factory-issue.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     secrets: inherit
     with:
       issue: ${{ inputs.issue }}
-      runtime-repository: Cabeda/mordecai
+      runtime-repository: example/mordecai
       runtime-ref: "0123456789abcdef0123456789abcdef01234567"
   delivery-fix-loop:
     if: >-
@@ -130,12 +130,12 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
-    uses: Cabeda/mordecai/.github/workflows/factory-fix-loop.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+    uses: example/mordecai/.github/workflows/factory-fix-loop.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     secrets: inherit
     with:
       pr: ${{ inputs.pr }}
       kick: ${{ inputs.kick == true }}
-      runtime-repository: Cabeda/mordecai
+      runtime-repository: example/mordecai
       runtime-ref: "0123456789abcdef0123456789abcdef01234567"
       caller-workflow: mordecai.yml
   delivery-janitor:
@@ -150,10 +150,10 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    uses: Cabeda/mordecai/.github/workflows/factory-janitor.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+    uses: example/mordecai/.github/workflows/factory-janitor.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     secrets: inherit
     with:
-      runtime-repository: Cabeda/mordecai
+      runtime-repository: example/mordecai
       runtime-ref: "0123456789abcdef0123456789abcdef01234567"
       caller-workflow: mordecai.yml
   delivery-decisions:
@@ -168,11 +168,11 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-    uses: Cabeda/mordecai/.github/workflows/factory-decisions.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+    uses: example/mordecai/.github/workflows/factory-decisions.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     secrets: inherit
     with:
       issue: ${{ inputs.issue }}
-      runtime-repository: Cabeda/mordecai
+      runtime-repository: example/mordecai
       runtime-ref: "0123456789abcdef0123456789abcdef01234567"
       caller-workflow: mordecai.yml
   delivery-merge:
@@ -181,11 +181,11 @@ jobs:
       github.event.schedule == '7,37 * * * *' ||
       (github.event_name == 'workflow_dispatch' && inputs.job == 'delivery-merge')
     permissions: {}
-    uses: Cabeda/mordecai/.github/workflows/factory-merge.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+    uses: example/mordecai/.github/workflows/factory-merge.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     secrets: inherit
     with:
       dry-run: ${{ inputs.dry-run == true }}
-      runtime-repository: Cabeda/mordecai
+      runtime-repository: example/mordecai
       runtime-ref: "0123456789abcdef0123456789abcdef01234567"
   delivery-automerge:
     if: >-
@@ -194,21 +194,21 @@ jobs:
     permissions:
       issues: read
       pull-requests: write
-    uses: Cabeda/mordecai/.github/workflows/factory-automerge.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+    uses: example/mordecai/.github/workflows/factory-automerge.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     secrets: inherit
     with:
       dry-run: ${{ inputs.dry-run == true }}
-      runtime-repository: Cabeda/mordecai
+      runtime-repository: example/mordecai
       runtime-ref: "0123456789abcdef0123456789abcdef01234567"
   delivery-sweep:
     if: >-
       github.event.schedule == '13,43 * * * *' ||
       (github.event_name == 'workflow_dispatch' && inputs.job == 'delivery-sweep')
     permissions: {}
-    uses: Cabeda/mordecai/.github/workflows/factory-sweep.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+    uses: example/mordecai/.github/workflows/factory-sweep.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     secrets: inherit
     with:
-      runtime-repository: Cabeda/mordecai
+      runtime-repository: example/mordecai
       runtime-ref: "0123456789abcdef0123456789abcdef01234567"
   operations:
     if: >-
@@ -217,8 +217,8 @@ jobs:
       (github.event_name == 'workflow_dispatch' && inputs.job == 'operations')
     permissions:
       contents: read
-    uses: Cabeda/mordecai/.github/workflows/factory-operations.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
+    uses: example/mordecai/.github/workflows/factory-operations.yml@0123456789abcdef0123456789abcdef01234567 # v1.6.0
     secrets: inherit
     with:
-      runtime-repository: Cabeda/mordecai
+      runtime-repository: example/mordecai
       runtime-ref: "0123456789abcdef0123456789abcdef01234567"

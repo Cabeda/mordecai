@@ -9,6 +9,7 @@ import { main as realMain, parseArgs as realParse } from "../scripts/factory/syn
 import { acceptsWorkflowCall } from "../scripts/factory/sync/callable.mjs";
 import { CALLED_FILES, addWorkflowCall, callableFetch, noFetch, rawUrl, writeCallableWorkflows } from "./fixtures/callable.ts";
 import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
+import { SLUG } from "./fixtures/slug.ts";
 
 after(scrubProcessEnv());
 
@@ -197,6 +198,7 @@ test("a GitLab sync has no workflow_call to check and prints no note", async (co
 async function mutantSync(context: Context, file: string, from: string, to: string): Promise<Main> {
   const copy = scratch(context);
   cpSync(join(import.meta.dirname, "../scripts/factory"), join(copy, "factory"), { recursive: true });
+  cpSync(join(import.meta.dirname, "../package.json"), join(copy, "package.json"));
   const path = join(copy, "factory/sync", file);
   const source = readFileSync(path, "utf8");
   assert.ok(source.includes(from), `the line this mutant changes is still in ${file}: ${from}`);
@@ -303,7 +305,7 @@ test("no release accepts workflow_call and there is no checkout: the error gives
   const dir = scratch(context);
   const run = harness(dir, ["pullRequestReview"], { git: remote, fetch: callableFetch({ uncallable: CALLED_FILES }).fetch });
   assert.equal(await realMain(["--forge", "github"], run.io), 2, run.err());
-  assert.equal(run.err(), "mordecai sync: Pin a commit: mordecai sync --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH (no Mordecai release accepts workflow_call yet; newest: v1.22.0)\n");
+  assert.equal(run.err(), `mordecai sync: Pin a commit: mordecai sync --sha <a commit of ${SLUG} that includes modular adoption> --runtime PATH (no Mordecai release accepts workflow_call yet; newest: v1.22.0)\n`);
   assert.deepEqual(asked.map((args) => args[1]), ["--tags"], "the repository's main is not looked up: the network may be why we are here");
   assert.equal(existsSync(join(dir, WORKFLOW)), false);
 });
@@ -495,20 +497,20 @@ test("a --runtime commit that lacks a caller file altogether predates callable w
 });
 
 test("without a release or a checkout HEAD to name, every `pin a commit` message gives the same command, and a failed lookup gives it too", async (context) => {
-  const command = "mordecai sync --sha <a commit of Cabeda/mordecai that includes modular adoption> --runtime PATH";
+  const command = `mordecai sync --sha <a commit of ${SLUG} that includes modular adoption> --runtime PATH`;
   const offline = harness(scratch(context), ["pullRequestReview"], { git: () => ({ status: 1, stdout: "", stderr: "offline" }) });
   assert.equal(await realMain(["--forge", "github"], offline.io), 2);
-  assert.equal(offline.err(), `mordecai sync: Pin a commit: ${command} (could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline)\n`);
+  assert.equal(offline.err(), `mordecai sync: Pin a commit: ${command} (could not look up the newest Mordecai release: git ls-remote https://github.com/${SLUG} failed: offline)\n`);
   assert.doesNotMatch(offline.err(), /--upgrade TAG|--runtime-ref/);
 
   const none = harness(scratch(context), ["pullRequestReview"], { git: () => ({ status: 0, stdout: "", stderr: "" }) });
   assert.equal(await realMain(["--forge", "github"], none.io), 2);
-  assert.equal(none.err(), `mordecai sync: Pin a commit: ${command} (no vX.Y.Z release tag was found in Cabeda/mordecai)\n`);
+  assert.equal(none.err(), `mordecai sync: Pin a commit: ${command} (no vX.Y.Z release tag was found in ${SLUG})\n`);
 
   // --no-verify-pin does not look for a callable release, but it still needs the newest one: the same advice when that fails.
   const unchecked = harness(scratch(context), ["pullRequestReview"], { git: () => ({ status: 1, stdout: "", stderr: "offline" }) });
   assert.equal(await realMain(["--forge", "github", "--no-verify-pin"], unchecked.io), 2);
-  assert.equal(unchecked.err(), `mordecai sync: Pin a commit: ${command} (could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline)\n`);
+  assert.equal(unchecked.err(), `mordecai sync: Pin a commit: ${command} (could not look up the newest Mordecai release: git ls-remote https://github.com/${SLUG} failed: offline)\n`);
 
   // With a checkout, the command names its HEAD, even when the lookup of the releases fails.
   const checkout = runtime(context);
@@ -516,7 +518,7 @@ test("without a release or a checkout HEAD to name, every `pin a commit` message
   const head = git(checkout.dir, "rev-parse", "HEAD");
   const withHead = harness(scratch(context), ["pullRequestReview"], { git: localGit });
   assert.equal(await realMain(["--forge", "github", "--runtime", checkout.dir], withHead.io), 2);
-  assert.equal(withHead.err(), `mordecai sync: Pin a commit: mordecai sync --sha ${head} --runtime PATH (could not look up the newest Mordecai release: git ls-remote https://github.com/Cabeda/mordecai failed: offline)\n`);
+  assert.equal(withHead.err(), `mordecai sync: Pin a commit: mordecai sync --sha ${head} --runtime PATH (could not look up the newest Mordecai release: git ls-remote https://github.com/${SLUG} failed: offline)\n`);
 });
 
 const harnessWithFetch = (cwd: string) => harness(cwd, ["pullRequestReview"], { fetch: callableFetch().fetch });
@@ -671,7 +673,7 @@ test("a tag the --runtime checkout lacks is an error and the remote is never ask
 
   const remote = harness(dir, ["pullRequestReview"], { git: () => ({ status: 0, stdout: "", stderr: "" }) });
   assert.equal(await realMain(["--forge", "github", "--upgrade", "v9.9.9"], remote.io), 2);
-  assert.equal(remote.err(), "mordecai sync: tag v9.9.9 was not found on github.com (git ls-remote https://github.com/Cabeda/mordecai); pass --sha to pin a commit without network access\n");
+  assert.equal(remote.err(), `mordecai sync: tag v9.9.9 was not found on github.com (git ls-remote https://github.com/${SLUG}); pass --sha to pin a commit without network access\n`);
 });
 
 // ---- K11: the downgrade guard covers --sha ----
@@ -784,10 +786,10 @@ test("the real CLI reports a pin it cannot fetch, naming the URL it asked for; w
   // No pin at all: the newest release is looked up with git (refused), and nothing is fetched.
   const defaulted = run();
   assert.equal(defaulted.status, 2, defaulted.stderr);
-  assert.match(defaulted.stderr, /Pin a commit: mordecai sync --sha .* --runtime PATH \(could not look up the newest Mordecai release: git ls-remote https:\/\/github\.com\/Cabeda\/mordecai failed: refused: no network in tests\)/);
+  assert.match(defaulted.stderr, /Pin a commit: mordecai sync --sha .* --runtime PATH \(could not look up the newest Mordecai release: git ls-remote https:\/\/github\.com\/[\w.-]+\/mordecai failed: refused: no network in tests\)/);
   assert.equal(probe.recorded().length, 1, "the release lookup made no request of its own");
   assert.equal(gitAsked().length, 1);
-  assert.match(gitAsked()[0], /^ls-remote --tags https:\/\/github\.com\/Cabeda\/mordecai$/);
+  assert.match(gitAsked()[0], /^ls-remote --tags https:\/\/github\.com\/[\w.-]+\/mordecai$/);
 
   // From here on nothing may be asked of the network, by this process or by git.
   const before = { net: probe.recorded().length, git: gitAsked().length };

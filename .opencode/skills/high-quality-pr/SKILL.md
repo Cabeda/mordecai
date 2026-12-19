@@ -10,10 +10,10 @@ code. Everything below serves that reader. If a section would not change their d
 
 ## The one question, answered out loud
 
-> Does this let people play more, with less administration?
+> Does this serve the mission and principles that `AGENTS.md` and `VISION.md` state?
 
 The PR body opens with the answer in one sentence. "No" is a valid answer only for a defect fix
-that removes administration; if the sentence is hard to write, the Change is probably not worth
+that removes friction for the user; if the sentence is hard to write, the Change is probably not worth
 reviewing.
 
 ## The body
@@ -43,7 +43,7 @@ After:
 ## Paths through the seam
 
 Every caller of the changed code, its reverse operations (undo, delete, cancel, refund,
-purge), its error/empty states, and each platform and locale it touches — one line per path:
+purge), its error/empty states, and each client, platform and locale it touches — one line per path:
 fixed + regression test, or why it cannot regress. A path the Reviewer finds in a later round
 was reachable from this list in round one; its absence here is the finding.
 
@@ -69,8 +69,8 @@ reading solved work as live; a body without it fails the `PR Links Issue` check.
   added after the fact proves the new code runs, not that the defect existed.
 - **One seam.** Fix the shared code once rather than guarding four call sites. If the same
   question is answered in two places, the fix belongs in the answer.
-- **Smallest complete change.** Callers, fixtures, i18n (all 6 locales), and parity
-  (web / `:app` / `:wear`) are part of the change, not follow-ups. Anything else is not in scope.
+- **Smallest complete change.** Callers, fixtures, translations (every shipped locale), and parity
+  across the clients the product ships are part of the change, not follow-ups. Anything else is not in scope.
 - **Nothing that games a gate.** No deleted or skipped tests, no new coverage `exclude`, no
   relaxed assertion, no raised threshold without the tests that justify it, no smaller input to a
   benchmark. A green number reached by changing the measurement is a defect (AGENTS.md, Core

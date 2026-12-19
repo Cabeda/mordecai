@@ -19,7 +19,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { appPermissions } from "../../factory/modules.mjs";
-import { githubWorkflow, gitlabCi, gitlabSchedules } from "../../factory/sync/generate.mjs";
+import { DEFAULT_GITLAB_PROJECT, githubWorkflow, gitlabCi, gitlabSchedules } from "../../factory/sync/generate.mjs";
 import {
   EVAL_SHA, EVAL_TAG, EVALS_DIR, ROOT, declaredUnsupported, fail, failedResult, loadScenarioConfig, pass, run, settle,
   unsupported, unsupportedResult, withTempDir,
@@ -300,7 +300,9 @@ export function checkGitlabCi({ text, modules, sha = EVAL_SHA }) {
   const paths = components.map((component) => component.path);
   const pathProblems = [];
   for (const component of components) {
-    if (!/^gitlab\.com\/cabeda\/mordecai\/[a-z-]+$/.test(component.path)) pathProblems.push(`${component.path} is not gitlab.com/cabeda/mordecai/<component>`);
+    if (!component.path.startsWith(`gitlab.com/${DEFAULT_GITLAB_PROJECT}/`) || !/^[a-z-]+$/.test(component.path.slice(`gitlab.com/${DEFAULT_GITLAB_PROJECT}/`.length))) {
+      pathProblems.push(`${component.path} is not gitlab.com/${DEFAULT_GITLAB_PROJECT}/<component>`);
+    }
   }
   const names = paths.map((path) => path.split("/").at(-1));
   for (const name of expected) if (!names.includes(name)) pathProblems.push(`missing component ${name}`);
