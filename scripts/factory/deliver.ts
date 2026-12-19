@@ -56,7 +56,8 @@ export interface DeliveryPlan {
 }
 
 /** A slice body must not close its parent: drop closing-keyword lines, say so. */
-export function sliceBody(body: string, issue: number): string {  // One definition of "closing keyword" (the check module's), applied per
+export function sliceBody(body: string, issue: number): string {
+  // One definition of "closing keyword" (the check module's), applied per
   // line: any line carrying a canonical form (Closes/Fixed/Resolved: ...)
   // goes, so no variant can close the parent when the slice merges.
   const stripped = body.split("\n").filter((line) => !CLOSING_KEYWORD.test(line)).join("\n").trimEnd();
@@ -84,11 +85,12 @@ export function deliveryPlan(
  * A red Gate 1 preserves the branch but opens no Change, so the Fixer (which
  * only works on Changes) never sees it. A draft Change fixes that: drafts stay
  * out of admission, review and merge, and the Fix loop repairs any factory
- * branch whose checks are red. Only a Gate failure qualifies: an owner decision
- * is not repaired by a machine.
+ * branch whose checks are red. An owner decision is not repaired by a machine,
+ * and a Gate failure reports kind "unknown" (the workflow downgrades the
+ * handoff), so only a decision hold is excluded - not anything but "technical".
  */
-export function opensRepairDraft(gateFailed: boolean, hasBody: boolean, existingChange: string): boolean {
-  return gateFailed && hasBody && existingChange.length === 0;
+export function opensRepairDraft(gateFailed: boolean, kind: BlockKind, hasBody: boolean, existingChange: string): boolean {
+  return gateFailed && kind !== "decision" && hasBody && existingChange.length === 0;
 }
 
 /**
@@ -127,6 +129,44 @@ export function preservedNote(branch: string, raw: string | null | undefined): s
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+/** The note for a Gate-1 failure whose branch was opened as a draft for the Fixer. */
+export function draftNote(branch: string, url: string, raw: string | null | undefined): string {
+  return [
+    `**Blocked.** Gate 1 did not validate the candidate. The work on \`${branch}\` is preserved and was opened as a **draft Change** for the Fix loop to repair: ${url}`,
+    "It stays out of review and merge until you mark it ready.",
+    describeAgentOutcome(raw, true),
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/**
+ * Slice stripping + changeset stamp for a newly created Change body. The
+ * reviewable Change and the repair draft both go through it, so a draft can
+ * never close its parent Issue or lose its provenance marker.
+ */
+function prepareBody(bodyFile: string, branch: string, stripClosing: boolean, issue: number): void {
+  // Slice shipping: a blocked slice must not close its parent Issue. Strip any
+  // closing-keyword line and say so in the body, so the Change merges as a
+  // slice, not as completion.
+  if (stripClosing) {
+    writeFileSync(bodyFile, sliceBody(readFileSync(bodyFile, "utf8"), issue));
+  }
+  // Changeset stamp (P1.1 lite) on creation only: stable issue+base lineage,
+  // revision = head at push. Best-effort: a missing sha never blocks delivery.
+  try {
+    const headSha = run("git", ["rev-parse", branch]).trim();
+    const baseSha = run("git", ["rev-parse", "origin/main"]).trim();
+    const marker = changesetMarker(issue, baseSha, headSha);
+    const body = readFileSync(bodyFile, "utf8");
+    if (!body.includes("factory:changeset:")) {
+      writeFileSync(bodyFile, `${body.trimEnd()}\n\n${marker}\n`);
+    }
+  } catch {
+    // Provenance is additive evidence, not a delivery gate.
+  }
 }
 
 function read(dir: string, file: string): string | null {
@@ -258,9 +298,11 @@ function main(): number {
   // Slice policy opt-in lives on the Issue's labels, read best-effort: a
   // failed read must not change delivery behaviour.
   let sliceShip = false;
+  let noIssueSlice = false;
   try {
     const labels = JSON.parse(gh(["api", `repos/${repo}/issues/${issue}`, "--jq", "[.labels[].name]"]));
     sliceShip = Array.isArray(labels) && labels.includes("no-issue");
+    noIssueSlice = sliceShip;
   } catch { /* default: no slice shipping */ }
 
   const explicitBlocked = read(dir, "status")?.trim() === "blocked";
@@ -314,17 +356,15 @@ function main(): number {
 
   if (!plan.openChange) {
     const kind = blockKind(read(dir, "status"), agentOutcome, read(dir, "owner-question.json"));
-    if (opensRepairDraft(existsSync(path.join(dir, "validation-failed")), existsSync(bodyFile), openChange(branch))) {
+    if (opensRepairDraft(existsSync(path.join(dir, "validation-failed")), kind, existsSync(bodyFile), openChange(branch))) {
       try {
-        gh([
+        prepareBody(bodyFile, branch, noIssueSlice, issue);
+        const prUrl = gh([
           "pr", "create", "--draft", "--repo", repo, "--base", "main", "--head", branch,
           "--title", handoff.title || `factory: repair ${branch}`,
           "--body-file", bodyFile,
-        ]);
-        return blocked(
-          `${preservedNote(branch, agentOutcome)} Opened as a **draft Change** so the Fix loop can repair the red Gate; it stays out of review and merge until you mark it ready.`,
-          kind,
-        );
+        ]).trim();
+        return blocked(draftNote(branch, prUrl, agentOutcome), kind);
       } catch {
         // A draft is a courtesy; the blocked report must still land.
       }
@@ -341,29 +381,7 @@ function main(): number {
   try {
 
     const existing = openChange(branch);
-
-    // Slice shipping: a blocked slice must not close its parent Issue.
-    // Strip any closing-keyword line from the handoff body and say so in
-    // the body, so the Change merges as a slice, not as completion.
-    if (!existing && sliceShip && handoff.status === "blocked" && existsSync(bodyFile)) {
-      writeFileSync(bodyFile, sliceBody(readFileSync(bodyFile, "utf8"), issue));
-    }
-
-    // Changeset stamp (P1.1 lite) on creation only: stable issue+base lineage,
-    // revision = head at push. Best-effort: a missing sha never blocks delivery.
-    if (!existing) {
-      try {
-        const headSha = run("git", ["rev-parse", branch]).trim();
-        const baseSha = run("git", ["rev-parse", "origin/main"]).trim();
-        const marker = changesetMarker(issue, baseSha, headSha);
-        const body = readFileSync(bodyFile, "utf8");
-        if (!body.includes("factory:changeset:")) {
-          writeFileSync(bodyFile, `${body.trimEnd()}\n\n${marker}\n`);
-        }
-      } catch {
-        // Provenance is additive evidence, not a delivery gate.
-      }
-    }
+    if (!existing) prepareBody(bodyFile, branch, sliceShip && handoff.status === "blocked", issue);
 
     const prUrl = existing
       ? gh(["pr", "view", existing, "--repo", repo, "--json", "url", "--jq", ".url"]).trim()
