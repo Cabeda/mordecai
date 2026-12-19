@@ -7,6 +7,6 @@ tiers: [generation, journey]
 config:
   version: 1
   modules:
-    pullRequestReview: {}
-    dailyReview: {}
+    review: {}
+    scheduledReview: {}
 journey: sync-drift

@@ -8,7 +8,7 @@ tiers: [generation, journey]
 config:
   version: 1
   modules:
-    pullRequestReview: {}
+    review: {}
 generation:
   extra: [fork-guard]
 journey: review-fork-guard

@@ -3,7 +3,7 @@
  * Daily publisher, findings half. Reads the orchestrator's `findings.json`
  * on stdin (`{ results: ExpertResult[] }`, or the legacy findings shape),
  * validates it against the expert contract and publishes according to
- * `--publish preview|digest|issue` (default: config `dailyReview.publish`,
+ * `--publish preview|digest|issue` (default: config `modules.scheduledReview.publish`,
  * else `digest`):
  *
  *   preview  no GitHub access at all; Markdown to $GITHUB_STEP_SUMMARY or stdout

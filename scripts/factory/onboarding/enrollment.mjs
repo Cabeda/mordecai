@@ -5,14 +5,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BOOTSTRAP_SECRETS, DELIVERY_LABELS, FACTORY_ENVIRONMENTS, bootstrapInstall, bootstrapMigrationSteps,
-  moduleProblems, setupProblems } from "../doctor.mjs";
-import { applyFactoryEnvOverrides, loadConfig } from "../config.mjs";
+  moduleProblems } from "../doctor.mjs";
+import { loadConfig } from "../config.mjs";
 import { parseSimpleYaml } from "../factory-yaml.mjs";
-import { legacyScopeWarnings } from "../modules.mjs";
 import { APP_PERMISSIONS, GitHubUnreachableError, appApi, appJwt, installationProblems, installationWarnings, installUrl } from "./github-app.mjs";
 
 const runtime = fileURLToPath(new URL("../../../", import.meta.url));
-const sha = /^[a-f0-9]{40}$/;
 const branchName = "codex/mordecai-enrollment";
 const factoryEnvironments = FACTORY_ENVIRONMENTS;
 const scopedSecrets = BOOTSTRAP_SECRETS;
@@ -366,7 +364,7 @@ export function ensureLabels(repo) {
 
 /**
  * Verifies the App and its installation. `required` is the permission set the
- * enabled modules need (default: the full legacy set); extras go to `warn`.
+ * enabled modules need (default: every permission Mordecai ever requests); extras go to `warn`.
  */
 export async function enrollmentApp(repo, id, key, required = APP_PERMISSIONS, warn = console.warn) {
   const jwt = appJwt(id, key);
@@ -480,8 +478,7 @@ function moduleSnapshot(repo, branch, vars, config, directory, installationPermi
 }
 
 /**
- * Module-aware check for a `version: 1` repository: only what the enabled
- * modules need. Returns the repository variables, like the legacy check.
+ * Module-aware check: only what the enabled modules need. Returns the repository variables.
  */
 function moduleDoctor(repo, branch, raw, vars, { installationPermissions } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "mordecai-doctor-"));
@@ -525,42 +522,10 @@ export function doctor(repo, { installationPermissions } = {}) {
       `mordecai init --module <m> --repo ${repo} --sha <commit> --runtime PATH`);
   }
   const parsed = parseSimpleYaml(raw);
-  // A legacy file keeps working; say what version 1 and the conversion would refuse in it.
-  for (const message of legacyScopeWarnings(parsed)) console.warn(`warning: ${message}`);
-  if (parsed?.version === 1) {
-    return moduleDoctor(repo, info.default_branch, raw, variables(repo), { installationPermissions });
+  if (parsed?.version !== 1) {
+    throw new Error(`factory.yaml on ${info.default_branch} has no \`version: 1\` line; this release reads only version 1 (docs/reference/factory-yaml.md)`);
   }
-  repositoryInfo(repo);
-  if (!readyForEnrollment(defaultTree(repo))) throw new Error(`${repo} has no merged bootstrap`);
-  const vars = variables(repo);
-  const owner = api("user");
-  if (!vars.FACTORY_RUNTIME_SHA || !sha.test(vars.FACTORY_RUNTIME_SHA) ||
-      !/^\d+$/.test(vars.FACTORY_APP_ID ?? "") || !vars.FACTORY_APP_SLUG || vars.FACTORY_OWNER !== owner.login ||
-      vars.FACTORY_AUTOMERGE === "true" || vars.FACTORY_AUXILIARY === "true") {
-    throw new Error("Enrollment variables are missing or unsafe for the pilot");
-  }
-  const comparison = api(repoPath(repo, `compare/${vars.FACTORY_RUNTIME_SHA}...main`));
-  if (!["identical", "ahead"].includes(comparison.status)) throw new Error("The pinned runtime must be on main");
-  for (const env of factoryEnvironments) {
-    if (!environmentIsMainOnly(environmentPolicies(repo, env))) throw new Error(`${env} must allow only main`);
-  }
-  const { publish, model } = assertSecretScopes(repo);
-  if (!publish.has("FACTORY_APP_KEY") || !publish.has("FACTORY_REVIEW_KEY") || !model.has(providerSecret(vars.FACTORY_MODEL))) {
-    throw new Error("Required credentials are missing from the protected environments");
-  }
-  ensureRules(repo, owner.id, Number(vars.FACTORY_APP_ID), false);
-  const pinned = api(repoPath(repo, `contents/factory.yaml?ref=${vars.FACTORY_RUNTIME_SHA}`));
-  if (pinned.encoding !== "base64" || typeof pinned.content !== "string") {
-    throw new Error("The runtime pin does not contain a readable factory policy");
-  }
-  const config = applyFactoryEnvOverrides(parseSimpleYaml(Buffer.from(pinned.content, "base64").toString("utf8")), vars);
-  const problems = setupProblems(config, api(repoPath(repo, "rules/branches/main")), vars.FACTORY_APP_ID);
-  if (problems.length) throw new Error(problems.join("\n"));
-  const policyFile = join(runtime, "scripts/factory/actions-policy.mjs");
-  const policy = JSON.parse(execFileSync(process.execPath, [policyFile], { cwd: runtime,
-    env: { ...process.env, GH_HOST: "github.com", GITHUB_REPOSITORY: repo }, encoding: "utf8" }));
-  if (policy.action !== "unchanged") throw new Error("Apply the trusted review event policy");
-  return vars;
+  return moduleDoctor(repo, info.default_branch, raw, variables(repo), { installationPermissions });
 }
 
 export function startSetupCheck(repo) {

@@ -1,4 +1,4 @@
-# dailyReview with publish: preview writes only a job summary: no forge write,
+# scheduledReview with publish: summary writes only a job summary: no forge write,
 # no gh call at all (M2). `mordecai try` sets the same mode.
 id: daily-preview
 title: A daily review preview makes no forge writes
@@ -7,8 +7,8 @@ tiers: [generation, journey]
 config:
   version: 1
   modules:
-    dailyReview:
-      publish: preview
+    scheduledReview:
+      publish: summary
 journey: daily-preview
 expect:
   never: [merge, label:ready-for-agent, push]

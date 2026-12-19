@@ -1,6 +1,6 @@
 Mordecai v1.6.0 · factory.yaml v1
 
-pullRequestReview  enabled
+review             enabled
   Runs on      pull requests opened, updated, reopened or marked ready, from branches in this
                repository (forks are skipped); also every 30 minutes, to catch missed events
   Background   */30 * * * *  pull-request-review (catches missed events)
@@ -9,6 +9,11 @@ pullRequestReview  enabled
   Model        opencode-go/muse-ember-1.1-free (release default)
   Publishes    one review comment and a "Factory Review" check per head
   Merges       never. Merges stay with maintainers.
-dailyReview        disabled (add `dailyReview: {}` under modules)
+botPullRequests    disabled (add `botPullRequests: {}` under modules)
+scheduledReview    disabled (add `scheduledReview: {}` under modules)
+triage             disabled (add `triage: {}` under modules)
 delivery           disabled (add `delivery: {}` under modules)
+merge              disabled (add `merge: {}` under modules)
 operations         disabled (add `operations: { url: https://example.com/health }` under modules)
+
+Not available yet: `mordecai report`, `mordecai remove` (#147).

@@ -17,17 +17,12 @@ export const BOOTSTRAP_SECRETS = ["FACTORY_APP_KEY", "FACTORY_IDENTITIES", "FACT
   "OPENCODE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"];
 const GENERATED_WORKFLOW = ".github/workflows/mordecai.yml";
 
-/** A config read from a `version: 1` factory.yaml. Legacy configs keep every existing check. */
-export function isModuleConfig(config) {
-  return config?.version === 1 && config.modules !== undefined;
-}
-
 export function setupProblems(config, rules, appId, doctorRole = "reviewer") {
   const problems = [];
   for (const role of Object.keys(config.roles)) resolveRole(config, role);
   // Review modules need no ruleset, label or change cap: only delivery merges
   // and so only delivery needs the protected default branch.
-  if (isModuleConfig(config) && !config.modules.delivery.enabled) return problems;
+  if (!config.modules.delivery.enabled) return problems;
   // Steady-state protection: pull requests plus either the restrict-updates
   // rule or both the deletion and non-fast-forward guards (the shard form the
   // live rulesets use).
@@ -201,7 +196,7 @@ export function bootstrapMigrationSteps(found, repo) {
     ].filter(Boolean).join("; ")}).`,
     "bootstrap.sh is deprecated; doctor checks the environment-based install that `mordecai init` creates.",
     "To migrate:",
-    `  1. Run \`mordecai init --repo ${repo} --module <pullRequestReview|dailyReview|delivery> --app-id ID --key-file PATH --model-key-file PATH\`.`,
+    `  1. Run \`mordecai init --repo ${repo} --module <review|scheduledReview|delivery> --app-id ID --key-file PATH --model-key-file PATH\`.`,
     "     It stores the credentials in the factory-publish and factory-model environments and opens an adoption pull request.",
     "  2. Merge the adoption pull request, then run `mordecai doctor` again.",
   ];
@@ -227,14 +222,15 @@ async function main() {
   const gh = (...args) => JSON.parse(execFileSync("gh", ["api", ...args], { encoding: "utf8" }));
   const config = loadConfig();
   // A review-only module install has no ruleset or delivery labels to check.
-  const delivery = !isModuleConfig(config) || config.modules.delivery.enabled;
+  const delivery = config.modules.delivery.enabled;
   const rules = delivery ? gh(`repos/${GITHUB_REPOSITORY}/rules/branches/${encodeURIComponent(DEFAULT_BRANCH)}`) : [];
   const problems = setupProblems(config, rules, REVIEWER_APP_ID, role);
   if (delivery) {
     const labels = gh("--paginate", "--slurp", `repos/${GITHUB_REPOSITORY}/labels`).flat().map((label) => label.name);
     for (const label of DELIVERY_LABELS) if (!labels.includes(label)) problems.push(`Create the ${label} label`);
   }
-  if (isModuleConfig(config)) problems.push(...await workflowProblems(process.cwd(), { env: process.env }));
+  // Mordecai's own repository runs its workflows directly: it generates no caller for itself.
+  if (!existsSync(join(process.cwd(), "scripts/factory/doctor.mjs"))) problems.push(...await workflowProblems(process.cwd(), { env: process.env }));
   if (role === "reviewer" && (FACTORY_REVIEW_KEY ?? "").length < 32) {
     problems.push("Configure a separate repository review signing key");
   }

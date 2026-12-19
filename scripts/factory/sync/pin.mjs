@@ -28,7 +28,7 @@ export const defaultFetch = (url) => fetch(url, { signal: AbortSignal.timeout(15
 /** The workflow files the caller for `modules` calls: every enabled module's, and the reviewer for delivery. */
 export function callableFiles(modules) {
   return [...new Set(Object.entries(MODULE_WORKFLOWS)
-    .filter(([name]) => modules[name]?.enabled === true || (name === "pullRequestReview" && modules.delivery?.enabled === true))
+    .filter(([name]) => modules[name]?.enabled === true || (name === "review" && modules.delivery?.enabled === true))
     .flatMap(([, definitions]) => definitions.map((definition) => definition.file)))];
 }
 

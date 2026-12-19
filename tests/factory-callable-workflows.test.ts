@@ -206,7 +206,7 @@ test("daily preview publishes without an App token and direct runs keep both swi
   // The mode is resolved and checked before any credential is in reach.
   const order = (pattern: RegExp) => steps.findIndex((step) => pattern.test(step));
   assert.ok(order(/id: mode/) >= 0 && order(/id: mode/) < order(/factory-token@/));
-  // No hard-coded digest default: an empty flag defers to dailyReview.publish.
+  // No hard-coded digest default: an empty flag defers to scheduledReview.publish.
   assert.doesNotMatch(daily, /inputs\.publish \|\| 'digest'/);
   assert.match(daily, /PUBLISH_FLAG: \$\{\{ inputs\.publish \}\}/);
 });
@@ -224,7 +224,7 @@ test("the publication mode step fails, showing why, when the configuration canno
   const configs = {
     good: join(dir, "good.yaml"), bad: join(dir, "bad.yaml"), missing: join(dir, "missing.yaml"),
   };
-  writeFileSync(configs.good, "version: 1\nmodules:\n  dailyReview:\n    publish: preview\n");
+  writeFileSync(configs.good, "version: 1\nmodules:\n  scheduledReview:\n    publish: summary\n");
   writeFileSync(configs.bad, "version: 9\n");
   const run = (config: string, flag = "") => {
     const output = join(dir, "output");
@@ -238,7 +238,7 @@ test("the publication mode step fails, showing why, when the configuration canno
 
   const good = run(configs.good);
   assert.equal(good.status, 0, good.stderr);
-  assert.equal(good.output, "mode=preview\n", "the configured mode");
+  assert.equal(good.output, "mode=preview\n", "the configured mode, in the workflow's words (summary is preview)");
   assert.equal(run(configs.good, "issue").output, "mode=issue\n", "the flag wins");
 
   for (const [name, config] of [["unsupported", configs.bad], ["missing", configs.missing]] as const) {

@@ -5,23 +5,23 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "preview, digest or issue; empty uses modules.dailyReview.publish from factory.yaml (digest when unset)"
+        description: "preview, digest or issue; empty uses modules.scheduledReview.publish from factory.yaml (summary is preview, issues is issue; digest when unset)"
         required: false
         type: string
         default: ""
   # Called from a generated consumer workflow (`mordecai sync`). The caller
-  # passes `module-enabled: true` because `modules.dailyReview` is configured;
+  # passes `module-enabled: true` because `modules.scheduledReview` is configured;
   # that replaces the FACTORY_DAILY_ENABLED and FACTORY_AUXILIARY switches for
   # the call path only. FACTORY_PAUSED and FACTORY_MODEL still gate both paths.
   workflow_call:
     inputs:
       publish:
-        description: "preview, digest or issue; empty uses modules.dailyReview.publish from factory.yaml (digest when unset)"
+        description: "preview, digest or issue; empty uses modules.scheduledReview.publish from factory.yaml (summary is preview, issues is issue; digest when unset)"
         required: false
         type: string
         default: ""
       module-enabled:
-        description: "Set by the generated caller when modules.dailyReview is configured"
+        description: "Set by the generated caller when modules.scheduledReview is configured"
         required: false
         type: boolean
         default: false
@@ -59,7 +59,7 @@ jobs:
     # Off unless enabled. Run directly (schedule or dispatch), this file needs
     # FACTORY_DAILY_ENABLED=true and FACTORY_AUXILIARY=true, as before the
     # publisher existed. Called from a generated workflow, the configured
-    # dailyReview module is the switch (`module-enabled`), which no direct
+    # scheduledReview module is the switch (`module-enabled`), which no direct
     # trigger can set: it is not a workflow_dispatch input.
     if: >-
       vars.FACTORY_PAUSED == 'false' && vars.FACTORY_MODEL != '' &&
@@ -132,7 +132,7 @@ jobs:
     timeout-minutes: 10
     env:
       # Empty on a schedule and on a plain dispatch: the mode then comes from
-      # modules.dailyReview.publish (see "Resolve the publication mode").
+      # modules.scheduledReview.publish (see "Resolve the publication mode").
       PUBLISH_FLAG: ${{ inputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

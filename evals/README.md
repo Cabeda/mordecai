@@ -44,7 +44,7 @@ tiers: [generation, journey, live]  # which tiers run it
 config:                             # an inline factory.yaml, version 1: the modules under test
   version: 1
   modules:
-    pullRequestReview: {}
+    review: {}
 journey: review-publication         # which E2 implementation (scripts/evals/tiers/journey.mjs)
 live: review-human-pr               # which E4 flow (scripts/evals/tiers/live.mjs)
 given: { ... }                      # inputs of the live flow
@@ -93,7 +93,7 @@ starting), with no `write` beyond the App profile of `appPermissions`
 
 GitLab: the component path is `gitlab.com/OWNER/mordecai/<component>`, pinned
 by SHA in both the include and `inputs.ref`; each component has only its own
-rules (`merge_request_event`, or the `dailyReview` schedule); the schedule to
+rules (`merge_request_event`, or the `scheduledReview` schedule); the schedule to
 create matches the module; modules GitLab cannot run are refused by name.
 
 Both: `explain` matches `fixtures/explain/<scenario>.txt` (and `.gitlab.txt`).

@@ -92,13 +92,13 @@ test("the existing-App flow validates install scope and never asks for admin per
 test("an installation needs at least what the enabled modules need; extras warn instead of failing", () => {
   const modules = (...names: string[]) =>
     normalizeConfig(parseSimpleYaml(`version: 1\nmodules:\n${names.map((name) => `  ${name}: {}`).join("\n")}\n`)).modules;
-  const review = appPermissions(modules("pullRequestReview"));
+  const review = appPermissions(modules("review"));
   const app = { id: 42, permissions: review };
   const installation = { app_id: 42, repository_selection: "selected", account: { login: "owner" }, permissions: { ...review, metadata: "read" } };
 
   // A review-only installation passes for review, in either form of the argument, and fails the legacy full set.
   assert.deepEqual(installationProblems(app, installation, "owner/mordecai", review), []);
-  assert.deepEqual(installationProblems(app, installation, "owner/mordecai", modules("pullRequestReview")), []);
+  assert.deepEqual(installationProblems(app, installation, "owner/mordecai", modules("review")), []);
   assert.deepEqual(installationWarnings(app, installation, review), []);
   assert.ok(installationProblems(app, installation, "owner/mordecai").some((problem) => problem.includes("contents:write")));
 

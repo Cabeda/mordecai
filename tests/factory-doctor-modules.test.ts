@@ -59,58 +59,45 @@ function healthy(config: any, extra: Record<string, unknown> = {}) {
 // ---- setupProblems ----
 
 test("a review-only module config needs no ruleset, labels, change cap or gate script", () => {
-  const config = configFor("pullRequestReview");
+  const config = configFor("review");
   assert.equal(config.version, 1);
   assert.deepEqual(setupProblems(config, [], 42), []);
-  assert.deepEqual(setupProblems(configFor("dailyReview"), [], 42), []);
+  assert.deepEqual(setupProblems(configFor("scheduledReview"), [], 42), []);
 });
 
-test("a delivery module keeps today's checks, and accepts the owner's twoWayDoors choice", () => {
-  const config = normalizeConfig(parseSimpleYaml("version: 1\nmodules:\n  delivery:\n    merge: twoWayDoors\n"));
+test("a delivery module keeps today's checks, whatever the merge module says", () => {
+  const config = normalizeConfig(parseSimpleYaml("version: 1\nmodules:\n  delivery: {}\n  merge: { scope: twoWayDoors }\n"));
   assert.equal(config.autonomy.mergeTwoWayDoors, true);
   assert.ok(setupProblems(config, [], 42).some((problem) => problem.includes("restrict default branch updates")));
   assert.ok(setupProblems(config, [], 42).some((problem) => problem.includes("Require CI")));
   assert.deepEqual(setupProblems(config, BRANCH_RULES, 42), []);
   assert.deepEqual(setupProblems(configFor("delivery"), BRANCH_RULES, 42), []);
-});
-
-test("a legacy config gets exactly the checks it always had", () => {
-  const legacy = loadConfig();
-  assert.equal(legacy.version, 0);
-  assert.deepEqual(setupProblems(legacy, [], 42), [
+  // The repository's own policy gets exactly the checks it always had.
+  const own = loadConfig(undefined, {});
+  assert.equal(own.version, 1);
+  assert.deepEqual(setupProblems(own, [], 42), [
     "Require pull requests and restrict default branch updates to the owner or repository administrators",
     "Require CI from GitHub Actions on the default branch",
     "Require Factory Review from the configured Reviewer App on the default branch",
   ]);
-});
-
-test("autonomy.mergeTwoWayDoors on a legacy config is judged exactly as on origin/main: the flag changes none of the checks", () => {
-  const legacy = loadConfig(undefined, {});
-  assert.equal(legacy.version, 0);
-  const deficient = [{ type: "pull_request", parameters: { required_approving_review_count: 0 } }];
-  for (const rules of [[], deficient, BRANCH_RULES]) {
-    const plain = setupProblems({ ...legacy, autonomy: { ...legacy.autonomy, mergeTwoWayDoors: false }, limits: { concurrentChanges: 1 } }, rules, 42);
-    const twoWay = setupProblems({ ...legacy, autonomy: { ...legacy.autonomy, mergeTwoWayDoors: true }, limits: { concurrentChanges: 1 } }, rules, 42);
-    assert.deepEqual(twoWay, plain, "a legacy config keeps every check, whatever mergeTwoWayDoors says");
+  // A module config with delivery off skips the delivery checks; with delivery on (with or without merge) it keeps them all.
+  for (const merge of ["", "  merge: { scope: twoWayDoors }\n"]) {
+    const withMerge = normalizeConfig(parseSimpleYaml(`version: 1\nmodules:\n  delivery: {}\n${merge}`));
+    assert.ok(setupProblems(withMerge, [], 42).length >= 3, merge);
+    assert.deepEqual(setupProblems(withMerge, BRANCH_RULES, 42), [], merge);
   }
-  // A module config with delivery off skips the delivery checks; with delivery on (merge manual or twoWayDoors) it keeps them all.
-  for (const merge of ["manual", "twoWayDoors"]) {
-    const config = normalizeConfig(parseSimpleYaml(`version: 1\nmodules:\n  delivery:\n    merge: ${merge}\n`));
-    assert.ok(setupProblems(config, [], 42).length >= 3, merge);
-    assert.deepEqual(setupProblems(config, BRANCH_RULES, 42), [], merge);
-  }
-  assert.deepEqual(setupProblems(configFor("pullRequestReview"), [], 42), []);
+  assert.deepEqual(setupProblems(configFor("review"), [], 42), []);
 });
 
 // ---- moduleProblems ----
 
 test("review-only passes with environments, keys, variables and a current workflow, and nothing else", () => {
-  const config = configFor("pullRequestReview");
+  const config = configFor("review");
   assert.deepEqual(moduleProblems(config, healthy(config)), { problems: [], warnings: [] });
 });
 
 test("each missing piece of a review install is reported by name", () => {
-  const config = configFor("pullRequestReview");
+  const config = configFor("review");
   const problems = (change: Record<string, unknown>) => moduleProblems(config, healthy(config, change)).problems;
   assert.ok(problems({ environments: { "factory-publish": { exists: true, mainOnly: true } } }).includes("Create the factory-model environment"));
   assert.ok(problems({ environments: { "factory-publish": { exists: true, mainOnly: false }, "factory-model": { exists: true, mainOnly: true } } })
@@ -127,7 +114,7 @@ test("each missing piece of a review install is reported by name", () => {
 });
 
 test("App permissions: a shortfall fails, extras only warn, an unverified install warns", () => {
-  const config = configFor("pullRequestReview");
+  const config = configFor("review");
   const shortfall = moduleProblems(config, healthy(config, { installationPermissions: { contents: "read", pull_requests: "read", issues: "read", checks: "write" } }));
   assert.deepEqual(shortfall.problems, ["The App installation requires pull_requests:write"]);
   const extra = moduleProblems(config, healthy(config, { installationPermissions: { ...appPermissions(config.modules), contents: "write", actions: "read", metadata: "read" } }));
@@ -140,9 +127,9 @@ test("App permissions: a shortfall fails, extras only warn, an unverified instal
   assert.ok(moduleProblems(config, healthy(config, { installationPermissions: null })).problems[0].includes("Could not read"));
 });
 
-test("daily review with a publishing mode needs issues:write; preview does not", () => {
-  const preview = normalizeConfig(parseSimpleYaml("version: 1\nmodules:\n  dailyReview:\n    publish: preview\n"));
-  const publish = normalizeConfig(parseSimpleYaml("version: 1\nmodules:\n  dailyReview:\n    publish: issue\n"));
+test("scheduled review with a publishing mode needs issues:write; summary does not", () => {
+  const preview = normalizeConfig(parseSimpleYaml("version: 1\nmodules:\n  scheduledReview:\n    publish: summary\n"));
+  const publish = normalizeConfig(parseSimpleYaml("version: 1\nmodules:\n  scheduledReview:\n    publish: issues\n"));
   assert.equal(appPermissions(preview.modules).issues, "read");
   assert.equal(appPermissions(publish.modules).issues, "write");
   const readOnly = { contents: "read", pull_requests: "write", issues: "read", checks: "write" };
@@ -163,14 +150,14 @@ test("delivery adds labels, Gate 1 and the branch rules to what a review install
   const withChecks = normalizeConfig(parseSimpleYaml("version: 1\nmodules:\n  delivery:\n    checks:\n      required: [\"CI / test\"]\n"));
   assert.deepEqual(moduleProblems(withChecks, healthy(withChecks, { labels: DELIVERY_LABELS, gateScript: false, rules: BRANCH_RULES })).problems, []);
   // Review-only never asks for any of it.
-  const review = configFor("pullRequestReview");
+  const review = configFor("review");
   assert.deepEqual(moduleProblems(review, healthy(review, { labels: [], gateScript: false, rules: [] })).problems, []);
 });
 
 // ---- generated workflow ----
 
 test("workflowProblems runs sync --check in-process against the repository files, and never fetches the pin", async (context) => {
-  const dir = await adoptedDirectory(context, yamlFor("pullRequestReview"));
+  const dir = await adoptedDirectory(context, yamlFor("review"));
   // Doctor reports drift; it does not go to raw.githubusercontent.com to see whether the pin accepts workflow_call.
   const real = globalThis.fetch;
   const fetched: string[] = [];
@@ -179,7 +166,7 @@ test("workflowProblems runs sync --check in-process against the repository files
   assert.deepEqual(await workflowProblems(dir), []);
   assert.deepEqual(fetched, []);
 
-  writeFileSync(join(dir, "factory.yaml"), yamlFor("pullRequestReview", "dailyReview"));
+  writeFileSync(join(dir, "factory.yaml"), yamlFor("review", "scheduledReview"));
   const stale = await workflowProblems(dir);
   assert.equal(stale.length, 1);
   assert.match(stale[0], /out of date: run `mordecai sync`/);
@@ -197,35 +184,33 @@ test("workflowProblems runs sync --check in-process against the repository files
 });
 
 test("workflowProblems reports the removed module, not the warning sync printed first", async (context) => {
-  const dir = await adoptedDirectory(context, yamlFor("pullRequestReview", "dailyReview"));
-  writeFileSync(join(dir, "factory.yaml"), yamlFor("pullRequestReview"));
+  const dir = await adoptedDirectory(context, yamlFor("review", "scheduledReview"));
+  writeFileSync(join(dir, "factory.yaml"), yamlFor("review"));
   assert.deepEqual(await workflowProblems(dir), [
-    ".github/workflows/mordecai.yml still runs dailyReview, which factory.yaml no longer enables; re-enable it in factory.yaml, or remove it from the workflow with `mordecai sync --yes`",
+    ".github/workflows/mordecai.yml still runs scheduledReview, which factory.yaml no longer enables; re-enable it in factory.yaml, or remove it from the workflow with `mordecai sync --yes`",
   ]);
   writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  operations:\n    url: https://example.com/health\n");
   const [both] = await workflowProblems(dir);
-  assert.match(both, /still runs pullRequestReview, dailyReview, which factory\.yaml no longer enables; re-enable them in factory\.yaml, or remove them from the workflow with `mordecai sync --yes`/);
+  assert.match(both, /still runs review, scheduledReview, which factory\.yaml no longer enables; re-enable them in factory\.yaml, or remove them from the workflow with `mordecai sync --yes`/);
 });
 
 test("workflowProblems names the error, skipping the notes and warnings that come first", async (context) => {
-  const dir = await adoptedDirectory(context, yamlFor("pullRequestReview"));
+  const dir = await adoptedDirectory(context, yamlFor("review"));
   // An unreadable configuration: the one line that matters is the error.
-  writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\nexperts:\n  architecture:\n    instructions: .github/missing.md\n");
+  writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  review:\n    skills: [.agents/skills/x]\n");
   assert.deepEqual(await workflowProblems(dir), [
-    "Cannot check .github/workflows/mordecai.yml: experts.architecture.instructions: .github/missing.md does not exist; create it or correct the path",
+    "Cannot check .github/workflows/mordecai.yml: modules.review.skills: is not supported in this release: nothing reads it, so setting it would promise something that does not happen (#157)",
   ]);
 });
 
 test("workflowProblems skips a warning that precedes the error", async (context) => {
-  const dir = await adoptedDirectory(context, yamlFor("dailyReview"));
-  mkdirSync(join(dir, ".github/mordecai"), { recursive: true });
-  writeFileSync(join(dir, ".github/mordecai/architecture.md"), "# architecture\n");
-  writeFileSync(join(dir, "factory.yaml"), `${yamlFor("dailyReview")}experts:\n  architecture:\n    instructions: .github/mordecai/architecture.md\n`);
+  const dir = await adoptedDirectory(context, yamlFor("scheduledReview"));
+  writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  scheduledReview:\n    experts: [security, custom-one]\n");
   const path = join(dir, ".github/workflows/mordecai.yml");
   writeFileSync(path, readFileSync(path, "utf8").replaceAll("uses:", "uses: #"));
   const [problem] = await workflowProblems(dir);
   assert.match(problem, /^Cannot check \.github\/workflows\/mordecai\.yml: Pin a commit: mordecai sync --sha .* --runtime PATH \(could not look up the newest Mordecai release/);
-  assert.doesNotMatch(problem, /overrides the built-in/);
+  assert.doesNotMatch(problem, /accepted but not yet active/);
 });
 
 // ---- bootstrap.sh installs ----
@@ -246,7 +231,7 @@ test("bootstrap.sh installs are recognised by repository secrets or a Factory ru
 // ---- the whole check against a fake repository ----
 
 async function moduleWorld(context: { after: (fn: () => void) => void }, overrides: Record<string, unknown> = {}) {
-  const dir = await adoptedDirectory(context, yamlFor("pullRequestReview"));
+  const dir = await adoptedDirectory(context, yamlFor("review"));
   const world = createWorld({
     files: {
       "factory.yaml": readFileSync(join(dir, "factory.yaml"), "utf8"),
@@ -263,7 +248,7 @@ async function moduleWorld(context: { after: (fn: () => void) => void }, overrid
 
 test("doctor passes a review-only repository with no labels, rulesets or gate script", async (context) => {
   const world = await moduleWorld(context);
-  const vars = doctor(REPO, { installationPermissions: appPermissions(configFor("pullRequestReview").modules) });
+  const vars = doctor(REPO, { installationPermissions: appPermissions(configFor("review").modules) });
   assert.equal(vars.FACTORY_APP_ID, "42");
   // It read nothing delivery-specific.
   assert.deepEqual(world.calls().filter((call) => call.some((arg) => /labels|rules\/branches|gate\.sh/.test(arg))), []);
@@ -298,7 +283,7 @@ test("doctor turns a bootstrap.sh install into migration steps instead of a bare
 
 test("doctor reads every file it needs from the default branch, creating nothing", async (context) => {
   const world = await moduleWorld(context);
-  doctor(REPO, { installationPermissions: appPermissions(configFor("pullRequestReview").modules) });
+  doctor(REPO, { installationPermissions: appPermissions(configFor("review").modules) });
   const writes = world.calls().filter((call) => ["secret set", "variable set", "pr create", "workflow run"].includes(`${call[0]} ${call[1]}`)
     || call.includes("--method") && call[call.indexOf("--method") + 1] !== "GET");
   assert.deepEqual(writes, []);
@@ -400,7 +385,7 @@ test("ensureLabels sees all 101 labels, so it creates nothing that exists on pag
 });
 
 test("doctor for a delivery repository sees a label that only exists on page 2", async (context) => {
-  const dir = await adoptedDirectory(context, yamlFor("pullRequestReview", "delivery"));
+  const dir = await adoptedDirectory(context, yamlFor("review", "delivery"));
   const labels = manyLabels("needs-human");
   const world = createWorld({
     files: {
@@ -414,7 +399,7 @@ test("doctor for a delivery repository sees a label that only exists on page 2",
     labels, branchRules: BRANCH_RULES,
   });
   context.after(() => world.cleanup());
-  const run = () => doctor(REPO, { installationPermissions: appPermissions(configFor("pullRequestReview", "delivery").modules) });
+  const run = () => doctor(REPO, { installationPermissions: appPermissions(configFor("review", "delivery").modules) });
   try { run(); } catch (error) { assert.doesNotMatch(String(error), /needs-human|label/i, "every label is seen"); }
   world.update((state) => { state.labels = state.labels.filter((name: string) => name !== "needs-human"); });
   assert.throws(run, /needs-human/);

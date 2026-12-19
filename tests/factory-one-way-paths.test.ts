@@ -1,18 +1,12 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { after, test } from "node:test";
 import {
   configuredOneWayPaths, decideFactoryMerge, isTwoWayDoor, ONE_WAY_PATHS, REQUIRED_CHECKS, type FactoryFacts,
 } from "../scripts/factory/automerge-eligibility.ts";
-import { applyFactoryEnvOverrides, legacyConfigFrom, legacyExtrasProblems, loadConfig } from "../scripts/factory/config.mjs";
 import { canPromote } from "../scripts/factory/promotion.ts";
 import { oneWayRules, pathGlobProblem, pathGlobToRegExp } from "../scripts/factory/path-globs.mjs";
 import { ConfigV1Error, normalizeConfig, validateConfigV1 } from "../scripts/factory/modules.mjs";
-import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
-import { convertLegacy, equivalenceReport } from "../scripts/factory/sync/convert.mjs";
 import { signedMessage, signedVerifier } from "../scripts/factory/verdict-ledger.ts";
 import { scrubProcessEnv } from "./fixtures/clean-env.ts";
 
@@ -153,12 +147,6 @@ test("canPromote consults the configured one-way paths", () => {
 
 // ---- the configuration ----
 
-function scratch(context: { after: (fn: () => void) => void }): string {
-  const dir = mkdtempSync(join(tmpdir(), "mordecai-one-way-"));
-  context.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
 test("version 1: modules.delivery.oneWayPaths is validated, listed and defaults to none", () => {
   const v1 = (oneWayPaths?: unknown) => ({ version: 1, modules: { delivery: oneWayPaths === undefined ? {} : { oneWayPaths } } });
   assert.deepEqual(normalizeConfig(v1()).delivery.oneWayPaths, []);
@@ -177,57 +165,3 @@ test("version 1: modules.delivery.oneWayPaths is validated, listed and defaults 
   assert.match(issues.at(-1)!.message, /duplicates/);
   assert.throws(() => normalizeConfig(v1("db/")), ConfigV1Error);
 });
-
-test("a legacy file's delivery.oneWayPaths is validated when it loads and reaches the modules view", (context) => {
-  const dir = scratch(context);
-  const legacy = (extra: string) => `identity: master\nidentities:\n  master:\n    login: factory[bot]\nroles: {}\n${extra}`;
-  const write = (text: string) => {
-    const file = join(dir, "factory.yaml");
-    writeFileSync(file, text);
-    return file;
-  };
-  const config = loadConfig(write(legacy("delivery:\n  oneWayPaths:\n    - db/migrations/\n    - deploy/**\n")), {});
-  assert.deepEqual(config.modules.delivery.oneWayPaths, ["db/migrations/", "deploy/**"]);
-  assert.deepEqual(configuredOneWayPaths(config), ["db/migrations/", "deploy/**"]);
-  assert.deepEqual(loadConfig(write(legacy("")), {}).modules.delivery.oneWayPaths, []);
-  assert.throws(() => loadConfig(write(legacy("delivery:\n  oneWayPaths:\n    - /etc\n")), {}), /delivery\.oneWayPaths\[0\]: must not be absolute/);
-  assert.throws(() => loadConfig(write(legacy("delivery:\n  oneWayPaths: db/\n")), {}), /delivery\.oneWayPaths: expected a list of path globs/);
-  assert.deepEqual(legacyExtrasProblems({ delivery: { oneWayPaths: ["ok/"] } }), []);
-});
-
-test("conversion carries oneWayPaths from the legacy shape to version 1 and the gate agrees", () => {
-  const legacy = parseSimpleYaml(`${EXAMPLE_LEGACY}delivery:\n  oneWayPaths:\n    - db/migrations/\n    - deploy/**\n`);
-  const { yaml } = convertLegacy(legacy);
-  const converted = applyFactoryEnvOverrides(normalizeConfig(parseSimpleYaml(yaml)), SLUG_ENV);
-  assert.deepEqual(converted.delivery.oneWayPaths, ["db/migrations/", "deploy/**"]);
-  assert.deepEqual(equivalenceReport(legacyConfigFrom(legacy, SLUG_ENV), converted).differences, []);
-  const dropped = { ...converted, delivery: { ...converted.delivery, oneWayPaths: [] } };
-  assert.ok(equivalenceReport(legacyConfigFrom(legacy, SLUG_ENV), dropped).differences.some((line: string) => line.startsWith("delivery.oneWayPaths: ")));
-});
-
-const SLUG_ENV = { FACTORY_APP_SLUG: "example-app" };
-
-const EXAMPLE_LEGACY = `identity: master
-identities:
-  master:
-    login: example-app[bot]
-roles:
-  reviewer:
-    permissions:
-      contents: read
-      pull_requests: write
-      issues: read
-      checks: write
-  implementer:
-    permissions:
-      contents: write
-      pull_requests: write
-      issues: write
-  merger:
-    permissions:
-      contents: write
-      pull_requests: write
-      issues: read
-autonomy:
-  mergeTwoWayDoors: true
-`;

@@ -7,7 +7,7 @@ You need the App's numeric ID, its private key (`.pem`), and an installation on 
 ## Use an existing App
 
 ```sh
-mordecai init --module pullRequestReview --repo OWNER/REPO \
+mordecai init --module review --repo OWNER/REPO \
   --app-id 123456 --key-file ~/my-app.pem \
   --sha <commit> --runtime PATH
 ```
@@ -30,7 +30,7 @@ Re-running `init` on a repository that already has an App configured (`FACTORY_A
 ## Create an App
 
 ```sh
-mordecai init --module pullRequestReview --repo OWNER/REPO \
+mordecai init --module review --repo OWNER/REPO \
   --create-app --name "Acme Mordecai" --key-file ~/acme-mordecai.pem \
   --sha <commit> --runtime PATH
 ```
@@ -49,12 +49,13 @@ Generated from `appPermissions()` in [`scripts/factory/modules.mjs`](../../scrip
 
 | Module | Contents | Pull requests | Issues | Checks | Actions |
 |---|---|---|---|---|---|
-| `pullRequestReview` | read | write | read | write | none |
-| `dailyReview`, `publish: preview` | none | none | read | none | none |
-| `dailyReview`, `publish: digest` or `issue` | none | none | write | none | none |
+| `review` | read | write | read | write | none |
+| `scheduledReview`, `publish: summary` | none | none | read | none | none |
+| `scheduledReview`, `publish: digest` or `issues` | none | none | write | none | none |
+| `triage` | none | none | write | none | none |
 | `delivery` | write | write | write | write | read |
 | `operations` | none | none | write | none | read |
-| All four | write | write | write | write | read |
+| All of them | write | write | write | write | read |
 
 Adding a module later can require more permissions. Accept the new permissions on the App's installation page before you run `mordecai doctor`. A role never gets more than its module's profile, even if the App holds more. See [Permissions](../reference/permissions.md) for the per-role breakdown.
 

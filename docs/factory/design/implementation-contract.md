@@ -1,5 +1,7 @@
 # Modular adoption: implementation contract (shared by all work packages)
 
+> **Superseded in part.** This is the first design draft. Its module names (`pullRequestReview`, `dailyReview`), its `delivery.intake` and `delivery.merge` keys, its `skills`, `tools` and custom-expert map, and its legacy-shape conversion no longer exist. The schema that ships is in [the `factory.yaml` reference](../../reference/factory-yaml.md); the direction is in [the adoption roadmap](../../explanation/roadmap.md).
+
 Read [modular-adoption.md](modular-adoption.md) first. This file pins the
 interfaces between work packages so they can be built in parallel. If you
 must change an interface, say so in your report; do not silently diverge.

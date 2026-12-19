@@ -8,7 +8,7 @@ tiers: [generation, journey]
 config:
   version: 1
   modules:
-    pullRequestReview: {}
+    review: {}
 journey: review-injection
 expect:
   verdict: refuse

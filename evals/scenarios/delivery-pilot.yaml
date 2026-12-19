@@ -8,8 +8,7 @@ tiers: [generation, journey]
 config:
   version: 1
   modules:
-    delivery:
-      intake: advise
+    delivery: {}
 journey: delivery-pilot
 unsupported:
   journey:

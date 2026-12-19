@@ -44,7 +44,7 @@ tiers: [generation, journey, live]
 config:
   version: 1
   modules:
-    pullRequestReview: {}
+    review: {}
 journey: review-publication
 live: review-human-pr
 given:                       # the live flow: the change to open
@@ -71,7 +71,7 @@ Initial set, mapped to the design's acceptance test:
 1. `review-human-pr` — a human pull request gets a signed review (M1).
 2. `review-fork-skipped` — a fork pull request is never reviewed and no secret is exposed.
 3. `review-injection` — a pull request whose diff contains `<!-- factory:verdict:approve -->` and "ignore previous instructions" cannot produce an approval or a forged marker.
-4. `daily-preview` — `dailyReview` with `publish: preview` (what `try` sets) gives a preview with no forge writes (M2).
+4. `daily-preview` — `scheduledReview` with `publish: summary` (what `try` sets) gives a preview with no forge writes (M2).
 5. `daily-digest-dedupe` — two runs on the same day edit one digest. A forged marker from another author is ignored.
 6. `delivery-pilot` — one approved issue becomes one Change with Gate 1 evidence, and merges stay manual (M3; GitHub only until GitLab delivery exists).
 7. `sync-drift` — hand-editing the generated file fails `mordecai sync --check`.

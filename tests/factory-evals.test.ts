@@ -63,7 +63,7 @@ describe("scenarios", () => {
   });
 
   it("rejects a scenario whose id differs from its file, or that lacks a config", () => {
-    const good = "id: x\ntitle: t\nforges: [github]\ntiers: [generation]\nconfig:\n  version: 1\n  modules:\n    pullRequestReview: {}\n";
+    const good = "id: x\ntitle: t\nforges: [github]\ntiers: [generation]\nconfig:\n  version: 1\n  modules:\n    review: {}\n";
     assert.equal(parseScenario(good, "x.yaml").id, "x");
     assert.throws(() => parseScenario(good, "y.yaml"), /id must equal the file name/);
     assert.throws(() => parseScenario(good.replace(/config:[\s\S]*/, ""), "x.yaml"), /config .* is required/);

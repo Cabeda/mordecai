@@ -1,7 +1,7 @@
 /**
  * `mordecai init`: adopt Mordecai in one repository, one capability at a time.
  *
- *   mordecai init [--module pullRequestReview|dailyReview|delivery]...
+ *   mordecai init [--module review|scheduledReview|delivery]...
  *                 [--repo OWNER/REPO]
  *                 [--app-id ID --key-file PATH | --create-app [--name NAME] [--organization ORG] --key-file PATH]
  *                 [--model PROVIDER/MODEL] [--model-key-file PATH]
@@ -42,18 +42,18 @@ import { main as sync } from "../sync/cli.mjs";
 import { callableFiles, choosePin, defaultFetch, releaseTagOf } from "../sync/pin.mjs";
 import { defaultGit } from "../sync/release.mjs";
 
-export const INIT_MODULES = ["pullRequestReview", "dailyReview", "delivery"];
+export const INIT_MODULES = ["review", "scheduledReview", "delivery"];
 export const ADOPTION_BRANCH = enrollment.ADOPTION_BRANCH;
 
 const MODULE_CHOICES = [
-  ["pullRequestReview", "review pull requests"],
-  ["dailyReview", "review the codebase daily"],
+  ["review", "review pull requests"],
+  ["scheduledReview", "review the codebase daily"],
   ["delivery", "deliver approved issues"],
 ];
 
 const USAGE = `Usage: mordecai init [options]
 
-  --module NAME            pullRequestReview, dailyReview or delivery (repeatable)
+  --module NAME            review, scheduledReview or delivery (repeatable)
   --repo OWNER/REPO        default: the repository \`gh repo view\` reports
   --app-id ID              use an existing GitHub App ...
   --key-file PATH          ... with this private key (also where --create-app saves the new key)
@@ -163,16 +163,16 @@ export function buildPlan({ repo, modules, model = RELEASE_DEFAULTS.runtime.mode
 const KEPT = "factory.yaml exists; init keeps it unchanged.";
 
 /**
- * What an existing factory.yaml means for this plan: `legacy` (stop), `missing`
+ * What an existing factory.yaml means for this plan: `unsupported` (not version 1; stop), `missing`
  * (it does not enable a chosen module; stop, with the lines to add) or `keep`. Throws when it cannot be parsed.
  * `hasWorkflow`: whether the repository already has the generated workflow (a boolean, or a function asked only when it
  * matters), so the owner who adds a module is told to run `mordecai sync`; without the workflow `mordecai init` creates it.
- * `source`: where the text came from ("in the working tree", "on main"); a legacy file's message names it.
+ * `source`: where the text came from ("in the working tree", "on main"); an unsupported file's message names it.
  */
 export function judgeExistingConfig(text, plan, { hasWorkflow = false, source = "in the working tree" } = {}) {
   const existing = parseSimpleYaml(text);
   if (existing?.version !== 1) {
-    return { kind: "legacy", message: `factory.yaml ${source} is the legacy shape: init keeps it unchanged; convert it with \`mordecai sync --migrate\` first.` };
+    return { kind: "unsupported", message: `factory.yaml ${source} has no \`version: 1\` line, and this release reads only version 1: init keeps it unchanged; rewrite it as a version 1 file (docs/reference/factory-yaml.md) first.` };
   }
   const enabled = (name) => existing.modules && Object.hasOwn(existing.modules, name) && existing.modules[name] !== null;
   const absent = plan.modules.filter((name) => !enabled(name));
@@ -463,7 +463,7 @@ async function createAdoptionPullRequest({ repo, branch, plan, writeConfig, app,
 
 async function chooseModules(options, prompter) {
   if (options.modules.length) return options.modules;
-  if (!prompter.interactive) throw new UsageError("Choose what Mordecai should do: pass --module pullRequestReview|dailyReview|delivery");
+  if (!prompter.interactive) throw new UsageError("Choose what Mordecai should do: pass --module review|scheduledReview|delivery");
   const menu = MODULE_CHOICES.map(([, label], index) => `  ${index + 1}. ${label}`).join("\n");
   const answer = await prompter.ask(`What should Mordecai do first?\n${menu}\nChoose one or more numbers (comma separated): `);
   const chosen = answer.split(/[\s,]+/).filter(Boolean).map((entry) => MODULE_CHOICES[Number(entry) - 1]?.[0]);
@@ -573,8 +573,8 @@ function existingForPreview({ repo, plan, io, ready, notes }) {
   for (const { text, source } of texts) {
     try {
       const next = judgeExistingConfig(text, plan, { hasWorkflow, source });
-      // The most blocking answer wins: legacy, then missing modules, then keep.
-      if (!judged || ["keep", "missing", "legacy"].indexOf(next.kind) > ["keep", "missing", "legacy"].indexOf(judged.kind)) judged = next;
+      // The most blocking answer wins: unsupported, then missing modules, then keep.
+      if (!judged || ["keep", "missing", "unsupported"].indexOf(next.kind) > ["keep", "missing", "unsupported"].indexOf(judged.kind)) judged = next;
     } catch (error) {
       notes.push(`note: factory.yaml could not be read (${error instanceof Error ? error.message : String(error)}); fix it before a real run`);
     }
@@ -592,7 +592,7 @@ export async function main(argv, io = {}) {
     const options = parseInitArgs(argv);
     if (options.help) { out(USAGE); return 0; }
     const modules = await chooseModules(options, prompter);
-    // The shape of a factory.yaml in the working directory needs no gh and no repository: a legacy one is refused before the repository is looked up (a dry run refuses it the same way).
+    // The shape of a factory.yaml in the working directory needs no gh and no repository: one that is not version 1 is refused before the repository is looked up (a dry run refuses it the same way).
     // A file that does not enable a chosen module is refused here too, for the same reason.
     const cwd = io.cwd ?? process.cwd();
     const localYaml = join(cwd, "factory.yaml");
@@ -604,7 +604,7 @@ export async function main(argv, io = {}) {
       } catch {
         // An unreadable file is reported by the checks that follow, with gh to say what the repository has.
       }
-      if (judged?.kind === "legacy") {
+      if (judged?.kind === "unsupported") {
         err(`${judged.message}\n`);
         return 1;
       }
@@ -642,8 +642,8 @@ export async function main(argv, io = {}) {
       const existing = existingForPreview({ repo, plan, io, ready: status.ready, notes });
       // A file that does not enable a chosen module is no plan to show: the plan would list modules it does not enable.
       if (existing?.kind === "missing") throw new DetectionError(existing.message);
-      // The real run stops here too: a legacy file is converted first, and there is no plan to show until it is.
-      if (existing?.kind === "legacy") {
+      // The real run stops here too: there is no plan to show until the file is version 1.
+      if (existing?.kind === "unsupported") {
         err(`${existing.message}\n`);
         return 1;
       }

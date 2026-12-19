@@ -12,7 +12,7 @@ Start here:
   init     connect a GitHub App, choose a module, open the adoption pull request (pass --sha SHA --runtime PATH until a release accepts workflow_call)
   try      run the enabled module once on real work (a pull request, a daily preview, one issue)
   explain  what runs, when, with which identity and tools, what it publishes, who merges
-  sync     regenerate .github/workflows/mordecai.yml from factory.yaml (--check, --upgrade, --migrate)
+  sync     regenerate .github/workflows/mordecai.yml from factory.yaml (--check, --upgrade)
 
 Lower-level commands (the init/try journeys do not need these):
   register-url    open GitHub's pre-filled App registration form (--name NAME, --no-open, --dry-run)

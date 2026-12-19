@@ -2,8 +2,7 @@
  * `mordecai sync` generators: factory.yaml modules -> one caller file per forge.
  *
  * Pure functions, no I/O and no import of modules.mjs: they consume the
- * `Modules` object from the implementation contract
- * (docs/factory/design/implementation-contract.md §1, §2).
+ * `modules` view that loadConfig returns.
  *
  * GitHub: one `.github/workflows/mordecai.yml` whose jobs each call one
  * reusable Mordecai workflow, pinned by full SHA. The triggers below are the
@@ -13,6 +12,7 @@
  * GitLab: `.gitlab/mordecai.yml` that includes Mordecai CI/CD components.
  */
 
+import { PUBLISH_RUNTIME_MODE } from "../release-defaults.mjs";
 import { canonicalGitlabProject, canonicalRepository } from "../repository.mjs";
 
 export const DEFAULT_REPOSITORY = canonicalRepository();
@@ -23,9 +23,13 @@ export const GITLAB_CI_PATH = ".gitlab/mordecai.yml";
 /** Names of the consumer's own workflows that `workflow_run` should follow. */
 export const DEFAULT_CI_WORKFLOWS = ["CI"];
 export const DEFAULT_RELEASE_WORKFLOWS = ["Release"];
-const MODULE_ORDER = ["pullRequestReview", "dailyReview", "delivery", "operations"];
+/** The modules that have a workflow to call, in the order their jobs appear. botPullRequests, triage and merge have none yet. */
+const MODULE_ORDER = ["review", "scheduledReview", "delivery", "operations"];
+const WITHOUT_WORKFLOW = ["botPullRequests", "triage", "merge"];
 
+/** What the called daily workflow accepts as `publish`; `modules.scheduledReview.publish` maps to one of them. */
 const PUBLISH_MODES = ["preview", "digest", "issue"];
+const publishMode = (modules) => PUBLISH_RUNTIME_MODE[modules.scheduledReview.publish];
 const REVIEW_TYPES = ["opened", "synchronize", "reopened", "ready_for_review"];
 
 /**
@@ -46,7 +50,7 @@ const REVIEW_TYPES = ["opened", "synchronize", "reopened", "ready_for_review"];
  * `uses:`, so the trusted scripts run at the same revision as the workflow.
  */
 export const MODULE_WORKFLOWS = {
-  pullRequestReview: [
+  review: [
     {
       file: "factory-reviewer.yml",
       job: "pull-request-review",
@@ -58,12 +62,12 @@ export const MODULE_WORKFLOWS = {
       permissions: { contents: "read", issues: "read", "pull-requests": "read" },
     },
   ],
-  dailyReview: [
+  scheduledReview: [
     {
       file: "factory-daily.yml",
       job: "daily-review",
       on: {
-        schedule: [{ module: "dailyReview" }],
+        schedule: [{ module: "scheduledReview" }],
         workflow_dispatch: { inputs: { publish: { required: false } } },
       },
       // Inputs of the called workflow that the caller sets itself. `module-enabled`
@@ -71,7 +75,7 @@ export const MODULE_WORKFLOWS = {
       // call path; no direct trigger can set it.
       call: (modules) => [
         // Dispatch may override the configured mode; schedules use the configured one.
-        ["publish", `\${{ inputs.publish || '${modules.dailyReview.publish}' }}`],
+        ["publish", `\${{ inputs.publish || '${publishMode(modules)}' }}`],
         ["module-enabled", "true"],
       ],
       permissions: {
@@ -205,8 +209,8 @@ const DISPATCH_INPUTS = {
   publish: {
     type: "choice",
     options: PUBLISH_MODES,
-    // default: modules.dailyReview.publish, filled in when the file is written
-    description: "How the daily review publishes. preview writes only the job summary.",
+    // default: modules.scheduledReview.publish, filled in when the file is written
+    description: "How the scheduled review publishes. preview writes only the job summary.",
   },
 };
 const INPUT_ORDER = ["pr", "issue", "kick", "dry-run", "publish"];
@@ -261,12 +265,17 @@ function assertModules(modules) {
 function enabledModules(modules) {
   assertModules(modules);
   const enabled = MODULE_ORDER.filter((name) => modules[name].enabled === true);
-  if (enabled.length === 0) throw new Error("no module is enabled; there is nothing to generate");
+  if (enabled.length === 0) {
+    const idle = WITHOUT_WORKFLOW.filter((name) => modules[name]?.enabled === true);
+    throw new Error(idle.length > 0
+      ? `no enabled module has a workflow to generate yet (${idle.join(", ")} ${idle.length === 1 ? "is" : "are"} accepted, not yet active); enable review, scheduledReview, delivery or operations`
+      : "no module is enabled; there is nothing to generate");
+  }
   // Delivery's merge gate is the Reviewer's signed verdict, and its repair loop
   // dispatches the review job. Without the review job those dispatches have no
   // target, so delivery always brings it along (config v1 already grants the
   // reviewer role when delivery is on).
-  if (enabled.includes("delivery") && !enabled.includes("pullRequestReview")) enabled.unshift("pullRequestReview");
+  if (enabled.includes("delivery") && !enabled.includes("review")) enabled.unshift("review");
   return enabled;
 }
 
@@ -287,11 +296,11 @@ function resolveJob(moduleName, definition, modules, names, notes) {
   for (const [event, spec] of Object.entries(definition.on)) {
     if (event === "schedule") {
       for (const item of spec) {
-        if (item.module === "dailyReview") {
-          const daily = modules.dailyReview;
+        if (item.module === "scheduledReview") {
+          const scheduled = modules.scheduledReview;
           schedules.push({
-            cron: assertCron(daily.schedule, "modules.dailyReview.schedule"),
-            timezone: assertTimezone(daily.timezone ?? "UTC", "modules.dailyReview.timezone"),
+            cron: assertCron(scheduled.schedule, "modules.scheduledReview.schedule"),
+            timezone: assertTimezone(scheduled.timezone ?? "UTC", "modules.scheduledReview.timezone"),
           });
         } else {
           schedules.push({ cron: item.cron });
@@ -411,8 +420,8 @@ export function githubWorkflowReport(modules, options = {}) {
     ci: normalizeNames(ci, "ci workflow names"),
     release: normalizeNames(release, "release workflow names"),
   };
-  if (enabled.includes("dailyReview") && !PUBLISH_MODES.includes(modules.dailyReview.publish)) {
-    throw new Error(`modules.dailyReview.publish must be one of ${PUBLISH_MODES.join(", ")}, got ${JSON.stringify(modules.dailyReview.publish)}`);
+  if (enabled.includes("scheduledReview") && !PUBLISH_MODES.includes(publishMode(modules))) {
+    throw new Error(`modules.scheduledReview.publish must be one of ${Object.keys(PUBLISH_RUNTIME_MODE).join(", ")}, got ${JSON.stringify(modules.scheduledReview.publish)}`);
   }
   const notes = [];
   const jobs = enabled.flatMap((name) => MODULE_WORKFLOWS[name].map((def) => resolveJob(name, def, modules, names, notes)));
@@ -431,7 +440,7 @@ export function githubWorkflowReport(modules, options = {}) {
       } else if ((same.timezone ?? "UTC") !== (schedule.timezone ?? "UTC")) {
         throw new Error(
           `cron ${JSON.stringify(schedule.cron)} is used with two different time zones; ` +
-            "github.event.schedule cannot tell them apart. Change modules.dailyReview.schedule.",
+            "github.event.schedule cannot tell them apart. Change modules.scheduledReview.schedule.",
         );
       } else if (schedule.timezone && !same.timezone) {
         same.timezone = schedule.timezone;
@@ -491,7 +500,7 @@ export function githubWorkflowReport(modules, options = {}) {
     const users = dispatchJobs.filter((job) => name in job.dispatchInputs).map((job) => job.job);
     lines.push(`      ${name}:`, `        description: ${quote(`${spec.description} Used by: ${users.join(", ")}.`)}`, `        type: ${spec.type}`);
     if (spec.options) lines.push(`        options: [${spec.options.join(", ")}]`);
-    if (name === "publish") lines.push(`        default: ${modules.dailyReview.publish}`);
+    if (name === "publish") lines.push(`        default: ${publishMode(modules)}`);
     else if ("default" in spec) lines.push(`        default: ${spec.default}`);
     lines.push("        required: false");
   }
@@ -515,13 +524,13 @@ export function githubWorkflow(modules, options = {}) {
 export const GITLAB_UNSUPPORTED = ["delivery", "operations"];
 
 export const GITLAB_COMPONENTS = {
-  pullRequestReview: {
+  review: {
     name: "pull-request-review",
     rules: [{ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }],
   },
-  dailyReview: {
+  scheduledReview: {
     name: "daily-review",
-    rules: [{ if: '$CI_PIPELINE_SOURCE == "schedule" && $MORDECAI_SCHEDULE == "dailyReview"' }],
+    rules: [{ if: '$CI_PIPELINE_SOURCE == "schedule" && $MORDECAI_SCHEDULE == "scheduledReview"' }],
   },
 };
 
@@ -550,7 +559,7 @@ export function gitlabCi(modules, options = {}) {
     `# Modules: ${enabled.join(", ")}`,
     "# Add to .gitlab-ci.yml:  include: [{ local: .gitlab/mordecai.yml }]",
     "# Pipeline schedules are not YAML. `mordecai sync --forge gitlab` prints the commands that",
-    "# create them; the daily job only runs from a schedule that sets MORDECAI_SCHEDULE=dailyReview.",
+    "# create them; the daily job only runs from a schedule that sets MORDECAI_SCHEDULE=scheduledReview.",
     "include:",
   ];
   for (const name of enabled) {
@@ -566,13 +575,13 @@ export function gitlabCi(modules, options = {}) {
 export function gitlabSchedules(modules) {
   assertModules(modules);
   const schedules = [];
-  if (modules.dailyReview.enabled === true) {
+  if (modules.scheduledReview.enabled === true) {
     schedules.push({
-      module: "dailyReview",
-      description: "Mordecai daily review",
-      cron: assertCron(modules.dailyReview.schedule, "modules.dailyReview.schedule"),
-      timezone: assertTimezone(modules.dailyReview.timezone ?? "UTC", "modules.dailyReview.timezone"),
-      variable: { key: "MORDECAI_SCHEDULE", value: "dailyReview" },
+      module: "scheduledReview",
+      description: "Mordecai scheduled review",
+      cron: assertCron(modules.scheduledReview.schedule, "modules.scheduledReview.schedule"),
+      timezone: assertTimezone(modules.scheduledReview.timezone ?? "UTC", "modules.scheduledReview.timezone"),
+      variable: { key: "MORDECAI_SCHEDULE", value: "scheduledReview" },
     });
   }
   return schedules;

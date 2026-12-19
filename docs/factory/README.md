@@ -108,15 +108,15 @@ fallback stays selected for that session; the next run starts at the head
 again. A model missing from the catalog fails before any request and cannot
 be rescued by the chain — entries must be models `/models` actually lists.
 
-**Autonomy levels for backlog triage** (`autonomy.triageMode`, default `off`):
+**Autonomy levels for backlog triage** (`modules.triage.mode` in `factory.yaml`; the loaded
+config reads it as `autonomy.triageMode`, `off` when `modules.triage` is absent):
 `off` never offers an untriaged Issue — a human applies the ready label.
 `advise` lets the sweeper assess the backlog on the record
 (`<!-- factory:triage:ready -->` / `<!-- factory:triage:decision -->` markers);
 the deterministic publisher (`scripts/factory/triage.ts`) applies the ready
 label only after the owner comments `/factory agree` on that Issue.
 `handle` offers assessed-ready Issues automatically; decision-shaped Issues
-still escalate as an owner question, never as an offer. Legacy
-`promoteIssues: true` maps to `handle` for intake-on-open. Tagging the app
+still escalate as an owner question, never as an offer. Tagging the app
 (`@<FACTORY_APP_SLUG>`) in a comment wakes the decisions sweep for that Issue
 (resume/agree evaluation) and, on a Change, a repair round; the wake is
 acknowledged with an eyes reaction on the comment itself.
@@ -135,8 +135,8 @@ Configuration precedence, highest first (see `scripts/factory/config.mjs`):
 2. **`factory.yaml`** at the project root — the canonical committed policy,
    parsed by a dependency-free subset parser (`scripts/factory/factory-yaml.mjs`)
    because several jobs run with no install step.
-3. **`factory.json`** — legacy fallback when no yaml exists, and for
-   `FACTORY_CONFIG` targets that still speak JSON.
+3. **`factory.json`** — the same version 1 file written as JSON, when no yaml
+   exists, and for `FACTORY_CONFIG` targets that speak JSON.
 
 ## Roles
 

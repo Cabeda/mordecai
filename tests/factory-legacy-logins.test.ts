@@ -3,11 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { claAllowlist, legacyExtrasProblems, legacyLogins, loadConfig } from "../scripts/factory/config.mjs";
+import { claAllowlist, legacyLogins, loadConfig } from "../scripts/factory/config.mjs";
 import { ConfigV1Error, normalizeConfig, validateConfigV1 } from "../scripts/factory/modules.mjs";
-import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
-import { convertLegacy, equivalenceReport } from "../scripts/factory/sync/convert.mjs";
-import { applyFactoryEnvOverrides, legacyConfigFrom } from "../scripts/factory/config.mjs";
 import { isBot } from "../scripts/factory/blocked-nudge.ts";
 import { ledgerWriters } from "../scripts/factory/decisions.ts";
 import { scrubProcessEnv } from "./fixtures/clean-env.ts";
@@ -16,19 +13,13 @@ import { scrubProcessEnv } from "./fixtures/clean-env.ts";
 after(scrubProcessEnv());
 
 const OLD = "old-factory[bot]";
-const LEGACY_FILE = `identity: master
-identities:
-  master:
-    login: factory[bot]
-    legacyLogins:
-      - ${OLD}
-roles:
-  implementer:
-    permissions:
-      contents: write
-      pull_requests: write
-      issues: write
+const FILE = `version: 1
 owner: owner
+modules:
+  delivery: {}
+overrides:
+  legacyLogins:
+    - ${OLD}
 `;
 
 function scratch(context: { after: (fn: () => void) => void }): string {
@@ -47,28 +38,14 @@ test("no legacy login is trusted unless the configuration lists one", () => {
   assert.equal(allowlist.some((entry) => entry === OLD), false);
 });
 
-test("legacy shape: identities.<id>.legacyLogins feeds the readers", (context) => {
+test("overrides.legacyLogins feeds the readers", (context) => {
   const dir = scratch(context);
   const file = join(dir, "factory.yaml");
-  writeFileSync(file, LEGACY_FILE);
+  writeFileSync(file, FILE);
   const config = loadConfig(file, {});
   assert.deepEqual(legacyLogins(config), [OLD]);
   assert.ok(claAllowlist(config).split(",").includes(OLD));
-  assert.equal(claAllowlist(config).split(",").filter((entry) => entry === "factory[bot]").length, 1);
-});
-
-test("a legacy login is validated when the legacy file loads", (context) => {
-  const dir = scratch(context);
-  const file = join(dir, "factory.yaml");
-  const bad = (list: string) => {
-    writeFileSync(file, LEGACY_FILE.replace(`      - ${OLD}\n`, list));
-    return () => loadConfig(file, {});
-  };
-  assert.throws(bad("      - not-a-bot\n"), /identities\.master\.legacyLogins\[0\]: expected a bot login/);
-  assert.throws(bad("      - 7\n"), /identities\.master\.legacyLogins\[0\]/);
-  assert.throws(bad(""), /identities\.master\.legacyLogins: expected a list of bot logins/);
-  assert.deepEqual(legacyExtrasProblems({ identities: { master: { login: "a[bot]", legacyLogins: ["b[bot]"] } } }), []);
-  assert.equal(legacyExtrasProblems({ identities: { master: { legacyLogins: "b[bot]" } } }).length, 1);
+  assert.equal(claAllowlist(config).split(",").filter((entry) => entry === "mordecai-factory[bot]").length, 1);
 });
 
 test("version 1: overrides.legacyLogins is validated and lands on the one identity", () => {
@@ -85,23 +62,10 @@ test("version 1: overrides.legacyLogins is validated and lands on the one identi
   assert.equal(config.identities.master.login, "mordecai-factory[bot]");
 });
 
-test("conversion moves identities.master.legacyLogins to overrides.legacyLogins and the gate agrees", () => {
-  const legacy = parseSimpleYaml(LEGACY_FILE);
-  const { yaml } = convertLegacy(legacy);
-  const document = parseSimpleYaml(yaml);
-  assert.deepEqual(document.overrides.legacyLogins, [OLD]);
-  const env = { FACTORY_APP_SLUG: "factory" };
-  const converted = applyFactoryEnvOverrides(normalizeConfig(document), env);
-  assert.deepEqual(legacyLogins(converted), [OLD]);
-  assert.deepEqual(equivalenceReport(legacyConfigFrom(legacy, env), converted).differences, []);
-  const dropped = { ...converted, identities: { master: { login: converted.identities.master.login } } };
-  assert.ok(equivalenceReport(legacyConfigFrom(legacy, env), dropped).differences.some((line: string) => line.startsWith("identities.legacyLogins: ")));
-});
-
 test("a configured legacy login is a machine to the blocked-nudge, an unconfigured one is not recognised as the factory", (context) => {
   const dir = scratch(context);
   const file = join(dir, "factory.yaml");
-  writeFileSync(file, LEGACY_FILE);
+  writeFileSync(file, FILE);
   const before = process.env.FACTORY_CONFIG;
   context.after(() => {
     if (before === undefined) delete process.env.FACTORY_CONFIG;
@@ -117,7 +81,7 @@ test("a configured legacy login is a machine to the blocked-nudge, an unconfigur
 test("the ledger writers include the configured legacy logins and nothing else extra", (context) => {
   const dir = scratch(context);
   const file = join(dir, "factory.yaml");
-  writeFileSync(file, LEGACY_FILE);
+  writeFileSync(file, FILE);
   const before = process.env.FACTORY_CONFIG;
   context.after(() => {
     if (before === undefined) delete process.env.FACTORY_CONFIG;

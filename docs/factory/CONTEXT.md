@@ -154,8 +154,8 @@ owner's own approval in the pull request thread. The code is the source of truth
 _Avoid_: risky change, protected path (the Hard Block is a Reviewer rule, the door is a merge rule)
 
 ## Module
-One capability a repository turns on in `factory.yaml` under `modules`: `pullRequestReview`,
-`dailyReview`, `delivery` or `operations`. A module decides which roles hold permissions, which
+One capability a repository turns on in `factory.yaml` under `modules`: `review`,
+`botPullRequests`, `scheduledReview`, `triage`, `delivery`, `merge` or `operations`. A module decides which roles hold permissions, which
 workflow jobs `mordecai sync` generates, and which App permissions `mordecai init` requests. A
 module that is absent is off. A module written as `{}` takes the release defaults.
 _Avoid_: feature, plugin, add-on

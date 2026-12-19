@@ -7,30 +7,34 @@ repository; everything else comes from the release you pin.
 ```yaml
 version: 1
 modules:
-  pullRequestReview: {}
+  review: {}
 ```
 
-A file without `version` is the legacy shape. It loads exactly as before and is
-not described here.
+A file without `version: 1` is refused.
 
 ## Contract
 
 - A module that is absent is disabled. `{}` enables it with the release
   defaults in `scripts/factory/release-defaults.mjs`. A module key with no
-  value at all (`dailyReview:`) is an error that tells you to write `{}`.
-- Unknown keys are errors, and the message names the key path. The legacy top
-  level keys (`identity`, `identities`, `roles`, `autonomy`, `limits`,
-  `runtime`, `workspace`) are errors in version 1 and say where their
-  replacement lives.
+  value at all (`scheduledReview:`) is an error that tells you to write `{}`.
+  The modules are `review`, `botPullRequests`, `scheduledReview`, `triage`,
+  `delivery`, `merge` and `operations`.
+- Unknown keys are errors, and the message names the key path. The keys of the
+  older shape (`identity`, `identities`, `roles`, `autonomy`, `limits`,
+  `workspace`) and the old module names (`pullRequestReview`, `dailyReview`)
+  are errors that say where their replacement lives. `tools`, `skills`, a
+  per-role `model` and the top-level `experts` map are rejected too (#157).
 - `owner` is optional; `FACTORY_OWNER` wins.
-- `experts` is the map of **custom** experts. Built-in experts (`ux`,
-  `security`, `qa`, `tester`, `devops`, `architecture`, `sre`, `product`) need
-  no entry. `instructions` is a repository-relative `.md` path without `..`.
-- `tools` define MCP tools. `tokenFrom` is the **name** of a secret
-  (`SERVICE_CATALOG_TOKEN`), never a value, and may not start with `FACTORY_` or
-  `GITHUB_`. Every tool an expert lists must be defined.
-- `modules.dailyReview.schedule` is a five-field cron (quote it) and `timezone`
-  an IANA name. `experts` entries must be built in or defined under `experts`.
+- `model`, `budget`, `labels`, `runtime`, `forge`, `inbox` and `trust` apply to
+  every module. `model.tokenFrom` is the **name** of a secret
+  (`LLM_TOKEN`), never a value, and may not start with `FACTORY_` or `GITHUB_`.
+- Names in an `experts` list are built-in experts (`ux`, `security`, `qa`,
+  `tester`, `devops`, `architecture`, `sre`, `product`) or custom ones in
+  `.mordecai/experts/<name>.md`. Only the shape of the name is checked.
+- `modules.scheduledReview.schedule` is a five-field cron (quote it) and
+  `timezone` an IANA name.
+- Some keys are accepted before their runtime exists; `mordecai explain` marks
+  each `accepted, not yet active (#NNN)`.
 - `overrides` is advanced. A permission override can only lower what the enabled
   modules grant, or add a scope from the allowlist that no release profile
   carries: `contents`, `pull_requests`, `issues`, `checks`, `actions`,
@@ -44,8 +48,7 @@ default, file, or `FACTORY_*` variable) are computed by
 
 Worked files: [`examples/v1/review-only.factory.yaml`](../examples/v1/review-only.factory.yaml),
 [`full.factory.yaml`](../examples/v1/full.factory.yaml) and
-[`web-app.factory.yaml`](../examples/v1/web-app.factory.yaml), which
-expresses the legacy [`examples/web-app.factory.yaml`](../examples/web-app.factory.yaml).
+[`web-app.factory.yaml`](../examples/v1/web-app.factory.yaml).
 
 ## Validate
 

@@ -2,7 +2,7 @@
 
 A machine merges only what a person could undo by reverting one commit. A change that touches a **one-way door** keeps the human gate: the code reverts, but the data, the tokens or the pipeline do not.
 
-This applies when you set `modules.delivery.merge: twoWayDoors`. With `merge: manual` (the default) Mordecai merges nothing.
+This applies when you enable `modules.merge` with `scope: twoWayDoors`. Without `modules.merge` (the default) Mordecai merges nothing.
 
 **The code is the source of truth.** The generic rules below are copied from `ONE_WAY_PATHS` in [`scripts/factory/automerge-eligibility.ts`](../../scripts/factory/automerge-eligibility.ts). If this page and that file disagree, the file wins. A change to the list is a one-way door itself, and needs the owner's approval in the pull request thread.
 
@@ -35,16 +35,14 @@ Declare them in `factory.yaml`:
 ```yaml
 version: 1
 modules:
+  merge: { scope: twoWayDoors }
   delivery:
-    merge: twoWayDoors
     oneWayPaths:
       - db/migrations/
       - src/auth/**
       - deploy/**
       - "**/*.sql"
 ```
-
-A legacy-shape file spells the same list `delivery.oneWayPaths`.
 
 Glob syntax, tested against the repository-relative path with `/` separators:
 

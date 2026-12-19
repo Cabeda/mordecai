@@ -1,85 +1,149 @@
 /**
- * Configuration v1: the module shape of factory.yaml.
+ * Configuration v1: the one shape of factory.yaml.
  *
  * A file with `version: 1` names the capabilities a repository wants
- * (`modules`) and nothing else; this file turns it into the internal shape the
- * roughly twenty consuming scripts already read (identity, identities, roles,
- * autonomy, limits, experts, runtime, workspace, operations, owner), so none
- * of them change. A file without `version` is the legacy shape and never
- * passes through here (see loadConfig).
- *
- * Detection uses only `version`, never the structure: top-level `experts:`
- * means a lens list in the legacy shape and a custom-expert map in v1.
+ * (`modules`) and the few settings that apply to all of them (`model`,
+ * `budget`, `labels`, `runtime`, `forge`, `inbox`, `trust`). This file turns it
+ * into the internal view the roughly twenty consuming scripts read (identity,
+ * identities, roles, autonomy, limits, experts, runtime, workspace, operations,
+ * owner), using this release's defaults, so none of them parse the file
+ * themselves.
  *
  * One code path both validates and normalizes. validateConfigV1 reports every
  * problem at once (each names its key path); normalizeConfig throws them as one
  * ConfigV1Error. Dependency-free by design: factory jobs run with no install.
+ *
+ * Some keys validate before the runtime that acts on them exists. NOT_YET_ACTIVE
+ * names them and the issue that builds each; `mordecai explain` prints that.
  */
 import { parseModelChain } from "./model-chain.mjs";
 import { pathGlobProblem } from "./path-globs.mjs";
 import { BUILTIN_EXPERTS, RELEASE_DEFAULTS, ROLE_NAMES } from "./release-defaults.mjs";
 
-export const MODULE_NAMES = ["pullRequestReview", "dailyReview", "delivery", "operations"];
+export const MODULE_NAMES = ["review", "botPullRequests", "scheduledReview", "triage", "delivery", "merge", "operations"];
 
 /** Every key v1 accepts, per section. The JSON Schema in factory-kit mirrors this table (a test compares them). */
 export const V1_KEYS = Object.freeze({
-  top: ["version", "owner", "modules", "experts", "tools", "overrides"],
+  top: ["version", "owner", "model", "budget", "labels", "runtime", "forge", "inbox", "trust", "modules", "overrides"],
+  model: ["endpoint", "tokenFrom"],
+  budget: ["monthlyUsd", "until", "onExceed"],
+  labels: ["finding", "digest", "ready", "blocked"],
+  runtime: ["repository"],
+  forge: ["gitlab"],
+  gitlab: ["host", "componentPath"],
+  inbox: ["mention"],
+  trust: ["autoPromote"],
   modules: MODULE_NAMES,
-  pullRequestReview: ["skills"],
-  dailyReview: ["schedule", "timezone", "experts", "publish"],
-  delivery: ["intake", "merge", "conflicts", "checks", "limits", "generatedPaths", "oneWayPaths"],
+  review: ["publish", "comment", "check", "include", "exclude", "skip", "trigger", "catchUp", "minSeverity", "maxFindings", "language", "limits", "experts"],
+  skip: ["drafts", "authors", "labels"],
+  reviewLimits: ["reviewsPerDay", "maxDiffLines"],
+  botPullRequests: ["authors", "action"],
+  scheduledReview: ["schedule", "timezone", "experts", "publish", "sink", "limits", "pauseWhenNoiseAbove"],
+  sink: ["webhook"],
+  scheduledLimits: ["maxFindings"],
+  triage: ["mode"],
+  delivery: ["pilot", "repair", "conflicts", "checks", "limits", "generatedPaths", "oneWayPaths", "reportFactoryDefects"],
   checks: ["required"],
   limits: ["concurrentChanges", "concurrentReviews", "attemptsPerTask", "issuesPerDay", "riskLabels"],
+  merge: ["scope"],
   operations: ["url", "apps", "recovery"],
-  expert: ["instructions", "tools"],
-  tool: ["type", "url", "tokenFrom"],
   overrides: ["roles", "limits", "runtime", "legacyLogins"],
-  role: ["model", "permissions"],
-  runtime: ["opencode", "browser", "modelChain", "compaction"],
+  role: ["permissions"],
+  overridesRuntime: ["opencode", "browser", "modelChain", "compaction"],
   compaction: ["keepTokens", "buffer"],
 });
 
 export const ENUMS = Object.freeze({
-  publish: ["preview", "digest", "issue"],
-  intake: ["off", "advise", "handle"],
-  merge: ["manual", "twoWayDoors"],
+  reviewPublish: ["summary", "comment"],
+  reviewComment: ["update", "new", "none"],
+  severity: ["critical", "high", "medium", "low", "info"],
+  botAction: ["review", "label", "merge-when-green"],
+  scheduledPublish: ["summary", "digest", "issues", "webhook"],
+  triageMode: ["advise", "handle"],
   conflicts: ["manual", "resolve"],
+  mergeScope: ["bots", "twoWayDoors"],
   recovery: ["report", "restart-once"],
+  budgetUntil: ["quota", "monthly"],
+  onExceed: ["pause"],
 });
 
-const LEGACY_KEY_HINTS = {
+/**
+ * Keys that validate before the runtime that acts on them exists, by the issue that builds it
+ * (null: no issue is assigned yet). A path matches itself and everything under it. `explain` says
+ * "accepted, not yet active (#NNN)" next to each.
+ */
+export const NOT_YET_ACTIVE = Object.freeze([
+  ["model", 146],
+  ["budget", 146],
+  ["labels", 151],
+  ["forge.gitlab", 153],
+  ["inbox", 158],
+  ["trust", 156],
+  ["modules.review.publish", 144],
+  ...["comment", "check", "include", "exclude", "skip", "trigger", "catchUp", "minSeverity", "maxFindings", "language", "limits"]
+    .map((key) => [`modules.review.${key}`, 143]),
+  ["modules.review.experts", 159],
+  ["modules.botPullRequests", 152],
+  ["modules.scheduledReview.limits", 150],
+  ["modules.scheduledReview.pauseWhenNoiseAbove", 150],
+  ["modules.scheduledReview.sink", 151],
+  ["modules.triage", 155],
+  ["modules.delivery.pilot", null],
+  ["modules.delivery.repair", null],
+]);
+
+/**
+ * The issue that builds the runtime for `path`, `null` when none is assigned yet, `undefined` when the key is active.
+ * `value` matters for three keys whose other values do run: a built-in scheduled-review expert, a digest, and the
+ * two-way-door merge scope.
+ */
+export function notYetActive(path, value) {
+  if (path === "modules.scheduledReview.publish") return value === "webhook" ? 151 : undefined;
+  if (path === "modules.scheduledReview.experts") {
+    return Array.isArray(value) && value.some((name) => !BUILTIN_EXPERTS.includes(name)) ? 159 : undefined;
+  }
+  if (path === "modules.merge.scope") return value === "bots" ? 152 : undefined;
+  const hit = NOT_YET_ACTIVE.find(([key]) => path === key || path.startsWith(`${key}.`) || path.startsWith(`${key}[`));
+  return hit ? hit[1] : undefined;
+}
+
+const NO_RUNTIME = "is not supported in this release: nothing reads it, so setting it would promise something that does not happen (#157)";
+
+/** Top-level keys of the old shape of the file: what replaces each. No key is read under its old name. */
+const REMOVED_TOP = {
   identity: "the App identity comes from FACTORY_APP_SLUG",
   identities: "the App identity comes from FACTORY_APP_SLUG",
   roles: "role permissions derive from the enabled modules; use overrides.roles to lower one",
-  autonomy: "use modules.delivery.intake, merge and conflicts",
+  autonomy: "use modules.triage, modules.merge and modules.delivery.conflicts",
   limits: "use modules.delivery.limits or overrides.limits",
-  runtime: "the runtime pin comes from the release; use overrides.runtime to change it",
   workspace: "use modules.delivery.generatedPaths",
+  delivery: "use modules.delivery",
   operations: "use modules.operations",
+  feedback: "there is no replacement",
+  tools: NO_RUNTIME,
+  skills: NO_RUNTIME,
+  experts: "custom experts are Markdown files at .mordecai/experts/<name>.md that you name in modules.review.experts or modules.scheduledReview.experts (accepted, not yet active, #159); tools and skills are not supported (#157)",
 };
 
-/** Top-level keys only the legacy shape has (`feedback` and `delivery` have no key hint: nothing in version 1 replaces the first, and `delivery` is a module). */
-const LEGACY_TOP = [...Object.keys(LEGACY_KEY_HINTS), "delivery", "feedback"];
+const REMOVED_KEYS = {
+  modules: {
+    pullRequestReview: "renamed to review; the old name is not accepted",
+    dailyReview: "renamed to scheduledReview; the old name is not accepted",
+  },
+  "modules.review": { skills: NO_RUNTIME },
+  "modules.delivery": {
+    intake: "moved to modules.triage.mode (a repository without triage has no modules.triage)",
+    merge: "moved to modules.merge.scope (a repository that never merges has no modules.merge)",
+  },
+  runtime: Object.fromEntries(["opencode", "browser", "modelChain", "compaction"].map((key) => [key, `moved to overrides.runtime.${key}`])),
+};
 
-/**
- * The legacy keys a parsed file has. `experts` counts only in its legacy shape (a lens list):
- * version 1 uses the same key for custom experts.
- * @returns {string[]}
- */
-export function legacyKeysOf(raw) {
-  if (!isMap(raw)) return [];
-  const keys = Object.keys(raw).filter((key) => LEGACY_TOP.includes(key));
-  if (isMap(raw.experts) && (Object.hasOwn(raw.experts, "lenses") || Object.hasOwn(raw.experts, "orchestratorPrompt"))) keys.push("experts");
-  return keys;
-}
-
-/** What every error about a file that mixes the two shapes ends with. */
-export const MIGRATE_HINT = "run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file";
+const REMOVED_ROLE = { model: `${NO_RUNTIME}; the model chain is overrides.runtime.modelChain` };
 
 const LEVEL_RANK = { read: 1, write: 2 };
 
 /**
- * The scopes an override (or a converted legacy grant) may carry: an allowlist, not a blocklist. A scope not listed
+ * The scopes an override may carry: an allowlist, not a blocklist. A scope not listed
  * here (organization_administration, members, dependabot_secrets, codespaces_secrets, environments, repository_hooks,
  * administration, workflows, secrets...) is refused, so a scope GitHub adds later is never granted by default.
  */
@@ -87,26 +151,6 @@ export const GRANTABLE_SCOPES = Object.freeze(["contents", "pull_requests", "iss
 
 /** The message for a scope outside the allowlist. */
 export const notGrantable = (scope) => `${scope} cannot be granted from factory.yaml (grantable scopes: ${GRANTABLE_SCOPES.join(", ")})`;
-/**
- * Warnings for a legacy-shaped config (or parsed file) whose roles grant a scope outside the allowlist. A legacy file keeps
- * its behaviour (the token action still requests the scope); version 1 and the conversion refuse it, so say so.
- * @returns {string[]} messages ready to print
- */
-export function legacyScopeWarnings(config) {
-  if (config?.version === 1 || (config?.version !== undefined && config.version !== null && config.version !== 0 && config.version !== "0")) return [];
-  const warnings = [];
-  const roles = config?.roles;
-  if (roles === null || typeof roles !== "object" || Array.isArray(roles)) return warnings;
-  for (const [role, entry] of Object.entries(roles)) {
-    const permissions = entry?.permissions;
-    if (permissions === null || typeof permissions !== "object" || Array.isArray(permissions)) continue;
-    for (const scope of Object.keys(permissions)) {
-      if (GRANTABLE_SCOPES.includes(scope)) continue;
-      warnings.push(`roles.${role}.permissions.${scope}: version 1 and conversion refuse this scope; Mordecai will still request it for this legacy file`);
-    }
-  }
-  return warnings;
-}
 
 const RESERVED_SECRET_PREFIXES = ["FACTORY_", "GITHUB_"];
 
@@ -169,8 +213,12 @@ function mapAt(value, path, issues, allowed, emptyMessage = EMPTY) {
     return undefined;
   }
   if (allowed) {
+    const removed = REMOVED_KEYS[path] ?? {};
     for (const key of Object.keys(value)) {
-      if (!allowed.includes(key)) issues.add(join(path, key), `unknown key (allowed: ${allowed.join(", ")})${didYouMean(key, allowed)}`);
+      if (allowed.includes(key)) continue;
+      issues.add(join(path, key), Object.hasOwn(removed, key)
+        ? `${removed[key]}`
+        : `unknown key (allowed: ${allowed.join(", ")})${didYouMean(key, allowed)}`);
     }
   }
   return value;
@@ -345,9 +393,108 @@ function field(map, key, path, issues, sources, fallback, check) {
   return clone(fallback);
 }
 
+
+const bool = (value, path, issues) => {
+  if (typeof value === "boolean") return value;
+  issues.add(path, "expected true or false");
+  return undefined;
+};
+
+const positiveNumber = (value, path, issues) => {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  issues.add(path, "expected a number greater than 0");
+  return undefined;
+};
+
+const fraction = (value, path, issues) => {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1) return value;
+  issues.add(path, "expected a number from 0 to 1");
+  return undefined;
+};
+
+/** The name of an expert in an `experts` list: a built-in, or a custom expert in .mordecai/experts/<name>.md. Only the shape is checked. */
+const expertName = (value, path, issues) => {
+  if (typeof value === "string" && /^[a-z][a-z0-9-]+$/.test(value)) return value;
+  issues.add(path, "invalid expert name (lowercase letters, digits and hyphens, starting with a letter; a custom expert is the file .mordecai/experts/<name>.md)");
+  return undefined;
+};
+
+/** The NAME of a secret, never its value. */
+const secretName = (value, path, issues) => {
+  if (typeof value !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(value)) {
+    issues.add(path, "must look like a secret NAME (UPPER_SNAKE_CASE), never a value");
+    return undefined;
+  }
+  if (RESERVED_SECRET_PREFIXES.some((prefix) => value.startsWith(prefix))) {
+    issues.add(path, `must not name a ${RESERVED_SECRET_PREFIXES.join(" or ")} secret`);
+    return undefined;
+  }
+  return value;
+};
+
+const dotSegment = (value) => value.split("/").some((part) => part === "." || part === "..");
+
+const repositoryName = (value, path, issues) => {
+  if (typeof value === "string" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value) && !dotSegment(value)) return value;
+  issues.add(path, "expected owner/name");
+  return undefined;
+};
+
+const gitlabHost = (value, path, issues) => {
+  if (typeof value === "string" && /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?$/.test(value)) return value;
+  issues.add(path, "expected a host name such as gitlab.example.com (no scheme, path or credentials)");
+  return undefined;
+};
+
+const gitlabProjectPath = (value, path, issues) => {
+  if (typeof value === "string" && /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)+$/.test(value) && !dotSegment(value)) return value;
+  issues.add(path, "expected a group/project path such as platform/mordecai");
+  return undefined;
+};
+
+/** A user, or an organization/team, to @-mention. */
+const mention = (value, path, issues) => {
+  if (typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99})?$/.test(value)) return value;
+  issues.add(path, "expected a GitHub login (name) or team (org/team), without @");
+  return undefined;
+};
+
+/** An author a review skips or a dependency bot lane covers: a login, with `[bot]` for an App. */
+const authorLogin = (value, path, issues) => {
+  if (typeof value === "string" && /^[A-Za-z0-9][\w.-]{0,38}(\[bot\])?$/.test(value)) return value;
+  issues.add(path, "expected an author login such as maintainer or renovate[bot]");
+  return undefined;
+};
+
+const labelName = nonEmptyLine("a label name without commas (a GitLab scoped label such as type::bug is fine)", { max: 255, forbid: /,/ });
+
+const language = (value, path, issues) => {
+  if (typeof value === "string" && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(value)) return value;
+  issues.add(path, "expected a language tag such as en or pt-PT");
+  return undefined;
+};
+
+const reviewTrigger = (value, path, issues) => {
+  if (typeof value === "string" && (["opened", "ready_for_review", "push", "manual"].includes(value) || /^label:[^\s,]{1,100}$/.test(value))) return value;
+  issues.add(path, "expected opened, ready_for_review, push, manual or label:<name>");
+  return undefined;
+};
+
+const catchUp = (value, path, issues) => {
+  if (value === "off" || value === "hourly") return value;
+  if (typeof value === "string" && cronProblem(value) === null) return value.trim().split(/\s+/).join(" ");
+  issues.add(path, `expected off, hourly or a five-field cron${typeof value === "string" && value !== "" ? ` (${cronProblem(value) ?? "not a cron"})` : ""}`);
+  return undefined;
+};
+
+
 // ---- permissions per module ----
 
 const full = (defaults, role) => ({ ...defaults.roles[role].permissions });
+
+const raise = (permissions, scope, level) => {
+  if (!permissions[scope] || LEVEL_RANK[level] > LEVEL_RANK[permissions[scope]]) permissions[scope] = level;
+};
 
 /**
  * What each role may do, given the enabled modules. A role of a module that is
@@ -355,31 +502,36 @@ const full = (defaults, role) => ({ ...defaults.roles[role].permissions });
  * still see it) but holds no permission.
  *
  * `delivery` also grants the reviewer: the delivery gate is the signed
- * review, and `checks: write` is a reviewer permission.
+ * review, and `checks: write` is a reviewer permission. `triage` holds the
+ * orchestrator's `issues: write` and nothing else; a scheduled review that only
+ * writes the job summary holds `issues: read`.
  */
 /** @returns {Record<string, Record<string, string>>} role -> scope -> level, for all nine roles */
 export function modulePermissions(modules, defaults = RELEASE_DEFAULTS) {
   const out = Object.fromEntries(ROLE_NAMES.map((role) => [role, {}]));
-  if (modules.pullRequestReview?.enabled || modules.delivery?.enabled) out.reviewer = full(defaults, "reviewer");
-  if (modules.dailyReview?.enabled) {
-    // `preview` writes nothing to GitHub: it publishes a job summary and an artifact.
-    out.orchestrator = modules.dailyReview.publish === "preview" ? { issues: "read" } : full(defaults, "orchestrator");
+  if (modules.review?.enabled || modules.delivery?.enabled) out.reviewer = full(defaults, "reviewer");
+  if (modules.scheduledReview?.enabled) {
+    // `summary` writes nothing to GitHub: it publishes a job summary and an artifact. So does `webhook` until it has a runtime (#151).
+    const writes = ["digest", "issues"].includes(modules.scheduledReview.publish);
+    for (const [scope, level] of Object.entries(writes ? full(defaults, "orchestrator") : { issues: "read" })) raise(out.orchestrator, scope, level);
   }
+  if (modules.triage?.enabled) for (const [scope, level] of Object.entries(full(defaults, "orchestrator"))) raise(out.orchestrator, scope, level);
   if (modules.delivery?.enabled) {
     for (const role of ["implementer", "repairer", "integrator", "janitor", "sweeper"]) out[role] = full(defaults, role);
-    if (modules.delivery.merge === "twoWayDoors") out.merger = full(defaults, "merger");
   }
+  // `scope: bots` has no runtime yet (#152): it asks for no merge authority until it does.
+  if (modules.merge?.enabled && modules.merge.scope === "twoWayDoors") out.merger = full(defaults, "merger");
   if (modules.operations?.enabled) out.operator = full(defaults, "operator");
   return out;
 }
 
 /**
  * Roles that hold permissions only because `overrides.roles.<role>.permissions` grants them: no enabled module
- * derives them. `explain` marks them `enabled by overrides`. A legacy config (no `version`) has none: its roles are the file's.
+ * derives them. `explain` marks them `enabled by overrides`.
  * @returns {string[]}
  */
 export function rolesEnabledByOverrides(config, defaults = RELEASE_DEFAULTS) {
-  if (!config?.version || !config.modules) return [];
+  if (!config?.modules) return [];
   const derived = modulePermissions(config.modules, defaults);
   return ROLE_NAMES.filter((role) => Object.keys(derived[role]).length === 0 && Object.keys(config.roles?.[role]?.permissions ?? {}).length > 0);
 }
@@ -390,53 +542,9 @@ export function appPermissions(modules, defaults = RELEASE_DEFAULTS) {
   /** @type {Record<string, string>} */
   const union = {};
   for (const permissions of Object.values(modulePermissions(modules, defaults))) {
-    for (const [scope, level] of Object.entries(permissions)) {
-      if (!union[scope] || LEVEL_RANK[level] > LEVEL_RANK[union[scope]]) union[scope] = level;
-    }
+    for (const [scope, level] of Object.entries(permissions)) raise(union, scope, level);
   }
   return union;
-}
-
-// ---- legacy view ----
-
-/**
- * The modules view of a legacy config: what it effectively enables, for explain and doctor.
- * @returns {any}
- */
-export function legacyModules(config, defaults = RELEASE_DEFAULTS) {
-  const has = (role) => Object.keys(config.roles?.[role]?.permissions ?? {}).length > 0;
-  const lenses = Array.isArray(config.experts?.lenses) ? [...config.experts.lenses] : [];
-  const triage = config.autonomy?.triageMode ?? (config.autonomy?.promoteIssues === true ? "handle" : "off");
-  const base = defaults.modules;
-  // As normalizeConfig does: delivery's merge gate is the Reviewer's signed verdict, so delivery runs pull request review.
-  const delivery = has("implementer");
-  const implied = delivery && !has("reviewer");
-  return {
-    pullRequestReview: { enabled: has("reviewer") || delivery, skills: [], ...(implied ? { impliedBy: "delivery" } : {}) },
-    dailyReview: {
-      enabled: lenses.length > 0,
-      schedule: base.dailyReview.schedule,
-      timezone: base.dailyReview.timezone,
-      experts: lenses,
-      publish: "issue",
-    },
-    delivery: {
-      enabled: delivery,
-      intake: ENUMS.intake.includes(triage) ? triage : "off",
-      merge: config.autonomy?.mergeTwoWayDoors === true ? "twoWayDoors" : "manual",
-      conflicts: config.autonomy?.resolveConflicts === true ? "resolve" : "manual",
-      requiredChecks: [...(config.delivery?.requiredChecks ?? [])],
-      limits: { ...clone(base.delivery.limits), ...clone(config.limits ?? {}) },
-      generatedPaths: [...(config.workspace?.generatedPaths ?? [])],
-      oneWayPaths: [...(config.delivery?.oneWayPaths ?? [])],
-    },
-    operations: {
-      enabled: isMap(config.operations),
-      url: config.operations?.url ?? null,
-      apps: [...(config.operations?.apps ?? [])],
-      recovery: config.operations?.recovery ?? base.operations.recovery,
-    },
-  };
 }
 
 // ---- compile: validate and normalize in one pass ----
@@ -451,11 +559,12 @@ function compile(raw, defaults) {
   const issues = new Issues();
   const sources = {};
   const top = raw;
+  const base = defaults.modules;
 
   for (const key of Object.keys(top)) {
     if (V1_KEYS.top.includes(key)) continue;
-    const hint = LEGACY_KEY_HINTS[key];
-    issues.add(key, hint ? `legacy key, not valid in version 1 (${hint})` : `unknown key (allowed: ${V1_KEYS.top.join(", ")})${didYouMean(key, V1_KEYS.top)}`);
+    const hint = REMOVED_TOP[key];
+    issues.add(key, hint ? `not a key in version 1 (${hint})` : `unknown key (allowed: ${V1_KEYS.top.join(", ")})${didYouMean(key, V1_KEYS.top)}`);
   }
 
   let owner;
@@ -466,58 +575,87 @@ function compile(raw, defaults) {
     } else issues.add("owner", "expected a GitHub login");
   }
 
-  // Tools, then custom experts (which reference tools).
-  const tools = {};
-  const toolsMap = Object.hasOwn(top, "tools") ? mapAt(top.tools, "tools", issues) ?? {} : {};
-  for (const [name, entry] of Object.entries(toolsMap)) {
-    const at = join("tools", name);
-    if (!/^[A-Za-z][A-Za-z0-9-]*$/.test(name)) issues.add(at, "invalid tool name (letters, digits and hyphens, starting with a letter)");
-    const map = mapAt(entry, at, issues, V1_KEYS.tool);
-    if (!map) continue;
-    const type = field(map, "type", at, issues, {}, "mcp", oneOf(["mcp"]));
-    if (!Object.hasOwn(map, "type")) issues.add(join(at, "type"), "required (only mcp is supported)");
-    if (!Object.hasOwn(map, "url")) issues.add(join(at, "url"), "required");
-    if (!Object.hasOwn(map, "tokenFrom")) issues.add(join(at, "tokenFrom"), "required (the NAME of a secret, never its value)");
-    const url = Object.hasOwn(map, "url") ? field(map, "url", at, issues, sources, "", httpsUrl) : "";
-    const tokenFrom = Object.hasOwn(map, "tokenFrom")
-      ? field(map, "tokenFrom", at, issues, sources, "", (value, path, sink) => {
-        if (typeof value !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(value)) {
-          sink.add(path, "must look like a secret NAME (UPPER_SNAKE_CASE), never a value");
-          return undefined;
-        }
-        if (RESERVED_SECRET_PREFIXES.some((prefix) => value.startsWith(prefix))) {
-          sink.add(path, `must not name a ${RESERVED_SECRET_PREFIXES.join(" or ")} secret`);
-          return undefined;
-        }
-        return value;
-      })
-      : "";
-    tools[name] = { type, url, tokenFrom };
+  // Settings that apply to every module. A key that is absent is not set: there is no default endpoint, budget or label map.
+  const settings = {};
+
+  if (Object.hasOwn(top, "model")) {
+    const map = mapAt(top.model, "model", issues, V1_KEYS.model, "has no value; write endpoint and tokenFrom (or remove the key)");
+    if (map) {
+      for (const key of V1_KEYS.model) if (!Object.hasOwn(map, key)) issues.add(join("model", key), "required");
+      settings.model = {
+        endpoint: Object.hasOwn(map, "endpoint") ? field(map, "endpoint", "model", issues, sources, "", httpsUrl) : "",
+        tokenFrom: Object.hasOwn(map, "tokenFrom") ? field(map, "tokenFrom", "model", issues, sources, "", secretName) : "",
+      };
+    }
   }
 
-  const customExperts = {};
-  const expertsMap = Object.hasOwn(top, "experts") ? mapAt(top.experts, "experts", issues) ?? {} : {};
-  for (const [name, entry] of Object.entries(expertsMap)) {
-    const at = join("experts", name);
-    if (!/^[a-z][a-z-]+$/.test(name)) issues.add(at, "invalid expert name (lowercase letters and hyphens)");
-    const map = mapAt(entry, at, issues, V1_KEYS.expert, "has no value; write instructions: <path to a .md file> (or remove the key)");
-    if (!map) continue;
-    if (!Object.hasOwn(map, "instructions")) issues.add(join(at, "instructions"), "required (a repository-relative .md path)");
-    const instructions = Object.hasOwn(map, "instructions")
-      ? field(map, "instructions", at, issues, sources, "", repoPath({ extension: ".md" }))
-      : "";
-    const expertTools = field(map, "tools", at, issues, sources, [], listOf(nonEmptyLine("a tool name")));
-    expertTools.forEach((tool, index) => {
-      if (!Object.hasOwn(tools, tool)) issues.add(`${join(at, "tools")}[${index}]`, `unknown tool "${tool}" (define it under tools)`);
-    });
-    customExperts[name] = { instructions, tools: expertTools };
+  if (Object.hasOwn(top, "budget")) {
+    const map = mapAt(top.budget, "budget", issues, V1_KEYS.budget, "has no value; write monthlyUsd (or remove the key)");
+    if (map) {
+      if (!Object.hasOwn(map, "monthlyUsd")) issues.add("budget.monthlyUsd", "required (US dollars per month, greater than 0)");
+      settings.budget = {
+        monthlyUsd: Object.hasOwn(map, "monthlyUsd") ? field(map, "monthlyUsd", "budget", issues, sources, 0, positiveNumber) : 0,
+        until: field(map, "until", "budget", issues, sources, "monthly", oneOf(ENUMS.budgetUntil)),
+        onExceed: field(map, "onExceed", "budget", issues, sources, "pause", oneOf(ENUMS.onExceed)),
+      };
+    }
+  }
+
+  if (Object.hasOwn(top, "labels")) {
+    const map = mapAt(top.labels, "labels", issues, V1_KEYS.labels, "has no value; map a logical label to a name (or remove the key)");
+    if (map) {
+      settings.labels = {};
+      for (const key of Object.keys(map)) {
+        if (!V1_KEYS.labels.includes(key)) continue;
+        const value = field(map, key, "labels", issues, sources, undefined, labelName);
+        if (value !== undefined) settings.labels[key] = value;
+      }
+    }
+  }
+
+  let runtimeRepository;
+  if (Object.hasOwn(top, "runtime")) {
+    const map = mapAt(top.runtime, "runtime", issues, V1_KEYS.runtime, "has no value; write repository: owner/name (or remove the key)");
+    if (map && Object.hasOwn(map, "repository")) runtimeRepository = field(map, "repository", "runtime", issues, sources, undefined, repositoryName);
+  }
+
+  if (Object.hasOwn(top, "forge")) {
+    const map = mapAt(top.forge, "forge", issues, V1_KEYS.forge, "has no value; write gitlab: { host, componentPath } (or remove the key)");
+    if (map && Object.hasOwn(map, "gitlab")) {
+      const gitlab = mapAt(map.gitlab, "forge.gitlab", issues, V1_KEYS.gitlab, "has no value; write host and componentPath (or remove the key)");
+      if (gitlab) {
+        settings.forge = { gitlab: {} };
+        for (const [key, check] of [["host", gitlabHost], ["componentPath", gitlabProjectPath]]) {
+          if (!Object.hasOwn(gitlab, key)) continue;
+          const value = field(gitlab, key, "forge.gitlab", issues, sources, undefined, check);
+          if (value !== undefined) settings.forge.gitlab[key] = value;
+        }
+      }
+    }
+  }
+
+  if (Object.hasOwn(top, "inbox")) {
+    const map = mapAt(top.inbox, "inbox", issues, V1_KEYS.inbox, "has no value; write mention (or remove the key)");
+    if (map) settings.inbox = { mention: field(map, "mention", "inbox", issues, sources, [], listOf(mention)) };
+  }
+
+  if (Object.hasOwn(top, "trust")) {
+    const map = mapAt(top.trust, "trust", issues, V1_KEYS.trust, "has no value; write autoPromote: false (or remove the key)");
+    if (map) {
+      settings.trust = {
+        autoPromote: field(map, "autoPromote", "trust", issues, sources, false, (value, path, sink) => {
+          if (value === false) return false;
+          sink.add(path, typeof value === "boolean" ? "must be false: Mordecai never moves itself to a higher trust level; the owner does" : "expected false");
+          return undefined;
+        }),
+      };
+    }
   }
 
   // Modules.
   const modulesMap = Object.hasOwn(top, "modules")
     ? mapAt(top.modules, "modules", issues, V1_KEYS.modules, "has no value; write {} for no modules (or remove the key)") ?? {}
     : {};
-  const base = defaults.modules;
   const moduleMap = (name) => {
     const at = join("modules", name);
     const present = Object.hasOwn(modulesMap, name);
@@ -527,32 +665,69 @@ function compile(raw, defaults) {
       `has no value; write {} to enable ${name} with the release defaults, or remove the key to disable it`);
     return { enabled: true, map, at };
   };
-
-  const review = moduleMap("pullRequestReview");
-  const pullRequestReview = {
-    enabled: review.enabled,
-    skills: field(review.map, "skills", review.at, issues, sources, base.pullRequestReview.skills, listOf(repoPath())),
+  const nested = (module, key, allowed) => {
+    const at = join(module.at, key);
+    const map = optionalMap(module.map, key, module.at, issues, allowed);
+    return { map, at };
   };
 
-  const daily = moduleMap("dailyReview");
-  const knownExperts = new Set([...BUILTIN_EXPERTS, ...Object.keys(customExperts)]);
-  const expertName = (value, path, sink) => {
-    if (typeof value !== "string" || !/^[a-z][a-z-]+$/.test(value)) {
-      sink.add(path, "invalid expert name (lowercase letters and hyphens)");
-      return undefined;
-    }
-    if (!knownExperts.has(value)) {
-      sink.add(path, `unknown expert "${value}" (built-in: ${BUILTIN_EXPERTS.join(", ")}; or define it under experts)`);
-      return undefined;
-    }
-    return value;
+  const reviewModule = moduleMap("review");
+  const reviewSkip = nested(reviewModule, "skip", V1_KEYS.skip);
+  const reviewLimits = nested(reviewModule, "limits", V1_KEYS.reviewLimits);
+  const review = {
+    enabled: reviewModule.enabled,
+    publish: field(reviewModule.map, "publish", reviewModule.at, issues, sources, base.review.publish, oneOf(ENUMS.reviewPublish)),
+    comment: field(reviewModule.map, "comment", reviewModule.at, issues, sources, base.review.comment, oneOf(ENUMS.reviewComment)),
+    check: field(reviewModule.map, "check", reviewModule.at, issues, sources, base.review.check,
+      nonEmptyLine("none, neutral or the name of a check context", { max: 100 })),
+    include: field(reviewModule.map, "include", reviewModule.at, issues, sources, base.review.include, listOf(pathGlob)),
+    exclude: field(reviewModule.map, "exclude", reviewModule.at, issues, sources, base.review.exclude, listOf(pathGlob)),
+    skip: {
+      drafts: field(reviewSkip.map, "drafts", reviewSkip.at, issues, sources, base.review.skip.drafts, bool),
+      authors: field(reviewSkip.map, "authors", reviewSkip.at, issues, sources, base.review.skip.authors, listOf(authorLogin)),
+      labels: field(reviewSkip.map, "labels", reviewSkip.at, issues, sources, base.review.skip.labels, listOf(labelName)),
+    },
+    trigger: field(reviewModule.map, "trigger", reviewModule.at, issues, sources, base.review.trigger, listOf(reviewTrigger, { min: 1 })),
+    catchUp: field(reviewModule.map, "catchUp", reviewModule.at, issues, sources, base.review.catchUp, catchUp),
+    minSeverity: field(reviewModule.map, "minSeverity", reviewModule.at, issues, sources, base.review.minSeverity, oneOf(ENUMS.severity)),
+    maxFindings: field(reviewModule.map, "maxFindings", reviewModule.at, issues, sources, base.review.maxFindings, integer(1)),
+    language: field(reviewModule.map, "language", reviewModule.at, issues, sources, base.review.language, language),
+    limits: {
+      reviewsPerDay: field(reviewLimits.map, "reviewsPerDay", reviewLimits.at, issues, sources, base.review.limits.reviewsPerDay, integer(1)),
+      maxDiffLines: field(reviewLimits.map, "maxDiffLines", reviewLimits.at, issues, sources, base.review.limits.maxDiffLines, integer(1)),
+    },
+    experts: field(reviewModule.map, "experts", reviewModule.at, issues, sources, base.review.experts, listOf(expertName)),
   };
-  const dailyReview = {
-    enabled: daily.enabled,
-    schedule: field(daily.map, "schedule", daily.at, issues, sources, base.dailyReview.schedule, cron),
-    timezone: field(daily.map, "timezone", daily.at, issues, sources, base.dailyReview.timezone, timezone),
-    experts: field(daily.map, "experts", daily.at, issues, sources, base.dailyReview.experts, listOf(expertName, { min: 1 })),
-    publish: field(daily.map, "publish", daily.at, issues, sources, base.dailyReview.publish, oneOf(ENUMS.publish)),
+
+  const bots = moduleMap("botPullRequests");
+  const botPullRequests = {
+    enabled: bots.enabled,
+    authors: field(bots.map, "authors", bots.at, issues, sources, base.botPullRequests.authors, listOf(authorLogin, { min: 1 })),
+    action: field(bots.map, "action", bots.at, issues, sources, base.botPullRequests.action, oneOf(ENUMS.botAction)),
+  };
+
+  const scheduled = moduleMap("scheduledReview");
+  const scheduledSink = nested(scheduled, "sink", V1_KEYS.sink);
+  const scheduledLimits = nested(scheduled, "limits", V1_KEYS.scheduledLimits);
+  const scheduledReview = {
+    enabled: scheduled.enabled,
+    schedule: field(scheduled.map, "schedule", scheduled.at, issues, sources, base.scheduledReview.schedule, cron),
+    timezone: field(scheduled.map, "timezone", scheduled.at, issues, sources, base.scheduledReview.timezone, timezone),
+    experts: field(scheduled.map, "experts", scheduled.at, issues, sources, base.scheduledReview.experts, listOf(expertName, { min: 1 })),
+    publish: field(scheduled.map, "publish", scheduled.at, issues, sources, base.scheduledReview.publish, oneOf(ENUMS.scheduledPublish)),
+    sink: { webhook: field(scheduledSink.map, "webhook", scheduledSink.at, issues, sources, base.scheduledReview.sink.webhook, httpsUrl) },
+    limits: { maxFindings: field(scheduledLimits.map, "maxFindings", scheduledLimits.at, issues, sources, base.scheduledReview.limits.maxFindings, integer(1)) },
+    pauseWhenNoiseAbove: field(scheduled.map, "pauseWhenNoiseAbove", scheduled.at, issues, sources, base.scheduledReview.pauseWhenNoiseAbove, fraction),
+  };
+  if (scheduledReview.enabled) {
+    const webhook = scheduledReview.publish === "webhook";
+    if (webhook && scheduledReview.sink.webhook === null) issues.add(join(scheduled.at, "sink.webhook"), "required when publish is webhook (the URL that receives the findings)");
+  }
+
+  const triageModule = moduleMap("triage");
+  const triage = {
+    enabled: triageModule.enabled,
+    mode: field(triageModule.map, "mode", triageModule.at, issues, sources, base.triage.mode, oneOf(ENUMS.triageMode)),
   };
 
   const deliveryModule = moduleMap("delivery");
@@ -567,14 +742,21 @@ function compile(raw, defaults) {
   }
   const delivery = {
     enabled: deliveryModule.enabled,
-    intake: field(deliveryModule.map, "intake", deliveryModule.at, issues, sources, base.delivery.intake, oneOf(ENUMS.intake)),
-    merge: field(deliveryModule.map, "merge", deliveryModule.at, issues, sources, base.delivery.merge, oneOf(ENUMS.merge)),
+    pilot: field(deliveryModule.map, "pilot", deliveryModule.at, issues, sources, base.delivery.pilot, bool),
+    repair: field(deliveryModule.map, "repair", deliveryModule.at, issues, sources, base.delivery.repair, bool),
     conflicts: field(deliveryModule.map, "conflicts", deliveryModule.at, issues, sources, base.delivery.conflicts, oneOf(ENUMS.conflicts)),
     requiredChecks: field(checksMap, "required", join(deliveryModule.at, "checks"), issues, sources, base.delivery.checks.required,
       listOf(nonEmptyLine("a check name"))),
     limits: deliveryLimits,
     generatedPaths: field(deliveryModule.map, "generatedPaths", deliveryModule.at, issues, sources, base.delivery.generatedPaths, listOf(repoPath())),
     oneWayPaths: field(deliveryModule.map, "oneWayPaths", deliveryModule.at, issues, sources, base.delivery.oneWayPaths, listOf(pathGlob)),
+    reportFactoryDefects: field(deliveryModule.map, "reportFactoryDefects", deliveryModule.at, issues, sources, base.delivery.reportFactoryDefects, bool),
+  };
+
+  const mergeModule = moduleMap("merge");
+  const merge = {
+    enabled: mergeModule.enabled,
+    scope: field(mergeModule.map, "scope", mergeModule.at, issues, sources, base.merge.scope, oneOf(ENUMS.mergeScope)),
   };
 
   const ops = moduleMap("operations");
@@ -590,12 +772,19 @@ function compile(raw, defaults) {
     issues.add("modules.operations.url", "required when operations is enabled (the public health URL)");
   }
 
-  const modules = { pullRequestReview, dailyReview, delivery, operations };
+  const modules = { review, botPullRequests, scheduledReview, triage, delivery, merge, operations };
   // Delivery's merge gate is the Reviewer's signed verdict, so delivery always
   // runs pull request review. Record it so `explain` says so.
-  if (delivery.enabled && !pullRequestReview.enabled) {
-    pullRequestReview.enabled = true;
-    pullRequestReview.impliedBy = "delivery";
+  if (delivery.enabled && !review.enabled) {
+    review.enabled = true;
+    review.impliedBy = "delivery";
+  }
+  // The dependencies that are real: merging needs review. Nothing else is required of another module.
+  if (merge.enabled && !review.enabled) {
+    issues.add("modules.merge", "merging needs review: add `review: {}` under modules (delivery also runs review)");
+  }
+  if (botPullRequests.enabled && botPullRequests.action === "merge-when-green" && !merge.enabled) {
+    issues.add("modules.botPullRequests.action", "merge-when-green needs modules.merge (add `merge: {}`)");
   }
 
   // Overrides.
@@ -608,20 +797,15 @@ function compile(raw, defaults) {
       issues.add(at, `unknown role (known: ${ROLE_NAMES.join(", ")})`);
       continue;
     }
-    const map = mapAt(entry, at, issues, V1_KEYS.role);
+    const map = mapAt(entry, at, issues);
     if (!map) continue;
-    const parsed = {};
-    if (Object.hasOwn(map, "model")) {
-      parsed.model = field(map, "model", at, issues, sources, undefined, (value, path, sink) => {
-        try {
-          parseModelChain([value]);
-          return value;
-        } catch {
-          sink.add(path, "expected provider/model");
-          return undefined;
-        }
-      });
+    for (const key of Object.keys(map)) {
+      if (V1_KEYS.role.includes(key)) continue;
+      issues.add(join(at, key), Object.hasOwn(REMOVED_ROLE, key)
+        ? REMOVED_ROLE[key]
+        : `unknown key (allowed: ${V1_KEYS.role.join(", ")})${didYouMean(key, V1_KEYS.role)}`);
     }
+    const parsed = {};
     if (Object.hasOwn(map, "permissions")) {
       const permissionsAt = join(at, "permissions");
       const permissions = mapAt(map.permissions, permissionsAt, issues) ?? {};
@@ -653,7 +837,7 @@ function compile(raw, defaults) {
   }
 
   const runtime = clone(defaults.runtime);
-  const runtimeMap = optionalMap(overridesMap, "runtime", "overrides", issues, V1_KEYS.runtime);
+  const runtimeMap = optionalMap(overridesMap, "runtime", "overrides", issues, V1_KEYS.overridesRuntime);
   const semver = (value, path, sink) => {
     if (typeof value === "string" && /^\d+\.\d+\.\d+$/.test(value)) return value;
     sink.add(path, "expected a pinned version such as 2.4.5");
@@ -687,6 +871,7 @@ function compile(raw, defaults) {
       });
     }
   }
+  if (runtimeRepository !== undefined) runtime.repository = runtimeRepository;
 
   // Roles: derived from the modules, then the owner's explicit overrides.
   const derived = modulePermissions(modules, defaults);
@@ -719,15 +904,15 @@ function compile(raw, defaults) {
         permissions[scope] = level;
       }
     }
-    roles[role] = { permissions, ...(overrides.model === undefined ? {} : { model: overrides.model }) };
+    roles[role] = { permissions };
   }
 
   const limits = { ...deliveryLimits, ...limitOverrides };
   // The runtime lens list holds only experts that exist as agents: a custom expert is validated, not executed in this
-  // release, so it stays out until custom experts run (modules.dailyReview.experts keeps what the file says).
+  // release (#159), so it stays out until custom experts run (modules.scheduledReview.experts keeps what the file says).
   const experts = {
     orchestratorPrompt: defaults.experts.orchestratorPrompt,
-    lenses: dailyReview.enabled ? dailyReview.experts.filter((name) => BUILTIN_EXPERTS.includes(name)) : [],
+    lenses: scheduledReview.enabled ? scheduledReview.experts.filter((name) => BUILTIN_EXPERTS.includes(name)) : [],
   };
 
   const config = {
@@ -736,9 +921,9 @@ function compile(raw, defaults) {
     identities: withLegacyLogins(clone(defaults.identities), defaults.identity, legacyLoginList),
     roles,
     autonomy: {
-      triageMode: delivery.intake,
-      promoteIssues: delivery.intake === "handle",
-      mergeTwoWayDoors: delivery.merge === "twoWayDoors",
+      triageMode: triage.enabled ? triage.mode : "off",
+      promoteIssues: triage.enabled && triage.mode === "handle",
+      mergeTwoWayDoors: merge.enabled && merge.scope === "twoWayDoors",
       resolveConflicts: delivery.conflicts === "resolve",
     },
     limits,
@@ -746,11 +931,11 @@ function compile(raw, defaults) {
     runtime,
     workspace: { generatedPaths: [...delivery.generatedPaths] },
     delivery: { requiredChecks: [...delivery.requiredChecks], oneWayPaths: [...delivery.oneWayPaths] },
+    feedback: { reportFactoryDefects: delivery.enabled && delivery.reportFactoryDefects === true },
     ...(operations.enabled ? { operations: { url: operations.url, apps: [...operations.apps], recovery: operations.recovery } } : {}),
     ...(owner === undefined ? {} : { owner }),
+    ...settings,
     modules,
-    customExperts,
-    tools,
     sources,
   };
   return { issues: issues.list, config };
@@ -769,9 +954,6 @@ export function validateConfigV1(raw, defaults = RELEASE_DEFAULTS) {
 export function normalizeConfig(raw, defaults = RELEASE_DEFAULTS) {
   if (!isV1(raw)) throw new ConfigV1Error([{ path: "version", message: "expected version: 1" }]);
   const { issues, config } = compile(raw, defaults);
-  if (issues.length) {
-    // A file that has legacy keys next to version: 1 is a conversion, not a list of typos: say how to convert it.
-    throw new ConfigV1Error(legacyKeysOf(raw).length > 0 ? [...issues, { path: "", message: MIGRATE_HINT }] : issues);
-  }
+  if (issues.length) throw new ConfigV1Error(issues);
   return config;
 }

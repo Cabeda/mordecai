@@ -17,7 +17,7 @@ Delivery activation is not yet one command. `mordecai try --module delivery` sto
 
 ## 1. Choose how much Mordecai decides
 
-Delivery defaults are conservative: `intake: off`, `merge: manual`, `conflicts: manual`, one change at a time, three attempts per task, two issues per day.
+Delivery defaults are conservative: no `triage` module (a person applies the ready label), no `merge` module (Mordecai merges nothing), `conflicts: manual`, one change at a time, three attempts per task, two issues per day.
 
 ```yaml
 version: 1
@@ -27,9 +27,9 @@ modules:
       required: ["CI"]   # must match a check your CI reports; added to the built-in checks
 ```
 
-We recommend `version: 1` as the first line of `factory.yaml`. The loader accepts it anywhere. If `factory.yaml` has `modules:` and no `version: 1` line, `sync` refuses with `modules: requires a version: 1 line`. Add the line, then run the command again. An empty `version:` or `version: "0"` is read as the legacy shape.
+`version: 1` must be present; we recommend it as the first line of `factory.yaml`. Without it every command refuses with `factory.yaml needs a \`version: 1\` line`.
 
-Leave `merge: manual`. Mordecai then merges nothing. Set `merge: twoWayDoors` only after you have read [One-way paths](../reference/one-way-paths.md) and agree with that list. Changing a merge setting is an owner decision. `doctor`'s setup check does not block either setting; see [factory.yaml](../reference/factory-yaml.md#legacy-shape).
+Leave out `modules.merge`. Mordecai then merges nothing. Add `merge: { scope: twoWayDoors }` only after you have read [One-way paths](../reference/one-way-paths.md) and agree with that list. Changing a merge setting is an owner decision. `doctor`'s setup check does not block either choice; see [factory.yaml](../reference/factory-yaml.md#modulesmerge).
 
 ## 2. Add delivery
 
@@ -75,7 +75,7 @@ Add the `ready-for-agent` label to the pilot issue. Mordecai now:
 
 If it reaches a limit or needs a decision, it labels the issue `factory:blocked` or `needs-human` and attaches the evidence.
 
-You merge the pull request. With `merge: manual`, nothing else ever merges it.
+You merge the pull request. Without `modules.merge`, nothing else ever merges it.
 
 ## Stop at any time
 

@@ -26,12 +26,15 @@ The full profile of each role, which a module grants in whole or not at all:
 
 | Module | Roles it enables |
 |---|---|
-| `pullRequestReview` | `reviewer` |
-| `dailyReview` | `orchestrator`. With `publish: preview` it holds only `issues: read`, because preview writes nothing. |
-| `delivery` | `implementer`, `repairer`, `integrator`, `reviewer`, `janitor`, `sweeper`. With `merge: twoWayDoors`, also `merger`. |
+| `review` | `reviewer` |
+| `botPullRequests` | none yet (accepted, not yet active, #152) |
+| `scheduledReview` | `orchestrator`. With `publish: summary` (or `webhook`, which publishes only the job summary until #151 lands) it holds only `issues: read`, because a summary writes nothing. |
+| `triage` | `orchestrator`, with `issues: write` and nothing else. |
+| `delivery` | `implementer`, `repairer`, `integrator`, `reviewer`, `janitor`, `sweeper` |
+| `merge` | With `scope: twoWayDoors`, `merger`. `scope: bots` asks for no merge authority until it has a runtime (#152). |
 | `operations` | `operator` |
 
-`delivery` also enables `reviewer`, because the delivery gate is the signed review and `checks: write` is a reviewer permission.
+`delivery` also enables `reviewer`, because the delivery gate is the signed review and `checks: write` is a reviewer permission. `merge` needs `review` or `delivery`, so it never adds the reviewer by itself.
 
 ## What the App needs
 
@@ -39,14 +42,15 @@ The union of the roles of the enabled modules. `mordecai init` requests exactly 
 
 | Modules enabled | Contents | Pull requests | Issues | Checks | Actions |
 |---|---|---|---|---|---|
-| `pullRequestReview` | read | write | read | write | none |
-| `dailyReview` with `publish: preview` | none | none | read | none | none |
-| `dailyReview` with `publish: digest` or `issue` | none | none | write | none | none |
-| `delivery` (either `merge` value) | write | write | write | write | read |
+| `review` | read | write | read | write | none |
+| `scheduledReview` with `publish: summary` | none | none | read | none | none |
+| `scheduledReview` with `publish: digest` or `issues` | none | none | write | none | none |
+| `triage` | none | none | write | none | none |
+| `delivery` | write | write | write | write | read |
 | `operations` | none | none | write | none | read |
-| All four | write | write | write | write | read |
+| All of them | write | write | write | write | read |
 
-`merge: twoWayDoors` adds the `merger` role, but its permissions are already inside the `delivery` union. The App needs nothing extra.
+`merge` with `scope: twoWayDoors` adds the `merger` role (`contents: write`, `pull_requests: write`, `issues: read`). With `delivery` enabled those are already inside the `delivery` union. With `review` and `merge` alone the App needs `contents: write` for it.
 
 The App must never hold `administration` or `workflows`. `init` and `doctor` reject an App that has either. `factory.yaml` can never grant `administration`, `workflows` or `secrets` to a role.
 
@@ -58,12 +62,8 @@ The generated `mordecai.yml` sets each job's `permissions` for the `GITHUB_TOKEN
 
 Add `overrides.roles.<role>.permissions` to `factory.yaml`. You can lower any scope. You can also add a scope that the release profile lacks, such as `discussions: write`, if it is on this allowlist: `contents`, `pull_requests`, `issues`, `checks`, `actions`, `discussions` or `statuses`.
 
-Version 1 files and conversion refuse any other scope. A legacy file is read as written. For a legacy file with another scope, `mordecai explain` and `doctor` warn `roles.<r>.permissions.<scope>: version 1 and conversion refuse this scope; Mordecai will still request it for this legacy file`.
+Any other scope is refused with its key path.
 
 GitHub only issues permissions the App holds. A role whose module is off can be granted up to its release profile. See [`factory.yaml`](factory-yaml.md#overrides) for the full rules.
 
-The `dailyReview` row above describes what `publish: preview` derives. An explicit override grant is your decision. `mordecai explain` shows it as `enabled by overrides (<scopes>)`.
-
-## Legacy installs
-
-A legacy `factory.yaml` lists role permissions explicitly. Mordecai uses them as written. The token action treats the role permissions as a ceiling, so a smaller set is always safe.
+The `scheduledReview` row above describes what `publish: summary` derives. An explicit override grant is your decision. `mordecai explain` shows it as `enabled by overrides (<scopes>)`.

@@ -22,7 +22,7 @@ export function validateConfig(raw: unknown): FactoryConfigV1 {
   if (!isV1(raw)) {
     throw new ConfigError([{
       path: "version",
-      message: "expected `version: 1`; a file without it is the legacy shape, which this command does not validate",
+      message: "expected `version: 1`",
     }]);
   }
   const issues: ConfigIssue[] = validateConfigV1(raw);

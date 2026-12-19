@@ -2,13 +2,13 @@
  * `mordecai try`: see Mordecai work on your repository, right after the
  * adoption pull request from `mordecai init` is merged.
  *
- *   mordecai try [--module pullRequestReview|dailyReview|delivery] [--repo OWNER/REPO]
+ *   mordecai try [--module review|scheduledReview|delivery] [--repo OWNER/REPO]
  *                [--pr N] [--issue N] [--setup-run ID] [--yes]
  *
  * Refuses until the generated workflow is on the default branch. Asks before
  * it sets FACTORY_PAUSED=false (or takes --yes). Then, per module:
- *   pullRequestReview  dispatch a review of one open pull request and link the run
- *   dailyReview        dispatch the daily review in preview mode (no GitHub writes)
+ *   review             dispatch a review of one open pull request and link the run
+ *   scheduledReview    dispatch the scheduled review in preview mode (no GitHub writes)
  *   delivery           pick one issue and run the existing pilot activation
  *
  * `io` replaces output, prompts, sleeping, the clock (`now`) and the activation flow for tests;
@@ -28,13 +28,13 @@ import { ADOPTION_BRANCH, DetectionError, INIT_MODULES, ValueError, detectReposi
 const WORKFLOW_FILE = GITHUB_WORKFLOW_PATH.split("/").at(-1);
 /** Where the runs of the generated workflow are listed, for a dispatch whose run could not be found. */
 const workflowUrl = (repo) => `https://github.com/${repo}/actions/workflows/${WORKFLOW_FILE}`;
-const JOBS = { pullRequestReview: "pull-request-review", dailyReview: "daily-review" };
+const JOBS = { review: "pull-request-review", scheduledReview: "daily-review" };
 
 const USAGE = `Usage: mordecai try [options]
 
-  --module NAME      pullRequestReview, dailyReview or delivery (default: the first enabled)
+  --module NAME      review, scheduledReview or delivery (default: the first enabled)
   --repo OWNER/REPO  default: the repository \`gh repo view\` reports
-  --pr N             pullRequestReview: the open pull request to review
+  --pr N             review: the open pull request to review
   --issue N          delivery: the pilot issue (an open issue without the ready label)
   --setup-run ID     delivery: the successful factory setup run (see \`mordecai setup\`)
   --yes              do not ask before setting FACTORY_PAUSED=false
@@ -139,7 +139,7 @@ async function dispatch({ repo, job, inputs, io }) {
 const defaultModule = (modules) => INIT_MODULES.find((name) => modules[name].enabled && !modules[name].impliedBy) ?? INIT_MODULES.find((name) => modules[name].enabled);
 
 /**
- * The command that starts adoption again, as it must be typed: the first module factory.yaml enables (else pullRequestReview),
+ * The command that starts adoption again, as it must be typed: the first module factory.yaml enables (else review),
  * and the commit the local mordecai.yml pins when there is one (`pin`).
  */
 function initCommand(repo, raw, pin) {
@@ -150,7 +150,7 @@ function initCommand(repo, raw, pin) {
   } catch {
     // An unreadable factory.yaml names no module; the default stands.
   }
-  return `mordecai init --module ${module ?? "pullRequestReview"} --repo ${repo} --sha ${pin ?? "<commit>"} --runtime PATH`;
+  return `mordecai init --module ${module ?? "review"} --repo ${repo} --sha ${pin ?? "<commit>"} --runtime PATH`;
 }
 
 /** @returns {Promise<number>} exit code */
@@ -187,7 +187,7 @@ export async function main(argv, io = {}) {
     }
     // --issue names a delivery pilot; a module that reviews pull requests or runs on a schedule has none.
     if (options.issue !== undefined && module !== "delivery") {
-      throw new ValueError(`--issue is for delivery; ${module} ${module === "pullRequestReview" ? "reviews pull requests (use --pr N)" : "takes no issue"}`);
+      throw new ValueError(`--issue is for delivery; ${module} ${module === "review" ? "reviews pull requests (use --pr N)" : "takes no issue"}`);
     }
     const vars = enrollment.variables(repo);
     const missing = ["FACTORY_APP_ID", "FACTORY_APP_SLUG", "FACTORY_MODEL", "FACTORY_RUNTIME_SHA"].filter((name) => !vars[name]);
@@ -196,7 +196,7 @@ export async function main(argv, io = {}) {
       return 1;
     }
 
-    if (module === "pullRequestReview") {
+    if (module === "review") {
       const prs = JSON.parse(enrollment.gh(["pr", "list", "--repo", repo, "--state", "open", "--limit", "50",
         "--json", "number,title,url,isDraft,isCrossRepository"])).filter((pr) => !pr.isDraft && !pr.isCrossRepository);
       if (options.pr === undefined && prs.length === 0) {
@@ -212,7 +212,7 @@ export async function main(argv, io = {}) {
       return 0;
     }
 
-    if (module === "dailyReview") {
+    if (module === "scheduledReview") {
       if (!await resume({ repo, vars, options, prompter, out, err })) return 1;
       const url = await dispatch({ repo, job: JOBS[module], inputs: [["publish", "preview"]], io });
       out(url ? `Started the daily review in preview mode: ${url}\n` : `Dispatched the daily review in preview mode; follow it at ${workflowUrl(repo)}\n`);

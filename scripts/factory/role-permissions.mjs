@@ -24,12 +24,12 @@ export function permissionExceeds(requested, allowed) {
  * maintainer what to enable.
  */
 export const ROLE_MODULE = Object.freeze({
-  orchestrator: "dailyReview",
+  orchestrator: "scheduledReview",
   implementer: "delivery",
   repairer: "delivery",
   integrator: "delivery",
-  reviewer: "pullRequestReview",
-  merger: "delivery (with merge: twoWayDoors)",
+  reviewer: "review",
+  merger: "merge (with scope: twoWayDoors)",
   janitor: "delivery",
   operator: "operations",
   sweeper: "delivery",

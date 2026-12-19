@@ -130,9 +130,9 @@ the author's work.
 
 ## Backlog triage assessment (advise/handle autonomy levels)
 
-Read `autonomy.triageMode` in `factory.yaml`. When it is `off` (the default), skip this
-section entirely: offering untriaged Issues is a human's call. When it is `advise` or
-`handle`, also assess the untriaged backlog — open Issues with none of `ready-for-agent`,
+Read `modules.triage` in `factory.yaml`. When the key is absent (the default), skip this
+section entirely: offering untriaged Issues is a human's call. When `modules.triage.mode` is
+`advise` or `handle`, also assess the untriaged backlog — open Issues with none of `ready-for-agent`,
 `factory:blocked`, `needs-human`, `ready-for-human`, `wayfinder:*`, `security`,
 `github_actions`, `factory:explored`:
 

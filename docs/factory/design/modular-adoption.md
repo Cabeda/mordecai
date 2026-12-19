@@ -1,5 +1,7 @@
 # Modular adoption: one App, one `factory.yaml`, one generated workflow
 
+> **Superseded in part.** This is the first design draft. Its module names (`pullRequestReview`, `dailyReview`), its `delivery.intake` and `delivery.merge` keys, its `skills`, `tools` and custom-expert map, and its legacy-shape conversion no longer exist. The schema that ships is in [the `factory.yaml` reference](../../reference/factory-yaml.md); the direction is in [the adoption roadmap](../../explanation/roadmap.md).
+
 Status: implemented in part (2026-12-17); see
 [the tickets' implementation status](modular-adoption-tickets.md#implementation-status).
 Owner decisions are listed in [Decisions needed](#decisions-needed).

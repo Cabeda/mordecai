@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const REVIEWER = { contents: "read", pull_requests: "write", issues: "read", checks: "write" };
 
 test("an empty permission set is never requested", () => {
-  assert.throws(() => mintPermissions("merger", undefined, {}), /Role merger has no permissions.*modules\.delivery \(with merge: twoWayDoors\)/);
+  assert.throws(() => mintPermissions("merger", undefined, {}), /Role merger has no permissions.*modules\.merge \(with scope: twoWayDoors\)/);
   assert.throws(() => mintPermissions("implementer", { contents: "read" }, {}), /Role implementer .*Enable modules\.delivery/);
   assert.throws(() => mintPermissions("reviewer", {}, REVIEWER), /no permissions: an empty request means every installation permission/);
   assert.throws(() => mintPermissions("reviewer", [], REVIEWER), /no permissions/);
@@ -33,8 +33,8 @@ test("a request is the role profile or a subset of it", () => {
 test("the module named for each role is the one that grants it permissions", () => {
   const none = Object.fromEntries(MODULE_NAMES.map((name: string) => [name, { enabled: false }]));
   const enable = (module: string) => {
-    const [name, merge] = module === "delivery (with merge: twoWayDoors)" ? ["delivery", "twoWayDoors"] : [module, "manual"];
-    return { ...none, [name]: { enabled: true, merge, publish: "digest" } };
+    const [name, scope] = module === "merge (with scope: twoWayDoors)" ? ["merge", "twoWayDoors"] : [module, "bots"];
+    return { ...none, [name]: { enabled: true, scope, publish: "digest" } };
   };
   const roles = Object.keys(modulePermissions(none));
   assert.deepEqual(Object.keys(ROLE_MODULE).sort(), [...roles].sort());
@@ -94,7 +94,7 @@ async function mint(workspace: string, config: string, env: Record<string, strin
 
 function reviewOnly() {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-token-"));
-  writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\n");
+  writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  review: {}\n");
   return dir;
 }
 

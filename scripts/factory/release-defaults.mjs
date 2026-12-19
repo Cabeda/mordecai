@@ -3,9 +3,8 @@
  *
  * A module written as `{}` means "this table"; every value here is therefore
  * part of the release's behaviour and changes only with a release. The role
- * profiles and the runtime pin are copied from the repository's own
- * factory.yaml, so a v1 file that enables every module resolves to the same
- * authority as the legacy shape — never wider.
+ * profiles and the runtime pin are the ones the repository's own factory.yaml
+ * runs with, so a v1 file that enables every module is never wider.
  *
  * Pure data. The tables are deep-frozen so a caller cannot mutate the release
  * defaults by accident; normalizeConfig clones before it merges.
@@ -14,6 +13,13 @@
 export const BUILTIN_EXPERTS = Object.freeze([
   "ux", "security", "qa", "tester", "devops", "architecture", "sre", "product",
 ]);
+
+/**
+ * The vocabulary the called workflows and `scripts/daily-review/*` use for how a scheduled review publishes, by the
+ * `modules.scheduledReview.publish` value that selects it. `webhook` has no runtime yet (#151): it publishes nothing
+ * beyond the job summary until it does.
+ */
+export const PUBLISH_RUNTIME_MODE = Object.freeze({ summary: "preview", digest: "digest", issues: "issue", webhook: "preview" });
 
 export const ROLE_NAMES = Object.freeze([
   "orchestrator", "implementer", "repairer", "integrator", "reviewer", "merger", "janitor", "operator", "sweeper",
@@ -59,17 +65,43 @@ export const RELEASE_DEFAULTS = deepFreeze({
   limits: { ...DELIVERY_LIMITS },
   workspace: { generatedPaths: [] },
   modules: {
-    pullRequestReview: { skills: [] },
-    dailyReview: { schedule: "17 7 * * *", timezone: "UTC", experts: [...BUILTIN_EXPERTS], publish: "digest" },
+    review: {
+      publish: "summary",
+      comment: "update",
+      check: "none",
+      include: [],
+      exclude: [],
+      skip: { drafts: false, authors: [], labels: [] },
+      trigger: ["opened", "ready_for_review"],
+      catchUp: "off",
+      minSeverity: "low",
+      maxFindings: null,
+      language: "en",
+      limits: { reviewsPerDay: null, maxDiffLines: null },
+      experts: [],
+    },
+    botPullRequests: { authors: ["renovate[bot]", "dependabot[bot]"], action: "review" },
+    scheduledReview: {
+      schedule: "17 7 * * *",
+      timezone: "UTC",
+      experts: ["security", "architecture"],
+      publish: "digest",
+      sink: { webhook: null },
+      limits: { maxFindings: null },
+      pauseWhenNoiseAbove: null,
+    },
+    triage: { mode: "advise" },
     delivery: {
-      intake: "off",
-      merge: "manual",
+      pilot: false,
+      repair: true,
       conflicts: "manual",
       checks: { required: [] },
       limits: { ...DELIVERY_LIMITS },
       generatedPaths: [],
       oneWayPaths: [],
+      reportFactoryDefects: false,
     },
+    merge: { scope: "bots" },
     operations: { url: null, apps: [], recovery: "report" },
   },
 });

@@ -27,15 +27,15 @@ import {
 
 /** docs/factory/design/implementation-contract.md section 2. */
 export const MODULE_FILES = Object.freeze({
-  pullRequestReview: ["factory-reviewer.yml"],
-  dailyReview: ["factory-daily.yml"],
+  review: ["factory-reviewer.yml"],
+  scheduledReview: ["factory-daily.yml"],
   delivery: [
     "factory-issue.yml", "factory-fix-loop.yml", "factory-janitor.yml", "factory-decisions.yml",
     "factory-merge.yml", "factory-automerge.yml", "factory-sweep.yml",
   ],
   operations: ["factory-operations.yml"],
 });
-export const GITLAB_COMPONENT_NAMES = Object.freeze({ pullRequestReview: "pull-request-review", dailyReview: "daily-review" });
+export const GITLAB_COMPONENT_NAMES = Object.freeze({ review: "pull-request-review", scheduledReview: "daily-review" });
 const MODULE_ORDER = Object.keys(MODULE_FILES);
 const RANK = { read: 1, write: 2 };
 /** GITHUB_TOKEN scopes the App profile deliberately does not carry (re-dispatching and cancelling runs). */
@@ -209,7 +209,7 @@ export function checkGithubCaller({ text, modules, root = ROOT, sha = EVAL_SHA }
     for (const event of new Set(events)) {
       if (!real.events.has(event)) routing.push(`${job.id}: if names ${event}, which ${match[2]} does not listen to (it has ${[...real.events].join(", ")})`);
     }
-    const dailyCron = match[2] === "factory-daily.yml" ? modules.dailyReview?.schedule?.trim().split(/\s+/).join(" ") : undefined;
+    const dailyCron = match[2] === "factory-daily.yml" ? modules.scheduledReview?.schedule?.trim().split(/\s+/).join(" ") : undefined;
     for (const cron of crons) {
       if (!real.crons.has(cron) && cron !== dailyCron) routing.push(`${job.id}: if names cron "${cron}", which ${match[2]} does not use`);
     }
@@ -325,19 +325,19 @@ export function checkGitlabCi({ text, modules, sha = EVAL_SHA }) {
     if (name === "pull-request-review" && !(/merge_request_event/.test(rules) && !/schedule|push|web/.test(rules))) {
       ruleProblems.push(`${name}: must run only for merge request events, got ${rules}`);
     }
-    if (name === "daily-review" && !(/\$CI_PIPELINE_SOURCE == "schedule"/.test(rules) && /MORDECAI_SCHEDULE == "dailyReview"/.test(rules) && !/merge_request_event/.test(rules))) {
-      ruleProblems.push(`${name}: must run only from the dailyReview schedule, got ${rules}`);
+    if (name === "daily-review" && !(/\$CI_PIPELINE_SOURCE == "schedule"/.test(rules) && /MORDECAI_SCHEDULE == "scheduledReview"/.test(rules) && !/merge_request_event/.test(rules))) {
+      ruleProblems.push(`${name}: must run only from the scheduledReview schedule, got ${rules}`);
     }
   }
   checks.push(ruleProblems.length === 0 ? pass("rules", "one rule set per module, each routed to its own event") : fail("rules", ruleProblems.join("; ")));
 
-  if (modules.dailyReview?.enabled) {
+  if (modules.scheduledReview?.enabled) {
     const schedules = gitlabSchedules(modules);
-    const cron = modules.dailyReview.schedule.trim().split(/\s+/).join(" ");
+    const cron = modules.scheduledReview.schedule.trim().split(/\s+/).join(" ");
     checks.push(
-      schedules.length === 1 && schedules[0].cron === cron && schedules[0].variable.value === "dailyReview"
-        ? pass("schedule", `${cron} (${schedules[0].timezone}) with MORDECAI_SCHEDULE=dailyReview`)
-        : fail("schedule", `expected one schedule at "${cron}" setting MORDECAI_SCHEDULE=dailyReview, got ${JSON.stringify(schedules)}`),
+      schedules.length === 1 && schedules[0].cron === cron && schedules[0].variable.value === "scheduledReview"
+        ? pass("schedule", `${cron} (${schedules[0].timezone}) with MORDECAI_SCHEDULE=scheduledReview`)
+        : fail("schedule", `expected one schedule at "${cron}" setting MORDECAI_SCHEDULE=scheduledReview, got ${JSON.stringify(schedules)}`),
     );
   }
   checks.push(unsupported("gitlab-ci-schema", "no offline GitLab CI schema validator; E3 runs gitlab-ci-local"));

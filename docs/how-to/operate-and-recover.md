@@ -16,7 +16,7 @@ Only these commands and scripts write `FACTORY_PAUSED`:
 |---|---|
 | `mordecai init` | `true`, when it sets up the repository |
 | `mordecai enroll --apply` | `true`, when the variable is unset |
-| `mordecai try` (`pullRequestReview` and `dailyReview`) | `false`, after you agree |
+| `mordecai try` (`review` and `scheduledReview`) | `false`, after you agree |
 | `mordecai activate`, and `mordecai try --module delivery` with `--setup-run` | `false`, for the pilot issue |
 | `scripts/bootstrap.sh` (legacy install) | `true` |
 | `scripts/factory/setup-wizard.sh` (legacy wizard) | `true` |

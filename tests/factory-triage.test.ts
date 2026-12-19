@@ -13,10 +13,10 @@ const byOwner = (body: string) => ({ author: owner, body });
 const decide = (mode: "off" | "advise" | "handle", labels: string[], comments: Array<{ author: string; body: string }>) =>
   triageAction(mode, { labels: labels.map(name => ({ name })) }, comments, owner, publishers, ready, blocked);
 
-test("triageMode defaults off, maps legacy promoteIssues to handle, rejects junk", () => {
+test("triageMode defaults off and rejects junk", () => {
   assert.equal(triageMode({ autonomy: {} }), "off");
-  assert.equal(triageMode({ autonomy: { promoteIssues: true } }), "handle");
-  assert.equal(triageMode({ autonomy: { promoteIssues: true, triageMode: "advise" } }), "advise");
+  assert.equal(triageMode({ autonomy: { triageMode: "advise" } }), "advise");
+  assert.equal(triageMode({ autonomy: { triageMode: "handle" } }), "handle");
   assert.equal(triageMode({ autonomy: { triageMode: "off" } }), "off");
   assert.throws(() => triageMode({ autonomy: { triageMode: "yolo" } }), /triageMode/);
 });

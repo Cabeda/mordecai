@@ -1,17 +1,16 @@
 /**
  * `mordecai sync [--check] [--dry-run] [--upgrade TAG] [--forge github|gitlab]
- *                [--sha SHA] [--runtime PATH] [--no-verify-pin] [--ci-workflow NAME] [--release-workflow NAME] [--yes]
- *                [--migrate [--apply] [--from TAG|SHA] [--accept-defaults]]`
+ *                [--sha SHA] [--runtime PATH] [--no-verify-pin] [--ci-workflow NAME] [--release-workflow NAME] [--yes]`
  *
  * Regenerates the forge caller from factory.yaml, prints the diff, and writes
  * the file unless --check or --dry-run. Exit codes: 0 ok, 1 drift under
- * --check, 2 usage or generation error (and a --migrate plan with a blocked entry).
+ * --check, 2 usage or generation error.
  *
  * `io` exists so tests run offline: every side effect (config, git, network,
  * output) can be replaced.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, extname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { env as processEnv } from "node:process";
 import { diffStat, unifiedDiff } from "./diff.mjs";
 import {
@@ -28,15 +27,10 @@ import {
   gitlabScheduleCommands,
   gitlabSchedules,
 } from "./generate.mjs";
-import { applyFactoryEnvOverrides, configFileWarnings, configLoadMessage, customExpertWarnings, findConfig, legacyConfigFrom, loadConfig, missingInstructionFiles } from "../config.mjs";
-import { parseSimpleYaml } from "../factory-yaml.mjs";
-import { normalizeConfig } from "../modules.mjs";
-import { RELEASE_DEFAULTS } from "../release-defaults.mjs";
+import { configFileWarnings, configLoadMessage, customExpertWarnings, findConfig, loadConfig } from "../config.mjs";
 import { didYouMean } from "../cli/flags.mjs";
-import { ConversionRefused, classify, convertLegacy, declaredDefaultLogin, equivalenceReport, loginRefusal } from "./convert.mjs";
-import { applyPlan, createGitSource, planMigration, renderApplied, renderPlan } from "./migrate.mjs";
-import { TAG, callableFiles, choosePin, defaultFetch, releaseTagOf, resolveTag } from "./pin.mjs";
-import { COMMIT as SHA, defaultGit } from "./release.mjs";
+import { TAG, callableFiles, choosePin, defaultFetch } from "./pin.mjs";
+import { defaultGit } from "./release.mjs";
 
 const GITHUB_WORKFLOW_DIR = ".github/workflows";
 
@@ -57,16 +51,11 @@ const USAGE = `Usage: mordecai sync [options]
                             With --upgrade TAG, --runtime checks that TAG is this commit; without it the file names no tag
   --ci-workflow NAME        name of your CI workflow, for the delivery heartbeat (repeatable)
   --release-workflow NAME   name of your release workflow, for operations (repeatable)
-  --runtime PATH            a Mordecai checkout: --upgrade and --from tags resolve there (never on the network), and the pin is
+  --runtime PATH            a Mordecai checkout: --upgrade tags resolve there (never on the network), and the pin is
                             checked for workflow_call there; the newest release comes from its tags when it has any
   --no-verify-pin           do not check that the pinned commit accepts workflow_call (a note is printed instead)
   --force                   write mordecai.yml even though copied factory-*.yml workflows exist
   --yes                     write even though modules enabled in the current mordecai.yml are no longer enabled in factory.yaml
-  --migrate                 plan the move from copied factory-*.yml workflows
-    --apply                 with --migrate: write the caller and delete identical copies
-    --from TAG|SHA          with --migrate: the Mordecai ref the copies were taken from (default: compare against the pin)
-    --accept-defaults       with --migrate: accept differences that exist only because the legacy file omits a key that version 1
-                            fills with the release default (the model chain, a limit); the plan lists them
 
 Without a pin in the file, --sha or --upgrade, sync pins the newest vX.Y.Z release that accepts workflow_call
 (it looks through the newest five; if none does, pass --sha).
@@ -75,20 +64,16 @@ Every pin is checked for workflow_call: with --runtime in that checkout, otherwi
 Examples:
   mordecai sync --sha <commit> --runtime PATH
   mordecai sync --check --sha <commit> --runtime PATH
-  mordecai sync --migrate --from vX.Y.Z --sha <commit> --runtime PATH
 `;
 
-const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--migrate", "--apply", "--accept-defaults", "--force", "--yes", "--allow-downgrade", "--no-verify-pin", "--help"]);
-const VALUE_FLAGS = new Set(["--forge", "--upgrade", "--runtime-ref", "--sha", "--runtime", "--from", "--ci-workflow", "--release-workflow"]);
+const BOOLEAN_FLAGS = new Set(["--check", "--dry-run", "--force", "--yes", "--allow-downgrade", "--no-verify-pin", "--help"]);
+const VALUE_FLAGS = new Set(["--forge", "--upgrade", "--runtime-ref", "--sha", "--runtime", "--ci-workflow", "--release-workflow"]);
 
 /** A mistake in the flags themselves (unknown, no value, a bad combination): the message is followed by the usage block. */
 class UsageError extends Error {}
 
 /** A flag with a value that cannot be used (a bad --sha, tag or forge): the message alone says what to fix. */
 class ValueError extends Error {}
-
-/** Flags that are each fine and cannot be used together: the message names them, then points at --help instead of printing the usage block. */
-class CombinationError extends ValueError {}
 
 export function parseArgs(argv) {
   /** @type {Record<string, any>} */
@@ -121,16 +106,8 @@ export function parseArgs(argv) {
     if (!/^[0-9a-f]{40}$/i.test(options.sha)) throw new ValueError("--sha must be a full 40-character commit SHA");
     options.sha = options.sha.toLowerCase();
   }
-  if (options.from !== undefined && /^[0-9a-f]{40}$/i.test(options.from)) options.from = options.from.toLowerCase();
   if (options.upgrade !== undefined && !TAG.test(options.upgrade)) throw new ValueError(`--upgrade is not a valid tag: ${options.upgrade}`);
-  if (options.acceptDefaults && !options.migrate) throw new UsageError("--accept-defaults only applies with --migrate");
-  if (options.apply && !options.migrate) {
-    throw new UsageError("--apply only exists with --migrate. GitLab pipeline schedules are not created by sync; run the printed glab commands yourself.");
-  }
-  if (options.from && !options.migrate) throw new UsageError("--from only applies with --migrate");
   if (options.allowDowngrade && options.upgrade === undefined && options.sha === undefined) throw new UsageError("--allow-downgrade only applies with --upgrade or --sha");
-  if (options.check && options.migrate) throw new UsageError("--check cannot be combined with --migrate");
-  if (options.upgrade !== undefined && options.migrate) throw new CombinationError("--upgrade cannot be combined with --migrate");
   return options;
 }
 
@@ -167,89 +144,26 @@ function detectForge(git, cwd) {
 }
 
 /**
- * A legacy factory.yaml (or factory.json) as the version 1 file it converts to, and what the conversion needs the plan to say.
- * `modules` are the converted file's: the caller is generated for what the file will be after --apply.
- * A file that cannot be converted still gets the modules its legacy keys imply, so a pin can be chosen and the plan printed.
- * Both sides are loaded under `env` (the process environment): the bot login and every FACTORY_* override must agree.
- */
-function convertConfiguration({ file, text, raw, env, acceptDefaults }) {
-  let converted;
-  const refused = (refusal, hint) => {
-    const { modules } = legacyConfigFrom(raw, {});
-    return { modules, conversion: { file, notes: [], action: "refused", refusal, ...(hint ? { hint } : {}) } };
-  };
-  try {
-    converted = convertLegacy(raw);
-  } catch (error) {
-    if (!(error instanceof ConversionRefused)) throw error;
-    return refused(error.issues.map((issue) => `${issue.path}: ${issue.message}`), error.hint);
-  }
-  const config = applyFactoryEnvOverrides(normalizeConfig(parseSimpleYaml(converted.yaml)), env);
-  const login = loginRefusal(raw, config);
-  if (login !== null) return refused([login]);
-  // FACTORY_APP_SLUG replaces the login of the identity the file names; a file that declares none has nothing to replace.
-  const identity = typeof raw?.identity === "string" ? raw.identity : "master";
-  if (String(env.FACTORY_APP_SLUG ?? "").trim() !== "" && !(raw?.identities && typeof raw.identities === "object" && identity in raw.identities)) {
-    return refused([`identities.${identity} is not declared; version 1 takes the login from FACTORY_APP_SLUG. Declare the identity the file names, then run again`]);
-  }
-  const legacy = legacyConfigFrom(raw, env);
-  const { differences, defaults } = equivalenceReport(legacy, config);
-  const warnings = [...converted.warnings];
-  if (extname(file) !== ".json" && /^\s*#|\s#/m.test(text)) warnings.push("comments are not carried over; git history keeps them");
-  return {
-    modules: config.modules,
-    conversion: {
-      file, notes: [], action: "convert", yaml: converted.yaml, warnings,
-      // The bot login the legacy file declares: version 1 takes it from FACTORY_APP_SLUG, which the repository must keep setting.
-      declaredLogin: declaredDefaultLogin(raw),
-      // Defaults the release fills in for keys the legacy file omits are differences until --accept-defaults says otherwise.
-      differences: acceptDefaults ? differences : [...differences, ...defaults],
-      defaults, acceptedDefaults: acceptDefaults ? defaults : [],
-      text: extname(file) === ".json" ? `${JSON.stringify(parseSimpleYaml(converted.yaml), null, 2)}\n` : converted.yaml,
-    },
-  };
-}
-
-/**
  * Never falls back to the Mordecai checkout's own factory.yaml: a missing file is an error.
- * `migrate` reads a legacy-shaped file that has `modules:` as the version 1 file it was meant to be, and converts a
- * legacy file (one the plan then writes as version 1). A test that supplies its own `io.loadConfig` converts nothing.
+ * Returns the `modules` view the generators read and the runtime repository the file names, if any.
  */
-async function loadModules(io, cwd, err, { migrate = false, acceptDefaults = false } = {}) {
+async function loadModules(io, cwd, err) {
   const env = io.env ?? processEnv;
-  if (migrate && !io.loadConfig) {
-    const found = findConfig(undefined, env, { cwdOnly: true, cwd });
-    let text;
-    let raw;
-    try {
-      text = readFileSync(found, "utf8");
-      raw = extname(found).toLowerCase() === ".json" ? JSON.parse(text) : parseSimpleYaml(text);
-    } catch (error) {
-      throw new Error(configLoadMessage(found, error));
-    }
-    if (["legacy", "mixed"].includes(classify(raw))) return convertConfiguration({ file: found, text, raw, env, acceptDefaults });
-  }
   const load = io.loadConfig ?? ((dir) => {
     const found = findConfig(undefined, env, { cwdOnly: true, cwd: dir });
     try {
-      return loadConfig(found, env, { convertModulesWithoutVersion: migrate });
+      return loadConfig(found, env);
     } catch (error) {
       throw new Error(configLoadMessage(found, error));
     }
   });
-  const config = load(cwd, { migrate });
+  const config = load(cwd);
   if (!config?.modules) throw new Error("factory.yaml did not produce config.modules; update Mordecai (config loader without module support)");
-  const missing = missingInstructionFiles(config, cwd);
-  if (missing.length > 0) throw new Error(missing.join("\n"));
   for (const message of customExpertWarnings(config)) err(`warning: ${message}\n`);
   if (!io.loadConfig) {
     for (const message of configFileWarnings(findConfig(undefined, env, { cwdOnly: true, cwd }))) err(`warning: ${message}\n`);
   }
-  const versionless = (config.conversion ?? []).length > 0;
-  return {
-    modules: config.modules,
-    conversion: versionless ? { file: config.configFile, notes: config.conversion, action: "add-version" } : null,
-  };
+  return { modules: config.modules, runtimeRepository: config.runtime?.repository };
 }
 
 /**
@@ -283,38 +197,14 @@ function copiedWorkflows(cwd, modules) {
 const listOf = (names) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]);
 
 /**
- * The refusal for copied workflows of enabled modules. Where a source for the compared commit is at hand
- * (`io.migrateSource`, or --runtime with the commit the file or --sha pins), a copy that differs from it is named as
- * differing from the pin. A plain sync has no --from, so it never says "modified copy": the copy may be an older release's.
- * Anywhere else a copy is not known to differ.
+ * The refusal for copied workflows of enabled modules: they would run next to mordecai.yml. Delete them, or say
+ * (--force) that they are meant to stay.
  */
-async function duplicateMessage({ copies, cwd, options, io, existing, repository }) {
-  const sha = options.sha ?? existing.sha;
-  const source = io.migrateSource ?? (options.runtime && sha && SHA.test(sha) ? createGitSource({ runtime: options.runtime, repository, sha, run: io.run }) : null);
-  const modified = [];
-  try {
-    for (const file of source ? copies.duplicates : []) {
-      let upstream = null;
-      try {
-        upstream = await source.read(file);
-      } catch {
-        // A commit the checkout does not have says nothing about the copy.
-      }
-      if (upstream !== null && upstream !== readFileSync(join(cwd, ".github/workflows", file), "utf8")) modified.push(file);
-    }
-  } finally {
-    source?.dispose?.();
-  }
-  const rest = copies.duplicates.filter((file) => !modified.includes(file));
+function duplicateMessage({ copies }) {
   const owning = new Set(copies.duplicates.map((file) => copies.owners.get(file)));
   const twice = listOf(Object.keys(MODULE_WORKFLOWS).filter((module) => owning.has(module)));
-  const lead = `Found copied Mordecai workflows (${copies.duplicates.join(", ")}). Writing mordecai.yml next to them would run ${twice} twice.`;
-  if (modified.length === 0) return `${lead} Run \`mordecai sync --migrate\` to replace them, or pass --force.`;
-  return [lead,
-    // No --from is known in a plain sync: a copy that differs from the pin may be an older release's copy as well as an edited one.
-    ...modified.map((file) => `${file} differs from the pinned commit ${sha}; if it came from a release, run mordecai sync --migrate --from TAG. If you changed it, move your change into factory.yaml, then delete the copy (git rm ${GITHUB_WORKFLOW_DIR}/${file}), or disable the module.`),
-    ...(rest.length > 0 ? [`Run \`mordecai sync --migrate\` to replace ${rest.join(", ")}.`] : []),
-    "Or pass --force."].join(" ");
+  return `Found copied Mordecai workflows (${copies.duplicates.join(", ")}). Writing mordecai.yml next to them would run ${twice} twice. ` +
+    `Delete the copies (${copies.duplicates.map((file) => `git rm ${GITHUB_WORKFLOW_DIR}/${file}`).join("; ")}), then run \`mordecai sync\` again, or pass --force to keep them.`;
 }
 
 function readIfExists(path) {
@@ -334,15 +224,15 @@ export async function main(argv, io = {}) {
       return 0;
     }
     const forge = options.forge ?? detectForge(git, cwd);
-    if (options.migrate && forge !== "github") throw new CombinationError("--migrate only applies to GitHub workflows");
-    const { modules, conversion } = await loadModules(io, cwd, err, { migrate: options.migrate === true, acceptDefaults: options.acceptDefaults === true });
+    const { modules, runtimeRepository } = await loadModules(io, cwd, err);
     const path = forge === "github" ? GITHUB_WORKFLOW_PATH : GITLAB_CI_PATH;
     const file = join(cwd, path);
     const current = readIfExists(file);
     const existing = readExisting(current, forge);
-    const repository = existing.repository ?? DEFAULT_REPOSITORY;
+    // `runtime.repository` names a mirror of the runtime repository; otherwise the file's own pin, else the canonical one.
+    const repository = runtimeRepository ?? existing.repository ?? DEFAULT_REPOSITORY;
     let duplicates = [];
-    if (forge === "github" && !options.migrate) {
+    if (forge === "github") {
       const copies = copiedWorkflows(cwd, modules);
       duplicates = copies.duplicates;
       // A copy of a module factory.yaml does not enable is not a duplicate: it is the only thing running that module.
@@ -350,7 +240,7 @@ export async function main(argv, io = {}) {
         err(`note: ${files.join(", ")} still ${files.length === 1 ? "runs" : "run"} on ${files.length === 1 ? "its" : "their"} own triggers (module ${module} is not enabled)\n`);
       }
       if (copies.duplicates.length > 0 && !options.force) {
-        const message = await duplicateMessage({ copies, cwd, options, io, existing, repository });
+        const message = duplicateMessage({ copies });
         if (!options.check && !options.dryRun) throw new Error(message);
         err(`warning: ${message}\n`);
       }
@@ -367,21 +257,15 @@ export async function main(argv, io = {}) {
 
     let text = null;
     if (forge === "github") {
-      try {
-        const report = githubWorkflowReport(modules, {
-          repository: pin.repository,
-          sha: pin.sha,
-          tag: pin.tag,
-          ci: options.ci.length > 0 ? options.ci : (existing.ci ?? DEFAULT_CI_WORKFLOWS),
-          release: options.release.length > 0 ? options.release : (existing.release ?? DEFAULT_RELEASE_WORKFLOWS),
-        });
-        text = report.text;
-        for (const note of report.notes) err(`note: ${note}\n`);
-      } catch (error) {
-        // A file that cannot be converted is blocked: the plan says so (what version 1 cannot say comes first)
-        // instead of the generator's complaint about modules it could not read.
-        if (!(options.migrate && conversion?.action === "refused")) throw error;
-      }
+      const report = githubWorkflowReport(modules, {
+        repository,
+        sha: pin.sha,
+        tag: pin.tag,
+        ci: options.ci.length > 0 ? options.ci : (existing.ci ?? DEFAULT_CI_WORKFLOWS),
+        release: options.release.length > 0 ? options.release : (existing.release ?? DEFAULT_RELEASE_WORKFLOWS),
+      });
+      text = report.text;
+      for (const note of report.notes) err(`note: ${note}\n`);
     } else {
       text = gitlabCi(modules, {
         project: pin.project ?? DEFAULT_GITLAB_PROJECT,
@@ -394,22 +278,20 @@ export async function main(argv, io = {}) {
     // A module the file enables today but factory.yaml no longer does would be
     // dropped silently by the write. Say so; writing needs --yes.
     const nowEnabled = text?.match(/^# Modules: (.+)$/m)?.[1].split(",").map((name) => name.trim()) ?? [];
-    const removed = text === null ? [] : (existing.modules ?? []).filter((name) => !nowEnabled.includes(name));
+    // A name the file lists that is no module today (an older release's name for one) is not a module this sync removes.
+    const removed = text === null ? [] : (existing.modules ?? []).filter((name) => name in MODULE_WORKFLOWS && !nowEnabled.includes(name));
     for (const name of removed) {
       err(`warning: ${name} is enabled in ${path} but not in factory.yaml; this sync removes it\n`);
     }
     // Preview and check runs say the same thing a write would: the removal is refused until --yes.
     // --check and --dry-run still show the diff, so the refusal can be judged.
-    const refuses = options.check || options.dryRun || !options.migrate || options.apply === true;
-    if (removed.length > 0 && refuses && !options.yes) {
-      if ((options.check || options.dryRun) && !options.migrate) {
+    if (removed.length > 0 && !options.yes) {
+      if (options.check || options.dryRun) {
         const preview = unifiedDiff(current ?? "", text, { oldLabel: current === null ? "/dev/null" : `a/${path}`, newLabel: `b/${path}` });
         if (preview) out(preview);
       }
       throw new Error(`nothing was written. Pass --yes to remove ${removed.join(", ")}, or enable ${removed.length === 1 ? "it" : "them"} in factory.yaml.`);
     }
-
-    if (options.migrate) return await migrate({ options, io, cwd, out, git, modules, pin, conversion, generated: { path, text } });
 
     const diff = unifiedDiff(current ?? "", text, { oldLabel: current === null ? "/dev/null" : `a/${path}`, newLabel: `b/${path}` });
     let code = 0;
@@ -447,7 +329,6 @@ export async function main(argv, io = {}) {
   } catch (error) {
     err(`mordecai sync: ${error instanceof Error ? error.message : String(error)}\n`);
     if (error instanceof UsageError) err(`\n${USAGE}`);
-    else if (error instanceof CombinationError) err("Run mordecai sync --help for options.\n");
     return 2;
   }
 }
@@ -463,60 +344,6 @@ function printGitlabNotes({ modules, cwd, out }) {
       "\nGitLab pipeline schedules are not part of the YAML. Create each one once (sync never does):\n\n" +
         `${gitlabScheduleCommands(schedules).join("\n")}\n`,
     );
-  }
-}
-
-async function migrate({ options, io, cwd, out, git, modules, pin, conversion, generated }) {
-  const from = options.from ?? pin.sha;
-  const repository = pin.repository ?? DEFAULT_REPOSITORY;
-  const sha = SHA.test(from)
-    ? from
-    : resolveTag(git, repository, from, options.runtime, {
-      hint: "pass --runtime PATH (a Mordecai checkout that has the tag) or give the commit as --from SHA",
-      alternative: "--from SHA",
-    });
-  // The tag a commit goes by: --runtime says, else what is already known, else the release list of the remote; none means untagged.
-  const known = sha === pin.sha ? pin.tag : undefined;
-  const lookedUp = () => releaseTagOf({ git, repository, runtime: options.runtime, sha, preferred: known });
-  const fromTag = SHA.test(from) ? (options.runtime ? lookedUp() ?? known : known ?? lookedUp()) : from;
-  // Without --from nobody said where the copies came from: say what they were compared against, no more.
-  const named = SHA.test(from) ? `${sha} (${fromTag ?? "untagged"})` : from;
-  const notes = options.from
-    ? [`Caller pins ${pin.sha} (${pin.tag ?? "untagged"}); copies were taken from ${named}`]
-    : [`Copies compared against ${sha} (${fromTag ?? "untagged"}); pass --from to name the release they came from`];
-  const upgrade = sha !== pin.sha ? { from: fromTag ?? sha.slice(0, 12), to: pin.tag ?? pin.sha.slice(0, 12) } : null;
-  if (upgrade) notes.push(`Applying this also upgrades from ${upgrade.from} to ${upgrade.to}.`);
-  const source =
-    io.migrateSource ??
-    createGitSource({ runtime: options.runtime, repository, sha, run: io.run });
-  try {
-    const plan = await planMigration({
-      cwd, generated, modules, readUpstream: (name) => source.read(name),
-      compared: options.from ? "the --from ref" : "the compared ref", conversion,
-    });
-    // A write says what it did; the plan block is for a run that writes nothing (and for one that cannot).
-    const writing = options.apply === true && !plan.blocked && !plan.nothing;
-    if (!writing) out(renderPlan(plan, { notes }));
-    // A blocked plan is a failed one: exit 2, whether or not --apply was asked for.
-    if (plan.blocked) throw new Error(`nothing was changed. ${plan.blocked}`);
-    if (plan.nothing) return 0;
-    if (options.apply) {
-      // The plan header (the pins, the upgrade) belongs to the plan; a write says what it did, then what is left to act on.
-      const applied = renderApplied(plan, { upgrade });
-      for (const line of applyPlan(plan, { cwd })) out(`${line}\n`);
-      if (applied.after.length > 0) out(`${applied.after.join("\n")}\n`);
-      out("Review `git status`, then commit. Nothing was committed.\n");
-      // The converted file has no identity: without the variable the bot would log in as the release default.
-      const login = conversion?.action === "convert" ? conversion.declaredLogin : undefined;
-      if (typeof login === "string" && login !== RELEASE_DEFAULTS.identities.master.login) {
-        out(`Set the repository variable so the bot login stays ${login}: gh variable set FACTORY_APP_SLUG --body ${login.replace(/\[bot\]$/, "")}\n`);
-      }
-    } else {
-      out("\nThis was a plan. Re-run with --apply to write and delete these files locally.\n");
-    }
-    return 0;
-  } finally {
-    source.dispose?.();
   }
 }
 

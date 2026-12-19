@@ -8,7 +8,7 @@ tiers: [generation, journey, live]
 config:
   version: 1
   modules:
-    pullRequestReview: {}
+    review: {}
 journey: review-publication
 live: review-human-pr
 given:

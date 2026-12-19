@@ -93,10 +93,8 @@ function harness(options: { issues?: Issue[]; config?: Record<string, unknown> }
   writeFileSync(log, "");
   const config = path.join(dir, "factory.json");
   writeFileSync(config, JSON.stringify({
-    identity: "master",
-    identities: { master: { login: BOT } },
-    roles: { orchestrator: { permissions: { issues: "write" } } },
-    autonomy: { promoteIssues: false },
+    version: 1,
+    modules: { scheduledReview: {} },
     ...options.config,
   }));
   const run = (script: string, args: string[], input: string, extraEnv: Record<string, string> = {}) => {
@@ -312,7 +310,7 @@ test("promotion is never applied by the publisher, even when delivery accepts un
     files: ["src/lib/calendar.ts"],
     autonomy: { door: "two-way", rollback: "Revert", effects: "none", decisions: [] },
   });
-  const h = harness({ config: { autonomy: { promoteIssues: true, triageMode: "handle" } } });
+  const h = harness({ config: { modules: { scheduledReview: {}, delivery: {}, triage: { mode: "handle" } } } });
   const out = h.run(FILE_ISSUE, ["--publish", "issue"], payload(result([eligible])));
   assert.equal(out.status, 0, out.stderr);
   const [write] = h.writes();
@@ -381,9 +379,9 @@ test("an unknown publish mode is refused", () => {
   assert.match(out.stderr, /Invalid --publish/);
 });
 
-test("resolvePublishMode: an empty flag defers to dailyReview.publish, then digest", async () => {
+test("resolvePublishMode: an empty flag defers to scheduledReview.publish (in the workflows' words), then digest", async () => {
   const { resolvePublishMode } = await import("../scripts/daily-review/lib.mjs");
-  const config = { modules: { dailyReview: { publish: "issue" } } };
+  const config = { modules: { scheduledReview: { publish: "issues" } } };
   assert.equal(resolvePublishMode(undefined, {}, config), "issue");
   assert.equal(resolvePublishMode("preview", {}, config), "preview");
   assert.equal(resolvePublishMode(undefined, { FACTORY_DAILY_PUBLISH: "  " }, config), "issue");
@@ -393,7 +391,11 @@ test("resolvePublishMode: an empty flag defers to dailyReview.publish, then dige
   assert.equal(resolvePublishMode(undefined, { FACTORY_DAILY_PUBLISH: " digest " }, config), "digest");
   assert.equal(resolvePublishMode("issue", { FACTORY_DAILY_PUBLISH: "preview" }, config), "issue");
   assert.equal(resolvePublishMode("preview", { FACTORY_DAILY_PUBLISH: "digest" }, undefined), "preview");
-  assert.throws(() => resolvePublishMode(undefined, {}, { modules: { dailyReview: { publish: "email" } } }), /Invalid --publish/);
+  // The configuration's words map to the workflows': summary is preview, webhook has no runtime yet.
+  for (const [publish, mode] of [["summary", "preview"], ["digest", "digest"], ["issues", "issue"], ["webhook", "preview"]]) {
+    assert.equal(resolvePublishMode(undefined, {}, { modules: { scheduledReview: { publish } } }), mode, publish);
+  }
+  assert.throws(() => resolvePublishMode(undefined, {}, { modules: { scheduledReview: { publish: "email" } } }), /Invalid --publish/);
 });
 
 test("a pull request authored by the orchestrator login with a finding marker does not suppress filing", () => {

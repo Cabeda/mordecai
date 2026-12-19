@@ -67,14 +67,14 @@ function offline(extra: Record<string, unknown> = {}) {
 }
 
 const reviewArgs = (f: { pem: string; model: string }, ...more: string[]) =>
-  ["--repo", REPO, "--module", "pullRequestReview", "--app-id", "42", "--key-file", f.pem, "--model-key-file", f.model, "--runtime-ref", "v1.6.0", ...more];
+  ["--repo", REPO, "--module", "review", "--app-id", "42", "--key-file", f.pem, "--model-key-file", f.model, "--runtime-ref", "v1.6.0", ...more];
 
 // ---- dry run ----
 
 test("dry-run plans each module: permissions, files and a pull request body with the explain output", async (context) => {
   const world = createWorld();
   context.after(() => world.cleanup());
-  for (const module of ["pullRequestReview", "dailyReview", "delivery"]) {
+  for (const module of ["review", "scheduledReview", "delivery"]) {
     const run = offline();
     const code = await init(["--dry-run", "--repo", REPO, "--module", module], run.io);
     assert.equal(code, 0, run.stderr());
@@ -97,21 +97,21 @@ test("dry-run plans each module: permissions, files and a pull request body with
 });
 
 test("review-only requests the least App permissions; delivery adds write scopes", () => {
-  const review = buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: "v1.22.0" });
+  const review = buildPlan({ repo: REPO, modules: ["review"], runtimeRef: "v1.22.0" });
   assert.deepEqual(review.permissions, { contents: "read", pull_requests: "write", issues: "read", checks: "write" });
   const delivery = buildPlan({ repo: REPO, modules: ["delivery"], runtimeRef: "v1.22.0" });
   assert.equal(delivery.permissions.contents, "write");
   assert.deepEqual(delivery.labels.includes("needs-human"), true);
   assert.deepEqual(review.labels, []);
-  assert.throws(() => buildPlan({ repo: REPO, modules: ["pullRequestReview"], model: "nobody/model", runtimeRef: "v1.22.0" }), /supported provider/);
-  assert.throws(() => buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: undefined as unknown as string }), /needs the Mordecai release to pin/);
+  assert.throws(() => buildPlan({ repo: REPO, modules: ["review"], model: "nobody/model", runtimeRef: "v1.22.0" }), /supported provider/);
+  assert.throws(() => buildPlan({ repo: REPO, modules: ["review"], runtimeRef: undefined as unknown as string }), /needs the Mordecai release to pin/);
 });
 
 test("the pull request body lists the CI checks for delivery, or says none were found", () => {
   const plan = buildPlan({ repo: REPO, modules: ["delivery"], runtimeRef: "v1.22.0" });
   assert.match(adoptionBody(plan, "explain", ["CI / test", "lint"]), /- CI \/ test\n- lint/);
   assert.match(adoptionBody(plan, "explain", []), /no CI checks found — configure them before enabling delivery/);
-  assert.doesNotMatch(adoptionBody(buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: "v1.22.0" }), "explain", []), /no CI checks found/);
+  assert.doesNotMatch(adoptionBody(buildPlan({ repo: REPO, modules: ["review"], runtimeRef: "v1.22.0" }), "explain", []), /no CI checks found/);
 });
 
 test("init rejects unknown modules, a missing module, and conflicting App flags", async () => {
@@ -125,18 +125,18 @@ test("init rejects unknown modules, a missing module, and conflicting App flags"
 
 test("init: a bad value prints one line and no usage block; a flag error prints the usage block; an uppercase SHA is the same commit", async () => {
   const bad: [string[], string][] = [
-    [["--sha", "abc", "--module", "pullRequestReview"], "mordecai init: --sha must be a full 40-character commit SHA\n"],
-    [["--module", "operations"], 'mordecai init: Unknown module "operations" (want pullRequestReview, dailyReview, delivery)\n'],
-    [["--repo", "nope", "--module", "pullRequestReview"], "mordecai init: Specify the repository as OWNER/REPO\n"],
-    [["--app-id", "x", "--module", "pullRequestReview"], "mordecai init: --app-id is the numeric GitHub App ID\n"],
-    [["--runtime-ref", "a b", "--module", "pullRequestReview"], "mordecai init: --runtime-ref is not a valid tag\n"],
+    [["--sha", "abc", "--module", "review"], "mordecai init: --sha must be a full 40-character commit SHA\n"],
+    [["--module", "operations"], 'mordecai init: Unknown module "operations" (want review, scheduledReview, delivery)\n'],
+    [["--repo", "nope", "--module", "review"], "mordecai init: Specify the repository as OWNER/REPO\n"],
+    [["--app-id", "x", "--module", "review"], "mordecai init: --app-id is the numeric GitHub App ID\n"],
+    [["--runtime-ref", "a b", "--module", "review"], "mordecai init: --runtime-ref is not a valid tag\n"],
   ];
   for (const [argv, message] of bad) {
     const run = offline();
     assert.equal(await init(argv, run.io), 2, argv.join(" "));
     assert.equal(run.stderr(), message);
   }
-  for (const argv of [["--bogus"], ["--module"], ["--app-id", "1", "--create-app", "--module", "pullRequestReview"]]) {
+  for (const argv of [["--bogus"], ["--module"], ["--app-id", "1", "--create-app", "--module", "review"]]) {
     const run = offline();
     assert.equal(await init(argv, run.io), 2, argv.join(" "));
     assert.match(run.stderr(), /\n\nUsage: mordecai init \[options\]\n/, argv.join(" "));
@@ -176,13 +176,13 @@ test("init sets up review-only: environments, secrets, variables, and one adopti
 
   // One branch pushed, the default branch untouched.
   assert.deepEqual(world.branches(), ["main", "mordecai/adopt"]);
-  assert.equal(world.show("mordecai/adopt", "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}");
+  assert.equal(world.show("mordecai/adopt", "factory.yaml"), "version: 1\nmodules:\n  review: {}");
   const workflow = world.show("mordecai/adopt", ".github/workflows/mordecai.yml");
   assert.match(workflow, /^# Generated by `mordecai sync`/);
   assert.ok(workflow.includes(`@${SHA}`), "the workflow pins the resolved release commit");
   assert.equal(state.createdArgs[state.createdArgs.indexOf("--head") + 1], "mordecai/adopt");
   assert.equal(state.createdArgs[state.createdArgs.indexOf("--base") + 1], "main");
-  assert.match(state.createdBody, /pullRequestReview\s+enabled/);
+  assert.match(state.createdBody, /review\s+enabled/);
   assert.match(run.stdout(), /Opened the adoption pull request: https:\/\/github\.invalid\/acme\/widgets\/pull\/9/);
 });
 
@@ -204,7 +204,7 @@ test("init never overwrites a legacy factory.yaml and writes nothing", async (co
   const f = files(context);
   const run = offline();
   assert.equal(await init(reviewArgs(f), run.io), 1);
-  assert.equal(run.stderr(), "factory.yaml on main is the legacy shape: init keeps it unchanged; convert it with `mordecai sync --migrate` first.\n");
+  assert.equal(run.stderr(), "factory.yaml on main has no `version: 1` line, and this release reads only version 1: init keeps it unchanged; rewrite it as a version 1 file (docs/reference/factory-yaml.md) first.\n");
   for (const write of [["secret", "set"], ["variable", "set"], ["pr", "create"], ["repo", "clone"]]) {
     assert.deepEqual(world.called(...write), [], `${write.join(" ")} must not run`);
   }
@@ -212,22 +212,22 @@ test("init never overwrites a legacy factory.yaml and writes nothing", async (co
 });
 
 test("init does not edit an existing v1 factory.yaml, and refuses one that lacks the chosen module", async (context) => {
-  const world = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  dailyReview: {}\n" } });
+  const world = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  scheduledReview: {}\n" } });
   context.after(() => world.cleanup());
   const f = files(context);
   const run = offline();
   assert.equal(await init(reviewArgs(f), run.io), 2);
-  assert.equal(run.stderr(), "mordecai init: factory.yaml exists and does not enable pullRequestReview. Add this under modules, then run mordecai init again:\n  pullRequestReview: {}\n");
+  assert.equal(run.stderr(), "mordecai init: factory.yaml exists and does not enable review. Add this under modules, then run mordecai init again:\n  review: {}\n");
   assert.doesNotMatch(run.stderr(), /Usage:/);
   assert.equal(run.stdout(), "", "no plan was printed");
   assert.deepEqual(world.called("secret", "set"), []);
   assert.deepEqual(world.called("pr", "create"), []);
 
-  const resumed = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  pullRequestReview: {}\n  dailyReview: {}\n" } });
+  const resumed = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  review: {}\n  scheduledReview: {}\n" } });
   context.after(() => resumed.cleanup());
   const ok = offline();
   assert.equal(await init(reviewArgs(f), ok.io), 0, ok.stderr());
-  assert.equal(resumed.show("mordecai/adopt", "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\n  dailyReview: {}",
+  assert.equal(resumed.show("mordecai/adopt", "factory.yaml"), "version: 1\nmodules:\n  review: {}\n  scheduledReview: {}",
     "the owner's file is kept as it was");
 });
 
@@ -249,7 +249,7 @@ test("re-running init resumes: nothing is set twice and no second pull request o
 
   // Without --app-id, a resume reuses the App recorded in the variables.
   const noApp = offline();
-  assert.equal(await init(["--repo", REPO, "--module", "pullRequestReview", "--model-key-file", f.model], noApp.io), 0, noApp.stderr());
+  assert.equal(await init(["--repo", REPO, "--module", "review", "--model-key-file", f.model], noApp.io), 0, noApp.stderr());
   assert.equal(noApp.apps.length, 0);
   assert.match(noApp.stdout(), /Using the App already configured/);
 });
@@ -263,7 +263,7 @@ test("init keeps going when only the pull request is missing", async (context) =
   });
   context.after(() => world.cleanup());
   const run = offline();
-  assert.equal(await init(["--repo", REPO, "--module", "pullRequestReview"], run.io), 0, run.stderr());
+  assert.equal(await init(["--repo", REPO, "--module", "review"], run.io), 0, run.stderr());
   assert.deepEqual(world.called("secret", "set"), []);
   assert.deepEqual(world.called("variable", "set"), []);
   assert.equal(world.called("pr", "create").length, 1);
@@ -295,7 +295,7 @@ test("init for delivery creates the delivery labels and lists the existing CI ch
   context.after(() => world.cleanup());
   const f = files(context);
   const run = offline();
-  const args = reviewArgs(f).map((arg) => (arg === "pullRequestReview" ? "delivery" : arg));
+  const args = reviewArgs(f).map((arg) => (arg === "review" ? "delivery" : arg));
   assert.equal(await init(args, run.io), 0, run.stderr());
   assert.deepEqual(world.state().labels.sort(), ["factory:blocked", "factory:review", "needs-human", "ready-for-agent"]);
   assert.match(world.state().createdBody, /- CI \/ test\n- lint/);
@@ -307,7 +307,7 @@ test("init for delivery says when the repository has no CI checks", async (conte
   context.after(() => world.cleanup());
   const f = files(context);
   const run = offline();
-  const args = reviewArgs(f).map((arg) => (arg === "pullRequestReview" ? "delivery" : arg));
+  const args = reviewArgs(f).map((arg) => (arg === "review" ? "delivery" : arg));
   assert.equal(await init(args, run.io), 0, run.stderr());
   assert.match(world.state().createdBody, /no CI checks found — configure them before enabling delivery/);
 });
@@ -318,7 +318,7 @@ test("init --create-app registers an App with only the chosen permissions, then 
   const f = files(context);
   const registered: Record<string, unknown>[] = [];
   const run = offline({ registerApp: async (options: Record<string, unknown>) => { registered.push(options); return { id: 77, slug: "acme-new", url: "https://github.com/apps/acme-new/installations/new" }; } });
-  const code = await init(["--repo", REPO, "--module", "pullRequestReview", "--create-app", "--key-file", f.pem, "--model-key-file", f.model], run.io);
+  const code = await init(["--repo", REPO, "--module", "review", "--create-app", "--key-file", f.pem, "--model-key-file", f.model], run.io);
   assert.equal(code, 0, run.stderr());
   assert.deepEqual(registered[0].permissions, { contents: "read", pull_requests: "write", issues: "read", checks: "write" });
   assert.match(run.stdout(), /installations\/new/);
@@ -334,7 +334,7 @@ const CLOCK = "2026-06-01T12:00:00Z";
 function adopted(extra: Record<string, unknown> = {}) {
   return {
     clock: CLOCK,
-    files: { ".github/workflows/mordecai.yml": "# generated\n", "factory.yaml": "version: 1\nmodules:\n  pullRequestReview: {}\n" },
+    files: { ".github/workflows/mordecai.yml": "# generated\n", "factory.yaml": "version: 1\nmodules:\n  review: {}\n" },
     variables: { FACTORY_APP_ID: "42", FACTORY_APP_SLUG: "acme-bot", FACTORY_MODEL: "m/x", FACTORY_RUNTIME_SHA: SHA, FACTORY_PAUSED: "true" },
     pulls: [
       { number: 5, title: "Add search", url: `https://github.invalid/${REPO}/pull/5`, isDraft: false, isCrossRepository: false },
@@ -417,7 +417,7 @@ test("try with no open pull request says the next one will be reviewed", async (
 });
 
 test("try runs the daily review in preview mode and points at the run summary", async (context) => {
-  const world = createWorld(adopted({ files: { ".github/workflows/mordecai.yml": "x", "factory.yaml": "version: 1\nmodules:\n  dailyReview: {}\n" } }));
+  const world = createWorld(adopted({ files: { ".github/workflows/mordecai.yml": "x", "factory.yaml": "version: 1\nmodules:\n  scheduledReview: {}\n" } }));
   context.after(() => world.cleanup());
   const run = capture();
   assert.equal(await tryIt(["--repo", REPO, "--yes"], { ...tryIo(), ...run.io }), 0, run.stderr());
@@ -431,8 +431,8 @@ test("try defaults to the first enabled module and refuses a disabled one", asyn
   const world = createWorld(adopted());
   context.after(() => world.cleanup());
   const run = capture();
-  assert.equal(await tryIt(["--repo", REPO, "--module", "dailyReview", "--yes"], { ...tryIo(), ...run.io }), 1);
-  assert.match(run.stderr(), /dailyReview is not enabled/);
+  assert.equal(await tryIt(["--repo", REPO, "--module", "scheduledReview", "--yes"], { ...tryIo(), ...run.io }), 1);
+  assert.match(run.stderr(), /scheduledReview is not enabled/);
   assert.throws(() => parseTryArgs(["--pr", "x"]), /number/);
 });
 
@@ -490,7 +490,7 @@ test("detectRepository reports why gh failed, points at gh auth login, and falls
 test("init and try print the gh failure without the usage block", async () => {
   const defaultRepo = () => detectRepository({ gh: () => { throw new Error("gh repo failed: not logged in"); }, origin: () => "" });
   const initRun = offline({ defaultRepo });
-  assert.equal(await init(["--dry-run", "--module", "pullRequestReview"], initRun.io), 2);
+  assert.equal(await init(["--dry-run", "--module", "review"], initRun.io), 2);
   assert.match(initRun.stderr(), /gh is not signed in\. Run `gh auth login` as an administrator of the repository, then run this command again\.\n.*\ngh said: not logged in\n/);
   assert.doesNotMatch(initRun.stderr(), /Usage:/);
   const tryRun = offline({ defaultRepo });
@@ -504,7 +504,7 @@ test("init and try print the gh failure without the usage block", async () => {
 });
 
 test("the adoption pull request names the real repository in its try step", () => {
-  const body = adoptionBody(buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: "v1.22.0" }), "explain", []);
+  const body = adoptionBody(buildPlan({ repo: REPO, modules: ["review"], runtimeRef: "v1.22.0" }), "explain", []);
   assert.match(body, new RegExp(`Run \`mordecai try --repo ${REPO}\` to see Mordecai work`));
   assert.doesNotMatch(body, /mordecai try --module/);
 });
@@ -535,7 +535,7 @@ test("any gh call that fails for lack of a sign-in prints the same message, nami
 
   // Detection (no --repo, no github remote) says it too, with the way out.
   const detect = offline({ defaultRepo: () => detectRepository({ origin: () => "" }) });
-  assert.equal(await init(["--dry-run", "--module", "pullRequestReview"], detect.io), 2);
+  assert.equal(await init(["--dry-run", "--module", "review"], detect.io), 2);
   assert.match(detect.stderr(), /^mordecai init: gh is not signed in\. Run `gh auth login` as an administrator of the repository, then run this command again\.\nOr pass --repo OWNER\/REPO\.\ngh said: To get started/);
 });
 
@@ -543,7 +543,7 @@ test("a dry run says when a real run could not start, and still exits 0", async 
   const out = createWorld({ signedOut: true });
   context.after(() => out.cleanup());
   const run = offline();
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 0, run.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], run.io), 0, run.stderr());
   assert.match(run.stdout(), new RegExp(`nothing was changed\\.\ngh: not signed in\\. A real run needs \`gh auth login\` as an administrator of ${REPO}\\.\ngh said: `));
   assert.deepEqual(out.calls(), [["auth", "status"]]);
   assert.match(run.stdout(), /\ngh said: You are not logged into any GitHub hosts\. To log in, run: gh auth login\n\n/);
@@ -553,7 +553,7 @@ test("a dry run says when a real run could not start, and still exits 0", async 
   const ready = createWorld();
   context.after(() => ready.cleanup());
   const again = offline();
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], again.io), 0, again.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], again.io), 0, again.stderr());
   assert.doesNotMatch(again.stdout(), /not signed in|gh said/);
   assert.equal(ready.called("auth", "status").length, 1);
 });
@@ -582,7 +582,7 @@ test("without --runtime-ref init pins the newest release that accepts workflow_c
 
   const calls: string[][] = [];
   const dry = offline({ git: remoteGit({ "v1.22.0": SHA, "v1.21.0": "e".repeat(40) }, undefined, calls) });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], dry.io), 0, dry.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], dry.io), 0, dry.stderr());
   assert.equal(dry.stderr(), "pinning v1.22.0 (newest release)\n");
   assert.match(dry.stdout(), new RegExp(`pinned to Mordecai v1\\.22\\.0 \\(commit ${SHA}\\)`));
   assert.match(dry.stdout(), /Mordecai v1\.22\.0 · factory\.yaml v1/);
@@ -598,7 +598,7 @@ test("without --runtime-ref init pins the newest release that accepts workflow_c
   // An explicit ref is taken as given: its commit is looked up, and nothing is said about newer releases.
   const looked: string[][] = [];
   const explicit = offline({ git: remoteGit({ "v1.5.0": SHA }, undefined, looked) });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--runtime-ref", "v1.5.0"], explicit.io), 0, explicit.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--runtime-ref", "v1.5.0"], explicit.io), 0, explicit.stderr());
   assert.equal(explicit.stderr(), "");
   assert.match(explicit.stdout(), /pinned to Mordecai v1\.5\.0/);
   assert.deepEqual(looked.map((args) => args[2]), ["refs/tags/v1.5.0^{}"]);
@@ -608,7 +608,7 @@ test("init says how to pin by hand when the newest release cannot be looked up",
   const world = createWorld();
   context.after(() => world.cleanup());
   const run = offline({ git: () => ({ status: 1, stdout: "", stderr: "offline" }) });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 2);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], run.io), 2);
   assert.equal(run.stderr(), `mordecai init: Pin a commit: mordecai init --sha <a commit of ${SLUG} that includes modular adoption> --runtime PATH (could not look up the newest Mordecai release: git ls-remote https://github.com/${SLUG} failed: offline)\n`);
   assert.doesNotMatch(run.stderr(), /Usage:/);
 });
@@ -623,7 +623,7 @@ test("init --dry-run refuses a pin that does not accept workflow_call, exit 2, l
   context.after(() => world.cleanup());
   const uncallable = callableFetch({ uncallable: ["factory-reviewer.yml"] });
   const dry = offline({ git: remoteGit({ "v1.6.0": SHA }), fetch: uncallable.fetch });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--runtime-ref", "v1.6.0"], dry.io), 2);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--runtime-ref", "v1.6.0"], dry.io), 2);
   assert.equal(dry.stderr(), REFUSED(`v1.6.0 (${SHA})`));
   assert.equal(dry.stdout(), "", "no plan is printed for a pin that cannot work");
   assert.deepEqual(uncallable.urls, [rawUrl(SHA, "factory-reviewer.yml")]);
@@ -631,7 +631,7 @@ test("init --dry-run refuses a pin that does not accept workflow_call, exit 2, l
 
   // --sha is checked the same way, with the same words.
   const bySha = offline({ fetch: uncallable.fetch });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", SHA], bySha.io), 2);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--sha", SHA], bySha.io), 2);
   assert.ok(bySha.stderr().endsWith(REFUSED(SHA)), bySha.stderr());
 });
 
@@ -651,11 +651,11 @@ test("the refusal names --runtime-ref <tag> only when an older release does acce
   // v1.5.0 is callable, v1.6.0 (the one asked for) is not.
   const fetch = async (url: string) => ({ ok: true, status: 200, text: async () => (url.includes(`/${a}/`) ? "on:\n  workflow_call:\n" : "on:\n  push:\n") });
   const withRelease = offline({ git: remoteGit({ "v1.6.0": b, "v1.5.0": a }), fetch });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--runtime-ref", "v1.6.0"], withRelease.io), 2);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--runtime-ref", "v1.6.0"], withRelease.io), 2);
   assert.equal(withRelease.stderr(), REFUSED(`v1.6.0 (${b})`, " or --runtime-ref v1.5.0"));
 
   const none = offline({ git: remoteGit({ "v1.6.0": b }), fetch: callableFetch({ uncallable: ["factory-reviewer.yml"] }).fetch });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--runtime-ref", "v1.6.0"], none.io), 2);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--runtime-ref", "v1.6.0"], none.io), 2);
   assert.equal(none.stderr(), REFUSED(`v1.6.0 (${b})`));
 });
 
@@ -663,7 +663,7 @@ test("with no release that accepts workflow_call init says to pin a commit, with
   const world = createWorld();
   context.after(() => world.cleanup());
   const run = offline({ git: remoteGit({ "v1.22.0": SHA }, "9".repeat(40)), fetch: callableFetch({ uncallable: ["factory-reviewer.yml"] }).fetch });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 2);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], run.io), 2);
   assert.equal(run.stderr(), `mordecai init: Pin a commit: mordecai init --sha <a commit of ${SLUG} that includes modular adoption> --runtime PATH (no Mordecai release accepts workflow_call yet; newest: v1.22.0)\n`);
   assert.doesNotMatch(run.stderr(), /Usage:|--runtime-ref|--upgrade|current main/);
 });
@@ -672,11 +672,11 @@ test("a pin nobody could fetch is `could not verify`; --no-verify-pin skips the 
   const world = createWorld();
   context.after(() => world.cleanup());
   const unreachable = offline({ fetch: callableFetch({ fail: "ECONNRESET" }).fetch });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", SHA], unreachable.io), 2);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--sha", SHA], unreachable.io), 2);
   assert.equal(unreachable.stderr().split("\n").at(-2), `mordecai init: could not verify that ${SHA} accepts workflow_call (${rawUrl(SHA, "factory-reviewer.yml")}: ECONNRESET); pass --runtime PATH, or --no-verify-pin to skip`);
 
   const skipped = offline({ fetch: noFetch(context) });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", SHA, "--no-verify-pin"], skipped.io), 0, skipped.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--sha", SHA, "--no-verify-pin"], skipped.io), 0, skipped.stderr());
   assert.match(skipped.stderr(), new RegExp(`note: ${SHA} was not checked for workflow_call \\(--no-verify-pin\\)`));
 });
 
@@ -707,14 +707,14 @@ test("init --sha with --runtime checks the commit in the checkout; the pull requ
 
   // The old commit does not accept workflow_call.
   const refused = offline({ git: remoteGit({}), fetch: noFetch(context) });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", old, "--runtime", checkout], refused.io), 2);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--sha", old, "--runtime", checkout], refused.io), 2);
   // With --runtime the message names the next command: the newest callable commit the checkout has.
   assert.equal(refused.stderr(), `mordecai init: ${old} predates callable workflows (factory-reviewer.yml lack a workflow_call trigger). The newest callable commit in ${checkout} is ${tip} (${run("branch", "--show-current")}); run again with --sha ${tip}\n`);
 
   // A tag in the checkout names the commit and the body says both.
   run("tag", "v3.0.0");
   const tagged = offline({ git: remoteGit({}), fetch: noFetch(context) });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", tip, "--runtime", checkout], tagged.io), 0, tagged.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--sha", tip, "--runtime", checkout], tagged.io), 0, tagged.stderr());
   assert.match(tagged.stdout(), new RegExp(`pinned to Mordecai v3\\.0\\.0 \\(commit ${tip}\\)`));
 });
 
@@ -730,20 +730,20 @@ test("a repository that records another FACTORY_RUNTIME_SHA is not silently re-p
   assert.deepEqual(world.called("secret", "set"), []);
   // Without an explicit pin the recorded one is kept, and checked like any other.
   const keep = offline({ fetch: callableFetch().fetch });
-  assert.equal(await init(["--repo", REPO, "--module", "pullRequestReview", "--app-id", "42", "--key-file", f.pem, "--model-key-file", f.model], keep.io), 0, keep.stderr());
+  assert.equal(await init(["--repo", REPO, "--module", "review", "--app-id", "42", "--key-file", f.pem, "--model-key-file", f.model], keep.io), 0, keep.stderr());
   assert.ok(world.show("mordecai/adopt", ".github/workflows/mordecai.yml").includes(`@${other}\n`));
 });
 
 // ---- H3: an existing factory.yaml is kept, and the preview says so ----
 
-const KEPT = "factory.yaml exists; init keeps it unchanged. pullRequestReview is already enabled";
+const KEPT = "factory.yaml exists; init keeps it unchanged. review is already enabled";
 const filesListed = (text: string) => text.slice(text.indexOf("with these files:"), text.indexOf("Pull request body:")).split("\n").map((line) => line.trim()).filter((line) => /\.ya?ml$/.test(line));
 
 test("a dry run says an existing factory.yaml is kept and leaves it out of the file list", async (context) => {
-  const onBranch = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  pullRequestReview: {}\n" } });
+  const onBranch = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  review: {}\n" } });
   context.after(() => onBranch.cleanup());
   const run = offline();
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 0, run.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], run.io), 0, run.stderr());
   assert.match(run.stdout(), new RegExp(`nothing was changed\\.\\n${KEPT}\\n`));
   assert.deepEqual(filesListed(run.stdout()), [".github/workflows/mordecai.yml"]);
   assert.match(run.stdout(), /- `factory\.yaml` is already in the repository; this pull request does not touch it\./);
@@ -754,7 +754,7 @@ test("a dry run says an existing factory.yaml is kept and leaves it out of the f
   const empty = createWorld();
   context.after(() => empty.cleanup());
   const fresh = offline();
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], fresh.io), 0, fresh.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], fresh.io), 0, fresh.stderr());
   assert.doesNotMatch(fresh.stdout(), /exists; init keeps it/);
   assert.deepEqual(filesListed(fresh.stdout()), ["factory.yaml", ".github/workflows/mordecai.yml"]);
 });
@@ -765,17 +765,17 @@ test("a dry run finds factory.yaml in the working tree even when gh is signed ou
   const cwd = mkdtempSync(join(tmpdir(), "mordecai-init-wt-"));
   context.after(() => rmSync(cwd, { recursive: true, force: true }));
 
-  writeFileSync(join(cwd, "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\n");
+  writeFileSync(join(cwd, "factory.yaml"), "version: 1\nmodules:\n  review: {}\n");
   const kept = offline({ cwd });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], kept.io), 0, kept.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], kept.io), 0, kept.stderr());
   assert.match(kept.stdout(), new RegExp(`\\n${KEPT}\\n`));
   assert.deepEqual(filesListed(kept.stdout()), [".github/workflows/mordecai.yml"]);
 
   writeFileSync(join(cwd, "factory.yaml"), LEGACY_YAML);
   // A dry run behaves like the real run: exit 1 with the convert message, no plan body.
   const legacy = offline({ cwd });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], legacy.io), 1, legacy.stderr());
-  assert.ok(legacy.stderr().endsWith("factory.yaml in the working tree is the legacy shape: init keeps it unchanged; convert it with `mordecai sync --migrate` first.\n"), legacy.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], legacy.io), 1, legacy.stderr());
+  assert.ok(legacy.stderr().endsWith("factory.yaml in the working tree has no `version: 1` line, and this release reads only version 1: init keeps it unchanged; rewrite it as a version 1 file (docs/reference/factory-yaml.md) first.\n"), legacy.stderr());
   assert.doesNotMatch(legacy.stderr(), /Usage:/);
   assert.equal(legacy.stdout(), "", "no plan, no pull request body");
 
@@ -791,32 +791,32 @@ test("a dry run finds factory.yaml in the working tree even when gh is signed ou
 });
 
 test("a dry run refuses a factory.yaml that lacks a chosen module before printing any plan, and gives the lines to add", async (context) => {
-  const world = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  pullRequestReview: {}\n" } });
+  const world = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  review: {}\n" } });
   context.after(() => world.cleanup());
   const run = offline();
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--module", "dailyReview"], run.io), 2);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--module", "scheduledReview"], run.io), 2);
   // (the pin is looked up first, so a "pinning ..." note may precede the message; no plan is printed)
-  assert.ok(run.stderr().endsWith("mordecai init: factory.yaml exists and does not enable dailyReview. Add this under modules, then run mordecai init again:\n  dailyReview: {}\n"), run.stderr());
+  assert.ok(run.stderr().endsWith("mordecai init: factory.yaml exists and does not enable scheduledReview. Add this under modules, then run mordecai init again:\n  scheduledReview: {}\n"), run.stderr());
   assert.doesNotMatch(run.stderr(), /Usage:/);
   assert.equal(run.stdout(), "", "the plan never lists a module factory.yaml does not enable");
   // Every missing module is named, with its line.
   const both = offline();
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "dailyReview", "--module", "delivery"], both.io), 2);
-  assert.ok(both.stderr().endsWith("mordecai init: factory.yaml exists and does not enable dailyReview, delivery. Add this under modules, then run mordecai init again:\n  dailyReview: {}\n  delivery: {}\n"), both.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "scheduledReview", "--module", "delivery"], both.io), 2);
+  assert.ok(both.stderr().endsWith("mordecai init: factory.yaml exists and does not enable scheduledReview, delivery. Add this under modules, then run mordecai init again:\n  scheduledReview: {}\n  delivery: {}\n"), both.stderr());
   assert.equal(both.stdout(), "");
   // The working tree counts as well as the default branch.
   const cwd = mkdtempSync(join(tmpdir(), "mordecai-init-wt-"));
   context.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "factory.yaml"), "version: 1\nmodules:\n  dailyReview: {}\n");
+  writeFileSync(join(cwd, "factory.yaml"), "version: 1\nmodules:\n  scheduledReview: {}\n");
   const local = offline({ cwd });
   world.update((state) => { delete state.files["factory.yaml"]; });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], local.io), 2);
-  assert.match(local.stderr(), /(?:^|\n)mordecai init: factory\.yaml exists and does not enable pullRequestReview\./);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], local.io), 2);
+  assert.match(local.stderr(), /(?:^|\n)mordecai init: factory\.yaml exists and does not enable review\./);
   assert.equal(local.stdout(), "");
 });
 
 test("a real run says it keeps an existing factory.yaml and the pull request body does not claim to add it", async (context) => {
-  const world = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  pullRequestReview: {}\n" } });
+  const world = createWorld({ files: { "factory.yaml": "version: 1\nmodules:\n  review: {}\n" } });
   context.after(() => world.cleanup());
   const f = files(context);
   const run = offline();
@@ -827,29 +827,29 @@ test("a real run says it keeps an existing factory.yaml and the pull request bod
 });
 
 // The explanation of a kept factory.yaml is what that file enables, never what this command line asked for.
-const WIDER_YAML = "version: 1\nmodules:\n  pullRequestReview: {}\n  dailyReview: {}\n";
+const WIDER_YAML = "version: 1\nmodules:\n  review: {}\n  scheduledReview: {}\n";
 const enabledLine = (text: string, module: string) => new RegExp(`^${module}\\s+enabled`, "m").test(text);
 
 test("a kept factory.yaml is explained from the file: a module it enables is never reported as disabled (dry run and real run)", async (context) => {
   const world = createWorld({ files: { "factory.yaml": WIDER_YAML } });
   context.after(() => world.cleanup());
   const dry = offline();
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], dry.io), 0, dry.stderr());
-  assert.ok(enabledLine(dry.stdout(), "pullRequestReview"), dry.stdout());
-  assert.ok(enabledLine(dry.stdout(), "dailyReview"), "dailyReview is enabled in the kept file");
-  assert.doesNotMatch(dry.stdout(), /^dailyReview\s+disabled/m);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], dry.io), 0, dry.stderr());
+  assert.ok(enabledLine(dry.stdout(), "review"), dry.stdout());
+  assert.ok(enabledLine(dry.stdout(), "scheduledReview"), "scheduledReview is enabled in the kept file");
+  assert.doesNotMatch(dry.stdout(), /^scheduledReview\s+disabled/m);
 
   const f = files(context);
   const run = offline();
   assert.equal(await init(reviewArgs(f), run.io), 0, run.stderr());
   const body = world.state().createdBody;
-  assert.ok(enabledLine(body, "dailyReview"), body);
-  assert.doesNotMatch(body, /^dailyReview\s+disabled/m);
+  assert.ok(enabledLine(body, "scheduledReview"), body);
+  assert.doesNotMatch(body, /^scheduledReview\s+disabled/m);
 
   // The plan carries the text, only when the file is kept; a new file is still explained from the chosen modules.
-  const kept = buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: "v1.22.0", keepsFactoryYaml: true, existingYaml: WIDER_YAML });
+  const kept = buildPlan({ repo: REPO, modules: ["review"], runtimeRef: "v1.22.0", keepsFactoryYaml: true, existingYaml: WIDER_YAML });
   assert.equal(kept.existingYaml, WIDER_YAML);
-  assert.equal(buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: "v1.22.0", existingYaml: WIDER_YAML }).existingYaml, undefined);
+  assert.equal(buildPlan({ repo: REPO, modules: ["review"], runtimeRef: "v1.22.0", existingYaml: WIDER_YAML }).existingYaml, undefined);
 });
 
 // ---- H15: what gh says is shown, except next to a secret ----
@@ -910,7 +910,7 @@ test("the fake gh lists only the secrets of the app asked for, and every init an
     secrets: { "factory-publish": [{ name: "FACTORY_APP_KEY", app: "dependabot" }] }, variables: { FACTORY_APP_ID: "42" } });
   context.after(() => fresh.cleanup());
   const run = offline();
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], run.io), 0, run.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], run.io), 0, run.stderr());
   const lists = fresh.called("secret", "list");
   assert.ok(lists.length > 0);
   for (const call of lists) assert.equal(call[call.indexOf("--app") + 1], "actions", JSON.stringify(call));
@@ -946,7 +946,7 @@ test("init --sha without --runtime is verified on raw.githubusercontent.com and 
   const f = files(context);
   const fetched = callableFetch();
   const dry = offline({ fetch: fetched.fetch });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", SHA], dry.io), 0, dry.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--sha", SHA], dry.io), 0, dry.stderr());
   assert.equal(dry.stderr(), `verified ${SHA} accepts workflow_call (raw.githubusercontent.com)\n`);
   assert.deepEqual(fetched.urls, [rawUrl(SHA, "factory-reviewer.yml")], "the commit was really looked up");
 
@@ -959,7 +959,7 @@ test("init --sha without --runtime is verified on raw.githubusercontent.com and 
 
   // --no-verify-pin is the only way out, and then nothing claims it was verified.
   const skipped = offline({ fetch: noFetch(context) });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--sha", SHA, "--no-verify-pin"], skipped.io), 0);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--sha", SHA, "--no-verify-pin"], skipped.io), 0);
   assert.equal(skipped.stderr(), `note: ${SHA} was not checked for workflow_call (--no-verify-pin)\n`);
 });
 
@@ -987,7 +987,7 @@ test("a dry run lists the inputs a real run would still need, and only the missi
   context.after(() => world.cleanup());
   const needed = async (...more: string[]) => {
     const run = offline();
-    assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", ...more], run.io), 0, run.stderr());
+    assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", ...more], run.io), 0, run.stderr());
     return run.stdout().split("\n").filter((line) => line.startsWith("Inputs still needed"));
   };
   const line = (text: string) => [`Inputs still needed for a real run: ${text}`];
@@ -1009,7 +1009,7 @@ test("a dry run lists the inputs a real run would still need, and only the missi
 });
 
 test("a dry run leaves out the inputs the repository already has, and says `(if not already configured)` when gh cannot tell", async (context) => {
-  const dry = ["--dry-run", "--repo", REPO, "--module", "pullRequestReview"];
+  const dry = ["--dry-run", "--repo", REPO, "--module", "review"];
   const needed = async (...more: string[]) => {
     const run = offline();
     assert.equal(await init([...dry, ...more], run.io), 0, run.stderr());
@@ -1054,7 +1054,7 @@ test("a dry run plans the pin the repository records, like a real run, and names
   const world = createWorld({ variables: { FACTORY_RUNTIME_SHA: other } });
   context.after(() => world.cleanup());
   const tags = { "v1.22.0": SHA, "v1.20.0": other };
-  const dryArgs = ["--dry-run", "--repo", REPO, "--module", "pullRequestReview"];
+  const dryArgs = ["--dry-run", "--repo", REPO, "--module", "review"];
 
   // The recorded pin wins over the newest release; the release list names it.
   const fetched = callableFetch();
@@ -1090,7 +1090,7 @@ test("a recorded pin names its release in the plan, the pull request and the cal
   const world = createWorld({ variables: { FACTORY_RUNTIME_SHA: other } });
   context.after(() => world.cleanup());
   const f = files(context);
-  const bare = ["--repo", REPO, "--module", "pullRequestReview", "--app-id", "42", "--key-file", f.pem, "--model-key-file", f.model];
+  const bare = ["--repo", REPO, "--module", "review", "--app-id", "42", "--key-file", f.pem, "--model-key-file", f.model];
   const run = offline({ git: remoteGit({ "v1.22.0": SHA, "v1.20.0": other }) });
   assert.equal(await init(bare, run.io), 0, run.stderr());
   assert.ok(world.show("mordecai/adopt", ".github/workflows/mordecai.yml").includes(`@${other} # v1.20.0`));
@@ -1110,7 +1110,7 @@ test("a recorded pin names its release in the plan, the pull request and the cal
   context.after(() => local.cleanup());
   const asked: string[][] = [];
   const viaCheckout = offline({ git: remoteGit({}, undefined, asked), fetch: noFetch(context) });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview", "--runtime", checkout], viaCheckout.io), 0, viaCheckout.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review", "--runtime", checkout], viaCheckout.io), 0, viaCheckout.stderr());
   assert.match(viaCheckout.stdout(), new RegExp(`pinned to Mordecai v3\\.0\\.0 \\(commit ${tip}\\)`));
   assert.deepEqual(asked.filter((args) => args[0] === "ls-remote"), [], "the remote was not asked");
 });
@@ -1118,8 +1118,8 @@ test("a recorded pin names its release in the plan, the pull request and the cal
 // ---- a kept factory.yaml that lacks a module: the next command depends on whether the workflow exists ----
 
 test("a factory.yaml that does not enable a module says to run `mordecai sync` when the workflow exists, `mordecai init` when it does not", async (context) => {
-  const lacking = "version: 1\nmodules:\n  dailyReview: {}\n";
-  const message = (command: string) => `mordecai init: factory.yaml exists and does not enable pullRequestReview. Add this under modules, then run ${command} again:\n  pullRequestReview: {}\n`;
+  const lacking = "version: 1\nmodules:\n  scheduledReview: {}\n";
+  const message = (command: string) => `mordecai init: factory.yaml exists and does not enable review. Add this under modules, then run ${command} again:\n  review: {}\n`;
   const withWorkflow = createWorld({ files: { "factory.yaml": lacking, ".github/workflows/mordecai.yml": "# generated\n" } });
   context.after(() => withWorkflow.cleanup());
   const f = files(context);
@@ -1128,7 +1128,7 @@ test("a factory.yaml that does not enable a module says to run `mordecai sync` w
   assert.equal(await init(reviewArgs(f), real.io), 2);
   assert.equal(real.stderr(), message("mordecai sync"));
   const dry = offline();
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], dry.io), 2);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], dry.io), 2);
   assert.ok(dry.stderr().endsWith(message("mordecai sync")), dry.stderr());
   assert.deepEqual(withWorkflow.called("pr", "create"), []);
 
@@ -1139,12 +1139,12 @@ test("a factory.yaml that does not enable a module says to run `mordecai sync` w
   context.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, "factory.yaml"), lacking);
   const none = offline({ cwd });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], none.io), 2);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], none.io), 2);
   assert.ok(none.stderr().endsWith(message("mordecai init")), none.stderr());
   mkdirSync(join(cwd, ".github/workflows"), { recursive: true });
   writeFileSync(join(cwd, ".github/workflows/mordecai.yml"), "# generated\n");
   const local = offline({ cwd });
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], local.io), 2);
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], local.io), 2);
   assert.ok(local.stderr().endsWith(message("mordecai sync")), local.stderr());
 });
 
@@ -1160,13 +1160,13 @@ test("the adoption pull request says init configured the settings; a plan says i
   assert.match(body, /^### Configured by mordecai init \(not in this diff\)$/m);
 
   const dry = offline();
-  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "pullRequestReview"], dry.io), 0, dry.stderr());
+  assert.equal(await init(["--dry-run", "--repo", REPO, "--module", "review"], dry.io), 0, dry.stderr());
   assert.match(dry.stdout(), /^### Set by mordecai init on a real run \(not in this diff; not checked\)$/m);
   assert.doesNotMatch(dry.stdout(), /Configured by mordecai init/);
   for (const text of [body, dry.stdout()]) assert.doesNotMatch(text, /Already configured/);
 
   // The pure function: only a body for the pull request init opens says `Configured`.
-  const plan = buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: "v1.6.0" });
+  const plan = buildPlan({ repo: REPO, modules: ["review"], runtimeRef: "v1.6.0" });
   assert.match(adoptionBody(plan, "x"), /^### Set by mordecai init on a real run \(not in this diff; not checked\)$/m);
   assert.match(adoptionBody(plan, "x", undefined, { configured: true }), /^### Configured by mordecai init \(not in this diff\)$/m);
 });
@@ -1301,7 +1301,7 @@ test("try reports the run its dispatch started, and never another one: not a new
 // ---- the explanation of a plan names the App the plan will use ----
 
 test("explainPlan loads the planned file under the App's slug: the login explain reads, and prints, is <slug>[bot]", async () => {
-  const plan = buildPlan({ repo: REPO, modules: ["pullRequestReview"], runtimeRef: "v1.6.0" });
+  const plan = buildPlan({ repo: REPO, modules: ["review"], runtimeRef: "v1.6.0" });
   // What explain is handed: the loaded config, whose identity is the one the environment gives it.
   const seen: { login?: string; options?: any }[] = [];
   const spy = { explain: async () => ({ explain: (config: any, options: any) => { seen.push({ login: config.identities[config.identity].login, options }); return "explained\n"; } }) };

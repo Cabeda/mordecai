@@ -12,15 +12,19 @@
  * Mordecai's own checkout.
  *
  * Exit codes: 0 ok, 2 usage error (unknown flag, module or forge, a flag without
- * its value), no factory.yaml here, a custom expert's instructions file that is missing, or an unreadable or invalid configuration.
+ * its value), no factory.yaml here, or an unreadable or invalid configuration.
+ *
+ * A key whose runtime is not built yet still validates; explain says "accepted, not yet active (#NNN)" next to it
+ * (modules.mjs NOT_YET_ACTIVE names the issue).
  */
 import { existsSync, readFileSync } from "node:fs";
 import { env } from "node:process";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { configFileWarnings, configLoadMessage, customExpertWarnings, findConfig, loadConfig, missingInstructionFiles, NOTHING_TO_RUN, NoConfigError } from "../config.mjs";
-import { MODULE_NAMES, legacyScopeWarnings, rolesEnabledByOverrides } from "../modules.mjs";
+import { configFileWarnings, configLoadMessage, customExpertWarnings, findConfig, loadConfig, NOTHING_TO_RUN, NoConfigError } from "../config.mjs";
+import { MODULE_NAMES, notYetActive, rolesEnabledByOverrides } from "../modules.mjs";
 import { BUILTIN_EXPERTS } from "../release-defaults.mjs";
+import { canonicalRepository } from "../repository.mjs";
 import { GITHUB_WORKFLOW_PATH, MODULE_WORKFLOWS } from "../sync/generate.mjs";
 import { readExisting } from "../sync/cli.mjs";
 import { didYouMean } from "./flags.mjs";
@@ -31,7 +35,6 @@ import { DIGEST_LABEL, EXPLORED_LABEL } from "../../daily-review/labels.mjs";
 const EX_USAGE = 2;
 const EX_NO_CONFIG = 2;
 const READY_LABEL = "ready-for-agent";
-const NOT_RUN = "(validated, not executed yet)";
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /** Environment variable behind each env-overridable dotted path. */
@@ -45,13 +48,6 @@ const ENV_FOR_PATH = {
   "identities.master.login": "FACTORY_APP_SLUG",
   owner: "FACTORY_OWNER",
 };
-
-/** Paths of a legacy file that the release, not the file, decides. */
-const LEGACY_RELEASE_PATHS = new Set([
-  "modules.dailyReview.schedule",
-  "modules.dailyReview.timezone",
-  "modules.dailyReview.publish",
-]);
 
 // ---- small helpers ----
 
@@ -104,12 +100,12 @@ export function describeCron(expression) {
   return `${names.join(", ")} at ${at}`;
 }
 
-function intakeWording(intake) {
+function intakeWording(mode) {
   const base = `issues labelled ${READY_LABEL}`;
-  if (intake === "handle") {
+  if (mode === "handle") {
     return `${base}; Mordecai assesses new issues and offers them itself, and only genuine owner choices escalate, as a question`;
   }
-  if (intake === "advise") {
+  if (mode === "advise") {
     return `${base}; Mordecai assesses new issues and comments, and the label is applied only after the owner agrees`;
   }
   return `${base}; a maintainer applies the label, Mordecai never offers issues itself`;
@@ -118,8 +114,9 @@ function intakeWording(intake) {
 const DIGEST_WORDING = `one digest issue per day titled "Mordecai daily review YYYY-MM-DD", labelled ${DIGEST_LABEL}, never queued for delivery`;
 
 function publishWording(publish) {
-  if (publish === "preview") return "a job summary only; nothing is posted";
-  if (publish === "issue") {
+  if (publish === "summary") return "a job summary only; nothing is posted";
+  if (publish === "webhook") return "a job summary only for now; the webhook sink is not yet active (#151)";
+  if (publish === "issues") {
     return `one issue per finding labelled ${EXPLORED_LABEL}, at most 5 per run, never queued for delivery, plus the digest issue labelled ${DIGEST_LABEL}`;
   }
   return DIGEST_WORDING;
@@ -190,88 +187,158 @@ function leaves(value, prefix, out = []) {
   return out;
 }
 
+// ---- what each setting does ----
+
+const inList = (items, empty) => (items.length ? items.join(", ") : empty);
+
+/**
+ * The effect of each key `explain` spells out, by dotted path. Only keys a repository sets in factory.yaml get a line.
+ * `value` is the resolved value; the text says what the key does once its runtime exists, whether or not it does yet.
+ */
+const EFFECTS = {
+  "model.endpoint": (value) => `model calls go to ${hostOf(value)} instead of the default provider`,
+  "model.tokenFrom": (value) => `the model token is read from the secret ${value}`,
+  "budget.monthlyUsd": (value) => `spending is capped at $${value} for the budget period`,
+  "budget.until": (value) => (value === "quota"
+    ? "the budget period lasts until the model provider's own quota resets"
+    : "the budget period is a calendar month"),
+  "budget.onExceed": () => "at the cap a run is skipped, and the reason is recorded; nothing else is stopped",
+  "labels.finding": (value) => `issues for findings carry the label ${value}`,
+  "labels.digest": (value) => `digest issues carry the label ${value}`,
+  "labels.ready": (value) => `an issue is offered to delivery with the label ${value}`,
+  "labels.blocked": (value) => `a held issue carries the label ${value}`,
+  "runtime.repository": (value) => `the runtime and the called workflows come from ${value}, a mirror, instead of ${canonicalRepository()}`,
+  "forge.gitlab.host": (value) => `GitLab components are included from ${value}`,
+  "forge.gitlab.componentPath": (value) => `GitLab components are included from the project ${value}`,
+  "inbox.mention": (value) => (value.length ? `${value.map((name) => `@${name}`).join(", ")} are mentioned in what Mordecai posts` : "nobody is mentioned in what Mordecai posts"),
+  "trust.autoPromote": () => "Mordecai never moves itself to a higher trust level; the owner does",
+  "modules.review.publish": (value) => (value === "summary"
+    ? "writes only the job summary: no comment, no check, no label"
+    : "posts the review as a pull request comment"),
+  "modules.review.comment": (value) => ({ update: "keeps one comment per pull request and edits it", new: "posts a new comment on every run", none: "posts no comment" })[value],
+  "modules.review.check": (value) => ({ none: "reports no check", neutral: "reports a neutral check" })[value] ?? `reports a check named "${value}"`,
+  "modules.review.include": (value) => (value.length ? `reviews only files matching ${value.join(", ")}` : "reviews every file"),
+  "modules.review.exclude": (value) => (value.length ? `leaves out files matching ${value.join(", ")}` : "leaves nothing out"),
+  "modules.review.skip.drafts": (value) => (value ? "skips draft pull requests" : "reviews draft pull requests"),
+  "modules.review.skip.authors": (value) => `skips pull requests by ${inList(value, "nobody")}`,
+  "modules.review.skip.labels": (value) => `skips pull requests labelled ${inList(value, "(none)")}`,
+  "modules.review.trigger": (value) => `reviews on these events: ${list(value.map((entry) => (entry.startsWith("label:") ? `labelled ${entry.slice(6)}` : entry.replaceAll("_", " "))))}`,
+  "modules.review.catchUp": (value) => (value === "off" ? "runs no catch-up pass for missed events" : `runs a catch-up pass for missed events ${value === "hourly" ? "every hour" : `on the cron ${value}`}`),
+  "modules.review.minSeverity": (value) => `reports findings of ${value} severity or higher`,
+  "modules.review.maxFindings": (value) => (value === null ? "reports every finding" : `reports at most ${value} findings per review`),
+  "modules.review.language": (value) => `writes the review in ${value}`,
+  "modules.review.limits.reviewsPerDay": (value) => (value === null ? "no limit on reviews per day" : `at most ${value} reviews per day; later ones are skipped and the reason recorded`),
+  "modules.review.limits.maxDiffLines": (value) => (value === null ? "no limit on diff size" : `skips a pull request whose diff is over ${value} lines, and records why`),
+  "modules.review.experts": (value) => `reviews with ${inList(value, "the built-in reviewer")}`,
+  "modules.botPullRequests.authors": (value) => `covers pull requests by ${inList(value, "nobody")}`,
+  "modules.botPullRequests.action": (value) => ({ review: "reviews them in a lane of their own", label: "labels them without a review", "merge-when-green": "merges them once checks are green and review passes" })[value],
+  "modules.scheduledReview.sink.webhook": (value) => `findings are posted to ${hostOf(value)}`,
+  "modules.scheduledReview.limits.maxFindings": (value) => (value === null ? "no limit on findings per run" : `at most ${value} findings per run`),
+  "modules.scheduledReview.pauseWhenNoiseAbove": (value) => (value === null ? "never pauses itself" : `pauses itself when more than ${Math.round(value * 100)}% of findings are closed as noise`),
+  "modules.triage.mode": (value) => (value === "handle"
+    ? "assesses new issues and offers them to delivery itself"
+    : "assesses new issues and comments; the label is applied only after the owner agrees"),
+  "modules.delivery.pilot": (value) => (value ? "delivery runs as a pilot" : "delivery runs without pilot limits"),
+  "modules.delivery.repair": (value) => (value ? "the repair loop answers review feedback and failing checks" : "the repair loop is off"),
+  "modules.delivery.reportFactoryDefects": (value) => (value ? "a runtime defect is reported as a Discussion in this repository" : "runtime defects are not reported"),
+  "modules.merge.scope": (value) => (value === "twoWayDoors"
+    ? "merges changes that are green, approved on the exact head and touch no one-way path"
+    : "merges dependency-bot pull requests that are green and reviewed"),
+};
+
+/**
+ * What a value looks like in the report. A webhook URL's path is the credential of most webhook services, so only
+ * its host is shown; every other value is printed as written.
+ */
+const shown = (path, value) => (path === "modules.scheduledReview.sink.webhook" && typeof value === "string" ? `https://${hostOf(value)}/…` : value);
+
+/** "accepted, not yet active (#NNN)", or "accepted, not yet active (no issue assigned yet)". */
+const pendingText = (issue) => `accepted, not yet active (${issue === null ? "no issue assigned yet" : `#${issue}`})`;
+
 // ---- data model ----
 
-function sourceOf(config, path, legacy) {
-  // The file spells requiredChecks as checks.required.
-  const recorded = config.sources?.[path.replace(/\.requiredChecks$/, ".checks.required")];
+const pathInFile = (path) => path.replace(/\.requiredChecks$/, ".checks.required");
+
+function sourceOf(config, path) {
+  const recorded = config.sources?.[pathInFile(path)];
   if (recorded === "env") return "env";
-  if (legacy) return LEGACY_RELEASE_PATHS.has(path) ? "default" : "file";
   if (recorded) return recorded;
   const limit = /^modules\.delivery\.limits\.(.+)$/.exec(path);
   if (limit && config.sources?.[`overrides.limits.${limit[1]}`]) return config.sources[`overrides.limits.${limit[1]}`];
   return "default";
 }
 
-function modelOf(config, legacy) {
+function modelOf(config) {
   const chain = config.runtime?.modelChain ?? [];
   const path = "overrides.runtime.modelChain";
-  const source = legacy ? (config.sources?.[path] === "env" ? "env" : "file") : (config.sources?.[path] ?? "default");
-  return { model: chain[0] ?? null, source: sourceLabel(source, path) };
+  return { model: chain[0] ?? null, source: sourceLabel(config.sources?.[path] ?? "default", path) };
 }
 
-function identityOf(config, { appId, appSlug, forge }, legacy) {
+function identityOf(config, { appId, appSlug, forge }) {
   const login = config.identities?.[config.identity]?.login;
   const fromEnv = config.sources?.["identities.master.login"] === "env";
   let slug = null;
   if (appSlug) slug = String(appSlug).replace(/\[bot\]$/, "");
-  else if (legacy || fromEnv) slug = login ? login.replace(/\[bot\]$/, "") : null;
+  else if (fromEnv) slug = login ? login.replace(/\[bot\]$/, "") : null;
   return {
     login: slug ? `${slug}[bot]` : null,
     text: slug
       ? `${slug}[bot]`
-      : legacy || forge === "gitlab"
+      : forge === "gitlab"
         ? `not set yet (mordecai init configures it; until then ${login ?? "mordecai-factory[bot]"})`
-        // A version 1 file has no identity key: the login is the GitHub variable FACTORY_APP_SLUG, or the release default (GitLab has no App).
+        // The login is the GitHub variable FACTORY_APP_SLUG, or the release default (GitLab has no App).
         : `not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>; mordecai init sets it on a new install; until then ${login ?? "mordecai-factory[bot]"})`,
     appId: appId ? String(appId) : null,
   };
 }
 
-function expertsOf(config) {
-  const custom = config.customExperts ?? {};
-  const tools = config.tools ?? {};
-  const describeTool = (name) => {
-    const tool = tools[name];
-    return {
-      name,
-      type: tool?.type ?? "mcp",
-      host: tool?.url ? hostOf(tool.url) : null,
-      secret: tool?.tokenFrom ?? null,
-    };
-  };
-  const names = config.modules.dailyReview.experts;
-  const experts = names.map((name) => {
-    const entry = custom[name];
-    return entry
-      ? {
-          name, source: "custom", listed: true, instructions: entry.instructions, tools: entry.tools.map(describeTool),
-          ...(BUILTIN_EXPERTS.includes(name) ? { overridesBuiltin: true } : {}),
-        }
-      : { name, source: "builtin", listed: true, instructions: null, tools: [] };
-  });
-  // A custom expert the file defines but dailyReview.experts does not name is still declared (and validated): say so.
-  for (const [name, entry] of Object.entries(custom)) {
-    if (names.includes(name)) continue;
-    experts.push({
-      name, source: "custom", listed: false, instructions: entry.instructions, tools: entry.tools.map(describeTool),
-      ...(BUILTIN_EXPERTS.includes(name) ? { overridesBuiltin: true } : {}),
-    });
-  }
-  const used = new Set(experts.flatMap((expert) => expert.tools.map((tool) => tool.name)));
-  return { experts, tools: [...used].map(describeTool) };
+/** The listed scheduled-review experts, each marked built in or custom. Only a built-in runs (#159). */
+function expertsOf(names) {
+  return names.map((name) => (BUILTIN_EXPERTS.includes(name)
+    ? { name, source: "builtin", runs: true }
+    : { name, source: "custom", runs: false, file: `.mordecai/experts/${name}.md`, issue: 159 }));
 }
 
-/** The listed experts that run: a built-in, or a custom one named like a built-in (the built-in still runs). */
-const runsOf = (experts) => experts.filter((expert) => expert.listed && (expert.source === "builtin" || expert.overridesBuiltin));
+/**
+ * Every leaf of the settings that apply to all modules, as [dotted path, value], whatever its source.
+ * `modules` are walked per module by the caller.
+ */
+function settingLeaves(config) {
+  const out = [];
+  for (const key of ["model", "budget", "labels", "forge", "inbox", "trust"]) {
+    if (config[key] !== undefined) leaves(config[key], key, out);
+  }
+  if (config.runtime?.repository !== undefined) out.push(["runtime.repository", config.runtime.repository]);
+  return out;
+}
 
-function moduleData(name, config, ctx, legacy) {
+/** Leaves of one module's view that the file sets (not enabled, impliedBy), as [path, value]. */
+function moduleLeaves(name, config) {
+  const { enabled: _enabled, impliedBy: _impliedBy, ...rest } = config.modules[name];
+  return leaves(rest, `modules.${name}`);
+}
+
+/** The `path = value: effect` lines for the leaves a file sets, with the "not yet active" mark where it applies. */
+function settingsOf(config, entries) {
+  return entries
+    .filter(([path]) => config.sources?.[path] === "file" && Object.hasOwn(EFFECTS, path))
+    .map(([path, value]) => {
+      const issue = notYetActive(path, value);
+      return {
+        path,
+        value: shown(path, value),
+        effect: EFFECTS[path](value),
+        ...(issue !== undefined ? { status: pendingText(issue), notYetActive: issue } : {}),
+      };
+    });
+}
+
+function moduleData(name, config, ctx) {
   const view = config.modules[name];
   const common = { enabled: view.enabled === true, ...(view.impliedBy ? { impliedBy: view.impliedBy } : {}) };
   if (!common.enabled) {
     const example = name === "operations" ? "operations: { url: https://example.com/health }" : `${name}: {}`;
-    const add = `add \`${example}\` under modules`;
-    return { ...common, howToEnable: ctx.legacy ? `switch to version: 1 first (mordecai sync --migrate), then ${add}` : add };
+    return { ...common, howToEnable: `add \`${example}\` under modules` };
   }
   const forge = ctx.forge === "gitlab" ? "gitlab" : "github";
   const request = forge === "gitlab" ? "merge requests" : "pull requests";
@@ -279,9 +346,11 @@ function moduleData(name, config, ctx, legacy) {
   const model = ctx.model;
   const schedules = schedulesOf(name, view, forge);
   const scheduleText = list(schedules.map((entry) => entry.text));
-  if (name === "pullRequestReview") {
+  const settings = settingsOf(config, moduleLeaves(name, config));
+  const withSettings = { ...common, ...(settings.length ? { settings } : {}) };
+  if (name === "review") {
     return {
-      ...common,
+      ...withSettings,
       runsOn: `${request} opened, updated, reopened or marked ready, from branches in this repository (forks are skipped)${
         schedules.length ? `; also ${scheduleText}, to catch missed events` : ""
       }`,
@@ -289,18 +358,26 @@ function moduleData(name, config, ctx, legacy) {
       schedules: schedules.map(({ cron, timezone }) => ({ cron, timezone })),
       identity,
       model,
-      skills: [...view.skills],
       publishes: forge === "gitlab"
         ? 'one review comment and a "Factory Review" status per head'
         : 'one review comment and a "Factory Review" check per head',
       merges: "never. Merges stay with maintainers.",
     };
   }
-  if (name === "dailyReview") {
-    const { experts, tools } = expertsOf(config);
+  if (name === "botPullRequests") {
     return {
-      ...common,
-      runsOn: `${scheduleText}, or on demand${runsOf(experts).length === 0 ? `; ${NOTHING_TO_RUN}` : ""}`,
+      ...withSettings,
+      runsOn: `nothing yet (${pendingText(152)}): no lane for ${list(view.authors)} exists`,
+      authors: [...view.authors],
+      action: view.action,
+      publishes: "nothing yet",
+    };
+  }
+  if (name === "scheduledReview") {
+    const experts = expertsOf(view.experts);
+    return {
+      ...withSettings,
+      runsOn: `${scheduleText}, or on demand${experts.some((expert) => expert.runs) ? "" : `; ${NOTHING_TO_RUN}`}`,
       schedules: schedules.map(({ cron, timezone }) => ({ cron, timezone })),
       schedule: view.schedule,
       timezone: view.timezone,
@@ -308,34 +385,59 @@ function moduleData(name, config, ctx, legacy) {
       identity,
       model,
       experts,
-      tools,
       publish: view.publish,
       publishes: publishWording(view.publish),
     };
   }
-  if (name === "delivery") {
-    const twoWay = view.merge === "twoWayDoors";
-    const checks = [...new Set([...REQUIRED_CHECKS, ...view.requiredChecks])];
+  if (name === "triage") {
+    const delivery = config.modules.delivery.enabled;
     return {
-      ...common,
-      runsOn: intakeWording(view.intake),
+      ...withSettings,
+      runsOn: `${intakeWording(view.mode)}. ${delivery
+        ? `Its own workflow and its issues-write-only token are ${pendingText(155)}; until then the delivery jobs act on this mode`
+        : `Nothing runs until delivery is enabled or its own workflow lands (${pendingText(155)})`}`,
+      mode: view.mode,
+      identity,
+      publishes: "assessments as issue comments; the ready label only after the owner agrees (advise) or on its own (handle)",
+    };
+  }
+  if (name === "delivery") {
+    return {
+      ...withSettings,
+      runsOn: intakeWording(config.autonomy.triageMode),
       backgroundPasses: backgroundPasses(name, forge),
       schedules: schedules.map(({ cron, timezone }) => ({ cron, timezone })),
-      intake: view.intake,
+      intake: config.autonomy.triageMode,
       identity,
       model,
       publishes: "Changes on factory/* branches",
-      merge: view.merge,
-      merges: twoWay
-        ? `two-way-door Changes that pass review and required checks: ${list(checks)}; one-way doors wait for the owner`
-        : "never. Merges stay with maintainers.",
-      requiredChecks: twoWay ? checks : [...view.requiredChecks],
+      pilot: view.pilot,
+      repair: view.repair,
+      merges: config.autonomy.mergeTwoWayDoors ? "two-way-door Changes (see merge)" : "never. Merges stay with maintainers.",
+      requiredChecks: [...view.requiredChecks],
       conflicts: view.conflicts,
       limits: { ...view.limits },
     };
   }
+  if (name === "merge") {
+    const twoWay = view.scope === "twoWayDoors";
+    const checks = [...new Set([...REQUIRED_CHECKS, ...config.modules.delivery.requiredChecks])];
+    return {
+      ...withSettings,
+      runsOn: twoWay
+        ? "Changes the delivery jobs finish, on their own schedule"
+        : `nothing yet (${pendingText(152)}): no lane for dependency-bot pull requests exists`,
+      scope: view.scope,
+      identity,
+      publishes: twoWay ? "merges" : "nothing yet",
+      merges: twoWay
+        ? `two-way-door Changes that pass review and required checks: ${list(checks)}; one-way doors wait for the owner`
+        : "nothing yet",
+      requiredChecks: twoWay ? checks : [],
+    };
+  }
   return {
-    ...common,
+    ...withSettings,
     runsOn: view.url ? `health URL ${view.url} ${scheduleText}` : "no health URL configured; nothing is probed",
     schedules: schedules.map(({ cron, timezone }) => ({ cron, timezone })),
     url: view.url,
@@ -348,42 +450,64 @@ function moduleData(name, config, ctx, legacy) {
   };
 }
 
-function resolvedValues(name, config, legacy) {
-  return leaves(config.modules[name], `modules.${name}`).map(([path, value]) => ({
-    path,
-    value,
-    source: sourceLabel(sourceOf(config, path, legacy), path),
-  }));
+function resolvedValues(name, config) {
+  return moduleLeaves(name, config).map(([path, value]) => {
+    const issue = notYetActive(path, value);
+    return {
+      path,
+      value: shown(path, value),
+      source: sourceLabel(sourceOf(config, path), path),
+      ...(issue !== undefined ? { status: pendingText(issue), notYetActive: issue } : {}),
+    };
+  });
+}
+
+/** Everything the file sets that validates but has no runtime yet, as { path, issue }. */
+function pendingOf(config) {
+  const entries = [...settingLeaves(config), ...MODULE_NAMES.filter((name) => config.modules[name].enabled).flatMap((name) => moduleLeaves(name, config))];
+  const set = entries.filter(([path]) => config.sources?.[path] === "file");
+  const found = set.flatMap(([path, value]) => {
+    const issue = notYetActive(path, value);
+    return issue === undefined ? [] : [{ path, issue }];
+  });
+  // A module with no key of its own that is still not built (botPullRequests: {}, triage: {}) is named once.
+  for (const name of ["botPullRequests", "triage"]) {
+    const at = `modules.${name}`;
+    if (config.modules[name].enabled && !found.some((entry) => entry.path.startsWith(`${at}.`))) found.push({ path: at, issue: notYetActive(at) });
+  }
+  return found;
 }
 
 function buildReport(config, options) {
-  const legacy = !config.version;
   const ctx = {
-    legacy,
     forge: options.forge,
-    identity: identityOf(config, options, legacy),
-    model: modelOf(config, legacy),
+    identity: identityOf(config, options),
+    model: modelOf(config),
   };
   const modules = {};
   for (const name of MODULE_NAMES) {
-    modules[name] = moduleData(name, config, ctx, legacy);
+    modules[name] = moduleData(name, config, ctx);
   }
   const byOverrides = Object.fromEntries(rolesEnabledByOverrides(config).map((role) => [role, { ...config.roles[role].permissions }]));
+  const settings = settingsOf(config, settingLeaves(config));
+  const pending = pendingOf(config);
   return {
     release: options.release ?? "unknown",
-    configVersion: legacy ? null : config.version,
-    legacy,
+    configVersion: config.version,
     ...(Object.keys(byOverrides).length > 0 ? { rolesEnabledByOverrides: byOverrides } : {}),
-    header: header(options.release ?? "unknown", legacy, options.cli === true),
+    header: header(options.release ?? "unknown", options.cli === true),
     ...(options.configPath ? { configPath: options.configPath } : {}),
     ...(options.pinned ? { pinned: { sha: options.pinned.sha, tag: options.pinned.tag ?? null } } : {}),
+    ...(settings.length ? { settings } : {}),
     modules,
+    ...(pending.length ? { notYetActive: pending } : {}),
+    notAvailable: [{ command: "mordecai report", issue: 147 }, { command: "mordecai remove", issue: 147 }],
   };
 }
 
 /** `cli`: the release is the checkout running this command, not the one a repository pins. */
-function header(release, legacy, cli = false) {
-  return `Mordecai ${cli ? "CLI " : ""}${release} · ${legacy ? "legacy factory.yaml (no version key)" : "factory.yaml v1"}`;
+function header(release, cli = false) {
+  return `Mordecai ${cli ? "CLI " : ""}${release} · factory.yaml v1`;
 }
 
 // ---- rendering ----
@@ -409,6 +533,9 @@ function row(label, text) {
   return [pad + first, ...rest.map((line) => " ".repeat(pad.length) + line)];
 }
 
+/** One setting: `path = value: effect (accepted, not yet active (#NNN))`. */
+const settingText = (setting) => `${setting.path} = ${Array.isArray(setting.value) ? `[${list(setting.value)}]` : valueText(setting.value)}: ${setting.effect}${setting.status ? ` (${setting.status})` : ""}`;
+
 function renderModule(name, data) {
   const head = name.padEnd(19);
   if (!data.enabled) return [`${head}disabled (${data.howToEnable})`];
@@ -418,31 +545,19 @@ function renderModule(name, data) {
   data.backgroundPasses?.forEach(({ cron, job, purpose }, index) => {
     lines.push(`  ${(index === 0 ? "Background" : "").padEnd(LABEL_WIDTH)}${cron}  ${job} (${purpose})`);
   });
-  const id = data.identity;
-  lines.push(...row("Identity", id.appId ? `${id.text} (GitHub App ${id.appId})` : id.text));
+  if (data.identity) {
+    const id = data.identity;
+    lines.push(...row("Identity", id.appId ? `${id.text} (GitHub App ${id.appId})` : id.text));
+  }
   if (data.model) {
     lines.push(...row("Model", data.model.model ? `${data.model.model} (${data.model.source})` : "none configured"));
   }
-  if (data.skills?.length) lines.push(...row("Skills", list(data.skills)));
   if (data.experts) {
-    // A custom expert is validated, not executed (config.experts.lenses leaves it out): it is listed below as such, never as running.
-    const runs = runsOf(data.experts);
+    // A custom expert is accepted, not run (#159): the list says which of the listed experts run.
+    const runs = data.experts.filter((expert) => expert.runs);
     lines.push(...row("Experts", runs.length > 0 ? list(runs.map((expert) => expert.name)) : "none run yet (every listed expert is custom)"));
-    for (const expert of data.experts.filter((entry) => entry.source === "custom")) {
-      const tools = expert.tools.length ? `; tools: ${list(expert.tools.map((tool) => tool.name))}` : "";
-      if (!expert.listed) {
-        lines.push(...row("", `${expert.name}: custom, instructions ${expert.instructions}${tools}; not in dailyReview.experts ${NOT_RUN}`));
-      } else if (expert.overridesBuiltin) {
-        lines.push(...row("", `${expert.name}: custom override of the built-in (not executed yet; the built-in runs)`));
-      } else {
-        lines.push(...row("", `${expert.name}: custom, instructions ${expert.instructions}${tools} ${NOT_RUN}`));
-      }
-    }
-    for (const tool of data.tools) {
-      lines.push(...row("Tool", `${tool.name}: ${tool.type}, host ${tool.host ?? "unknown"}, token from secret ${tool.secret ?? "unknown"} ${NOT_RUN}`));
-    }
-    if (data.tools.length > 0 || data.experts.some((expert) => expert.source === "custom")) {
-      lines.push(...row("Note", "Custom experts and tools are validated but not run in this release."));
+    for (const expert of data.experts.filter((entry) => !entry.runs)) {
+      lines.push(...row("", `${expert.name}: custom, ${expert.file}; ${pendingText(expert.issue)}`));
     }
   }
   if (data.recovery) lines.push(...row("Recovery", data.recovery));
@@ -458,21 +573,22 @@ function renderModule(name, data) {
     if (l.riskLabels?.length) parts.push(`exclusive risk lanes: ${list(l.riskLabels)}`);
     lines.push(...row("Limits", parts.join(" · ")));
   }
+  for (const setting of data.settings ?? []) lines.push(...row("Setting", settingText(setting)));
   return lines;
 }
 
 /**
- * The value as the table shows it. dailyReview.experts is the list that runs: a custom expert is validated, never
- * executed, so a name that is only custom carries `(custom, not run)` (a custom file named like a built-in leaves the built-in running).
+ * The value as the table shows it. scheduledReview.experts is the list that runs: a custom expert is accepted, never
+ * executed, so a name that is not built in carries `(custom, not run)`.
  */
-function tableValue(entry, config) {
-  if (entry.path !== "modules.dailyReview.experts" || !Array.isArray(entry.value)) return valueText(entry.value);
-  const custom = config.customExperts ?? {};
-  return entry.value.map((expert) => (Object.hasOwn(custom, expert) && !BUILTIN_EXPERTS.includes(expert) ? `${expert} (custom, not run)` : expert)).join(", ") || "none";
+function tableValue(entry) {
+  if (!["modules.scheduledReview.experts", "modules.review.experts"].includes(entry.path) || !Array.isArray(entry.value)) return valueText(entry.value);
+  return entry.value.map((expert) => (BUILTIN_EXPERTS.includes(expert) ? expert : `${expert} (custom, not run)`)).join(", ") || "none";
 }
 
-function renderTable(name, rows, config) {
-  const texts = rows.map((entry) => tableValue(entry, config));
+function renderTable(name, rows) {
+  const texts = rows.map((entry) => tableValue(entry));
+  const sources = rows.map((entry) => (entry.status ? `${entry.source}; ${entry.status}` : entry.source));
   const width = Math.max(...rows.map((entry) => entry.path.length), 4);
   const valueWidth = Math.max(...texts.map((text) => text.length), 5);
   const line = (a, b, c) => `  ${a.padEnd(width)}  ${b.padEnd(valueWidth)}  ${c}`.trimEnd();
@@ -480,7 +596,7 @@ function renderTable(name, rows, config) {
     "",
     `Resolved values for ${name}`,
     line("Path", "Value", "Source"),
-    ...rows.map((entry, index) => line(entry.path, texts[index], entry.source)),
+    ...rows.map((entry, index) => line(entry.path, texts[index], sources[index])),
   ];
 }
 
@@ -495,11 +611,10 @@ export function explain(config, options = {}) {
     throw new Error(`Unknown module "${options.module}" (want ${MODULE_NAMES.join(", ")})`);
   }
   const report = buildReport(config, options);
-  const legacy = report.legacy;
   const selected = options.module;
   if (options.json) {
     if (selected) {
-      report.resolved = { [selected]: resolvedValues(selected, config, legacy) };
+      report.resolved = { [selected]: resolvedValues(selected, config) };
     }
     return `${JSON.stringify(report, null, 2)}\n`;
   }
@@ -512,6 +627,11 @@ export function explain(config, options = {}) {
   for (const name of MODULE_NAMES) {
     lines.push(...renderModule(name, report.modules[name]));
   }
+  // Settings that apply to every module, listed only when the file sets them.
+  if (report.settings) {
+    lines.push("", "Settings");
+    for (const setting of report.settings) lines.push(...row("", settingText(setting)));
+  }
   // A role no enabled module derives, kept by overrides.roles: workflows that gate on the role still run.
   const byOverrides = Object.entries(report.rolesEnabledByOverrides ?? {});
   if (byOverrides.length > 0) {
@@ -520,7 +640,8 @@ export function explain(config, options = {}) {
       lines.push(...row(role, `enabled by overrides (${list(Object.entries(permissions).map(([scope, level]) => `${scope}:${level}`))})`));
     }
   }
-  if (selected) lines.push(...renderTable(selected, resolvedValues(selected, config, legacy), config));
+  if (selected) lines.push(...renderTable(selected, resolvedValues(selected, config)));
+  lines.push("", `Not available yet: ${list(report.notAvailable.map((entry) => `\`${entry.command}\``))} (#${report.notAvailable[0].issue}).`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -637,12 +758,7 @@ export async function main(argv = []) {
     process.stderr.write(`${configLoadMessage(configPath ?? "factory.yaml", error)}\n`);
     return EX_NO_CONFIG;
   }
-  const missing = missingInstructionFiles(config, cwd);
-  if (missing.length > 0) {
-    process.stderr.write(`${missing.join("\n")}\n`);
-    return EX_NO_CONFIG;
-  }
-  for (const message of [...customExpertWarnings(config), ...legacyScopeWarnings(config), ...configFileWarnings(findConfig(undefined, env, { cwdOnly: true, cwd }))]) process.stderr.write(`warning: ${message}\n`);
+  for (const message of [...customExpertWarnings(config), ...configFileWarnings(findConfig(undefined, env, { cwdOnly: true, cwd }))]) process.stderr.write(`warning: ${message}\n`);
   process.stdout.write(explain(config, { ...options, release: releaseLabel(), cli: true, pinned: pinnedRelease(cwd), configPath }));
   return 0;
 }

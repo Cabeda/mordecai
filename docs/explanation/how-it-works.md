@@ -8,14 +8,17 @@ You choose what Mordecai does. Each choice is a module in `factory.yaml`.
 
 | Module | What it does |
 |---|---|
-| `pullRequestReview` | Reviews pull requests from branches in your repository and publishes a signed review. |
-| `dailyReview` | Runs experts over the default branch on a schedule and publishes a preview, a digest, or issues. |
+| `review` | Reviews pull requests from branches in your repository and publishes a signed review. |
+| `botPullRequests` | A lane for dependency-bot pull requests. Accepted, not yet active (#152). |
+| `scheduledReview` | Runs experts over the default branch on a schedule and publishes a job summary, a digest, or issues. |
+| `triage` | Assesses new issues and offers them to delivery. Holds `issues: write` and nothing else. |
 | `delivery` | Turns an issue you offer into a reviewed pull request, repairs it, and hands it to you. |
+| `merge` | Merges changes that are green, reviewed on the exact head and touch no one-way door. |
 | `operations` | Probes a health URL and reports, or restarts named apps once. |
 
-Modules are independent. A review-only repository never gets a labels setup, a ruleset, a Gate 1 script or write access to code. Each module asks the GitHub App for only the permissions its roles hold. See [Permissions](../reference/permissions.md).
+Modules are independent, with two real dependencies: merging needs review, and delivery runs review. A review-only repository never gets a labels setup, a ruleset, a Gate 1 script or write access to code. Each module asks the GitHub App for only the permissions its roles hold. See [Permissions](../reference/permissions.md).
 
-Mordecai merges nothing unless you set `delivery.merge: twoWayDoors`. Even then it merges only changes whose undo is one revert. See [One-way paths](../reference/one-way-paths.md).
+Mordecai merges nothing unless you enable `modules.merge` with `scope: twoWayDoors`. Even then it merges only changes whose undo is one revert. See [One-way paths](../reference/one-way-paths.md).
 
 ## From `factory.yaml` to a run
 
@@ -74,7 +77,7 @@ Everything the model reads is untrusted: issue text, comments, pull request file
 
 ## Daily review
 
-The daily review is separate from delivery on purpose. Experts read a snapshot of the default branch and return findings in one validated shape. The publisher files them according to `publish` and never adds `ready-for-agent`. Promotion to the delivery queue runs only when the delivery module is on and its `intake` policy allows it. The implementing model cannot promote its own finding.
+The daily review is separate from delivery on purpose. Experts read a snapshot of the default branch and return findings in one validated shape. The publisher files them according to `publish` and never adds `ready-for-agent`. Promotion to the delivery queue runs only when the delivery module is on and the `triage` module is set to `handle`. The implementing model cannot promote its own finding.
 
 ## Forges
 

@@ -4,9 +4,8 @@ import { basename, extname, join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { parseSimpleYaml } from "./factory-yaml.mjs";
 import { parseModelChain } from "./model-chain.mjs";
-import { MIGRATE_HINT, isV1, legacyKeysOf, legacyModules, normalizeConfig } from "./modules.mjs";
+import { isV1, normalizeConfig } from "./modules.mjs";
 import { BUILTIN_EXPERTS } from "./release-defaults.mjs";
-import { pathGlobProblem } from "./path-globs.mjs";
 import { canonicalRepository } from "./repository.mjs";
 
 /**
@@ -20,9 +19,10 @@ import { canonicalRepository } from "./repository.mjs";
  *      committed policy, reviewed like code. Parsed by the dependency-free
  *      subset parser in factory-yaml.mjs because several factory jobs run
  *      with no install step.
- *   3. factory.json at the project root — legacy fallback for checkouts and
- *      FACTORY_CONFIG targets that still speak JSON.
- *   4. No implicit defaults: the file must be complete, as factory.json was.
+ *   3. factory.json at the project root — the same version 1 file written as
+ *      JSON.
+ *   4. The release defaults of this Mordecai release (release-defaults.mjs):
+ *      a module written as `{}` means "these defaults".
  *
  * When this loader itself lives in an extracted runtime checkout (Mordecai
  * consumed as a submodule under .factory-runtime/), the consumer root — the
@@ -33,15 +33,13 @@ import { canonicalRepository } from "./repository.mjs";
  * directory, resolved by the same yaml-before-json rule — and wins over the
  * project-root lookup. File format follows the extension.
  *
- * Two shapes. A file with `version: 1` is the module shape (modules.mjs turns
- * it into the internal shape below, using this release's defaults). A file
- * without `version` is the legacy shape and loads exactly as before; it only
- * gains `version: 0` and a `modules` view of what it effectively enables.
+ * One shape: a file with `version: 1` (modules.mjs validates it and turns it
+ * into the internal view the factory scripts read, using this release's
+ * defaults). Any other file is refused with the line to add.
  */
 const CONFIG_NAMES = ["factory.yaml", "factory.yml", "factory.json"];
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
-/** No factory.yaml where a CLI command looked. Never falls back to the CLI's own checkout. */
 /**
  * How a failure to load a config file is told: a file the system could not read says so (`Cannot read <path>: ENOENT ...`);
  * a file that was read and is not valid is named by its path alone (`<path>: <message>`).
@@ -52,9 +50,10 @@ export function configLoadMessage(path, error) {
   return unreadable ? `Cannot read ${path}: ${message}` : `${path}: ${message}`;
 }
 
+/** No factory.yaml where a CLI command looked. Never falls back to the CLI's own checkout. */
 export class NoConfigError extends Error {
   constructor(cwd) {
-    super(`No factory.yaml in ${cwd}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` (PATH is a local clone of ${canonicalRepository()}; see docs/tutorials/review-your-first-pull-request.md#pin-a-commit) to start, or set FACTORY_CONFIG.`);
+    super(`No factory.yaml in ${cwd}. Run \`mordecai init --module review --sha <commit> --runtime PATH\` (PATH is a local clone of ${canonicalRepository()}; see docs/tutorials/review-your-first-pull-request.md#pin-a-commit) to start, or set FACTORY_CONFIG.`);
     this.name = "NoConfigError";
   }
 }
@@ -128,8 +127,8 @@ export function readyLabel(sourceEnv = env) {
 export function applyFactoryEnvOverrides(config, sourceEnv = env) {
   config.runtime ??= {};
   config.limits ??= {};
-  // A v1 config carries a `sources` map (where each resolved value came from);
-  // an env override marks the value it replaced. Legacy configs have none.
+  // A loaded config carries a `sources` map (where each resolved value came from);
+  // an env override marks the value it replaced.
   const mark = (path) => {
     if (config.sources) config.sources[path] = "env";
   };
@@ -190,7 +189,6 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
   if (present(sourceEnv.FACTORY_APP_SLUG)) {
     const slug = String(sourceEnv.FACTORY_APP_SLUG).trim();
     if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) throw new Error("Invalid FACTORY_APP_SLUG");
-    // A legacy file that names no identity has no login to replace; the converter refuses it (see convertConfiguration).
     const account = config.identities?.[config.identity];
     if (account) {
       account.login = `${slug}[bot]`;
@@ -223,14 +221,14 @@ export function applyFactoryEnvOverrides(config, sourceEnv = env) {
  *             owner agrees on the Issue (`/factory agree`).
  *   handle  — assess and offer automatically; only genuine owner choices
  *             escalate, as a question, never as an offer.
- * Legacy `promoteIssues: true` maps to handle for intake-on-open compat.
+ * It is `modules.triage.mode` when that module is enabled.
  */
 export function triageMode(config = loadConfig()) {
   const mode = config.autonomy?.triageMode;
   if (mode !== undefined && !["off", "advise", "handle"].includes(mode)) {
     throw new Error(`Invalid autonomy.triageMode: ${mode} (want off, advise, or handle)`);
   }
-  return mode ?? (config.autonomy?.promoteIssues === true ? "handle" : "off");
+  return mode ?? "off";
 }
 
 /**
@@ -242,106 +240,33 @@ export function findConfig(file, sourceEnv = env, options = {}) {
   return resolveConfigFile(file, sourceEnv, options);
 }
 
-/** What `loadConfig(..., { convertModulesWithoutVersion: true })` records when it adds the missing `version: 1` to `file`. */
-export const modulesWithoutVersion = (file) => `${basename(String(file))} has modules: without version: 1; the conversion adds version: 1`;
-
-function loadV1(raw, sourceEnv) {
-  const config = applyFactoryEnvOverrides(normalizeConfig(raw), sourceEnv);
-  // The modules view reports the effective limits, including env overrides.
-  config.modules.delivery.limits = { ...config.modules.delivery.limits, ...config.limits };
-  return config;
-}
-
 /**
- * The legacy-shaped config a parsed file's legacy keys describe, as `loadConfig` builds it: a `version` key and a
- * stray `modules:` block are not read. `mordecai sync --migrate` compares the file it converts with this.
- */
-export function legacyConfigFrom(raw, sourceEnv = env) {
-  const { version: _version, modules: _modules, ...legacy } = structuredClone(raw);
-  const config = applyFactoryEnvOverrides(legacy, sourceEnv);
-  assertLegacyExtras(config);
-  config.version = 0;
-  config.modules = legacyModules(config);
-  return config;
-}
-
-/**
- * `options.convertModulesWithoutVersion` is for `mordecai sync --migrate` only: a file that has
- * `modules:` and nothing legacy but no `version` is read as the version 1 file its author meant, and the
- * result carries `conversion` (what the migration will change). Every other caller keeps the rejection.
+ * Read and validate a factory.yaml (or the same file as JSON). Anything but a `version: 1` file is refused:
+ * the loader has no other shape to read.
  */
 export function loadConfig(file, sourceEnv = env, options = {}) {
   const target = resolveConfigFile(file, sourceEnv, options);
   const text = readFileSync(target, "utf8");
   const extension = extname(String(target)).toLowerCase();
   const raw = extension === ".yaml" || extension === ".yml" ? parseSimpleYaml(text) : JSON.parse(text);
-  if (isV1(raw)) return loadV1(raw, sourceEnv);
-  if (options.convertModulesWithoutVersion === true && raw !== null && typeof raw === "object" && !Array.isArray(raw) &&
-      !Object.hasOwn(raw, "version") && Object.hasOwn(raw, "modules") && legacyKeysOf(raw).length === 0) {
-    return { ...loadV1({ ...raw, version: 1 }, sourceEnv), conversion: [modulesWithoutVersion(target)], configFile: target };
+  if (!isV1(raw)) {
+    const isObject = raw !== null && typeof raw === "object" && !Array.isArray(raw);
+    if (isObject && Object.hasOwn(raw, "version") && raw.version !== null) {
+      throw new Error(`Unsupported factory config version: ${JSON.stringify(raw.version)} (this release reads version: 1)`);
+    }
+    throw new Error(`${basename(String(target))} needs a \`version: 1\` line (this release reads only version 1; see docs/reference/factory-yaml.md)`);
   }
-  // `version` selects the module shape. An absent key, `version:` with no value
-  // and `version: 0` / `"0"` are the legacy shape (what a loaded legacy config
-  // reports is `version: 0`); any other value is not a legacy file and must not
-  // be silently read as one.
-  const isObject = raw !== null && typeof raw === "object" && !Array.isArray(raw);
-  if (isObject && Object.hasOwn(raw, "version") && raw.version !== null && raw.version !== 0 && raw.version !== "0") {
-    throw new Error(`Unsupported factory config version: ${JSON.stringify(raw.version)} (this release reads version: 1, or no version for the legacy shape)`);
-  }
-  // A `modules:` map in a file the loader reads as legacy would be dropped
-  // without a word and replaced by what the legacy keys imply.
-  if (isObject && Object.hasOwn(raw, "modules")) {
-    throw new Error(`modules: requires a version: 1 line in ${basename(String(target))}; ${MIGRATE_HINT}.`);
-  }
-  const config = applyFactoryEnvOverrides(raw, sourceEnv);
-  assertLegacyExtras(config);
-  config.version = 0;
-  config.modules = legacyModules(config);
+  const config = applyFactoryEnvOverrides(normalizeConfig(raw), sourceEnv);
+  // The modules view reports the effective limits, including env overrides.
+  config.modules.delivery.limits = { ...config.modules.delivery.limits, ...config.limits };
   return config;
 }
 
 const BOT_LOGIN = /^[\w-]+\[bot\]$/;
 
 /**
- * What is wrong with the legacy-only extras a file may carry: `identities.<id>.legacyLogins` (bot logins an earlier
- * installation acted as) and `delivery.oneWayPaths` (repository path globs). Version 1 validates its own spellings
- * (`overrides.legacyLogins`, `modules.delivery.oneWayPaths`) in modules.mjs.
- * @returns {string[]}
- */
-export function legacyExtrasProblems(config) {
-  const problems = [];
-  const identities = config?.identities;
-  if (identities !== null && typeof identities === "object" && !Array.isArray(identities)) {
-    for (const [name, account] of Object.entries(identities)) {
-      if (account === null || typeof account !== "object" || !Object.hasOwn(account, "legacyLogins")) continue;
-      const logins = account.legacyLogins;
-      if (!Array.isArray(logins)) problems.push(`identities.${name}.legacyLogins: expected a list of bot logins`);
-      else logins.forEach((login, index) => {
-        if (typeof login !== "string" || !BOT_LOGIN.test(login)) problems.push(`identities.${name}.legacyLogins[${index}]: expected a bot login such as old-factory[bot]`);
-      });
-    }
-  }
-  const delivery = config?.delivery;
-  if (delivery !== null && typeof delivery === "object" && Object.hasOwn(delivery, "oneWayPaths")) {
-    const paths = delivery.oneWayPaths;
-    if (!Array.isArray(paths)) problems.push("delivery.oneWayPaths: expected a list of path globs");
-    else paths.forEach((glob, index) => {
-      const problem = pathGlobProblem(glob);
-      if (problem) problems.push(`delivery.oneWayPaths[${index}]: ${problem} (expected a repository-relative path glob)`);
-    });
-  }
-  return problems;
-}
-
-function assertLegacyExtras(config) {
-  const problems = legacyExtrasProblems(config);
-  if (problems.length > 0) throw new Error(problems.join("\n"));
-}
-
-/**
- * Bot logins an earlier factory installation acted as, from `identities.<id>.legacyLogins`
- * (legacy shape) or `overrides.legacyLogins` (version 1). Historical comments and commits
- * from them still count as the factory's own. None by default.
+ * Bot logins an earlier factory installation acted as, from `overrides.legacyLogins`.
+ * Historical comments and commits from them still count as the factory's own. None by default.
  * @returns {string[]}
  */
 export function legacyLogins(config = loadConfig()) {
@@ -391,7 +316,7 @@ export function scheduleSpellingWarnings(text) {
   const messages = [];
   for (const line of String(text).split("\n")) {
     const match = /^\s*schedule:[ \t]+(\*[^#\n]*?)[ \t]*(?:#.*)?$/.exec(line);
-    if (match) messages.push(`modules.dailyReview.schedule: quote it ("${match[1]}"); other YAML tools read a leading * as an alias`);
+    if (match) messages.push(`modules.scheduledReview.schedule: quote it ("${match[1]}"); other YAML tools read a leading * as an alias`);
   }
   return messages;
 }
@@ -407,49 +332,26 @@ export function configFileWarnings(file) {
   }
 }
 
-/**
- * Errors for custom experts whose `instructions` file is missing under
- * `root` (the repository root). Messages are ready to print.
- */
-export function missingInstructionFiles(config, root) {
-  const messages = [];
-  for (const [name, entry] of Object.entries(config?.customExperts ?? {})) {
-    const path = entry?.instructions;
-    if (typeof path === "string" && !existsSync(join(root, path))) {
-      messages.push(`experts.${name}.instructions: ${path} does not exist; create it or correct the path`);
-    }
-  }
-  return messages;
-}
-
-/** Why a daily review whose list names only custom experts does nothing: they are validated, not executed. */
-export const NOTHING_TO_RUN = "no built-in expert is listed, so the daily review has nothing to run";
+/** Why a scheduled review whose list names only custom experts does nothing: they are accepted, not run (#159). */
+export const NOTHING_TO_RUN = "no built-in expert is listed, so the scheduled review has nothing to run";
 
 /**
- * Warnings for custom experts. Custom experts are validated but not run in
- * this release. A custom expert named like a built-in overrides it by design;
- * until custom experts run, the built-in still does. Messages are ready to print.
- *
- * Only experts the daily review would use are mentioned, and a custom name is
- * attributed to `dailyReview.experts` only when the file itself lists it there.
+ * Warnings for a scheduled review that names a custom expert (a name that is not built in, read from
+ * .mordecai/experts/<name>.md once #159 lands). Until then it is accepted and not run. Messages are ready to print.
  */
 export function customExpertWarnings(config) {
-  if (config?.modules?.dailyReview?.enabled !== true) return [];
-  const custom = config.customExperts ?? {};
-  const selected = config.modules.dailyReview.experts ?? [];
-  const listed = config.sources?.["modules.dailyReview.experts"] !== "default";
+  if (config?.modules?.scheduledReview?.enabled !== true) return [];
+  const selected = config.modules.scheduledReview.experts ?? [];
+  const listed = config.sources?.["modules.scheduledReview.experts"] !== "default";
   const messages = [];
   for (const name of selected) {
-    if (!Object.hasOwn(custom, name)) continue;
-    if (BUILTIN_EXPERTS.includes(name)) {
-      messages.push(`experts.${name} overrides the built-in ${name} expert; in this release the built-in still runs and ${custom[name].instructions} is not read`);
-    } else if (listed) {
-      messages.push(`dailyReview.experts: ${name} is a custom expert; custom experts are validated but not run in this release`);
+    if (!BUILTIN_EXPERTS.includes(name) && listed) {
+      messages.push(`scheduledReview.experts: ${name} is not a built-in expert; custom experts (.mordecai/experts/${name}.md) are accepted but not yet active (#159)`);
     }
   }
-  // Custom experts are not executed: with no built-in left in the list, the daily review would run nothing.
+  // Custom experts are not executed: with no built-in left in the list, the scheduled review would run nothing.
   if (!selected.some((name) => BUILTIN_EXPERTS.includes(name))) {
-    messages.push(`dailyReview.experts: ${NOTHING_TO_RUN}`);
+    messages.push(`scheduledReview.experts: ${NOTHING_TO_RUN}`);
   }
   return messages;
 }

@@ -1,13 +1,18 @@
 Mordecai v0.0.0-eval · factory.yaml v1
 
-pullRequestReview  disabled (add `pullRequestReview: {}` under modules)
-dailyReview        enabled
+review             disabled (add `review: {}` under modules)
+botPullRequests    disabled (add `botPullRequests: {}` under modules)
+scheduledReview    enabled
   Runs on      every day at 07:17 (UTC), or on demand
   Identity     not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>;
                mordecai init sets it on a new install; until then mordecai-factory[bot])
   Model        opencode-go/muse-ember-1.1-free (release default)
-  Experts      ux, security, qa, tester, devops, architecture, sre, product
+  Experts      security, architecture
   Publishes    one digest issue per day titled "Mordecai daily review YYYY-MM-DD", labelled
                factory:digest, never queued for delivery
+triage             disabled (add `triage: {}` under modules)
 delivery           disabled (add `delivery: {}` under modules)
+merge              disabled (add `merge: {}` under modules)
 operations         disabled (add `operations: { url: https://example.com/health }` under modules)
+
+Not available yet: `mordecai report`, `mordecai remove` (#147).

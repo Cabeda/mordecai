@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { loadConfig, resolveRole } from "../factory/config.mjs";
 import { parseExpertResults, sanitizeLine, sanitizeText } from "../factory/expert-result.mjs";
+import { PUBLISH_RUNTIME_MODE } from "../factory/release-defaults.mjs";
 
 // The labels live in labels.mjs so `mordecai explain` can name them without
 // loading the publisher.
@@ -52,9 +53,13 @@ export function parseArgs(argv) {
   return out;
 }
 
-/** Flag > FACTORY_DAILY_PUBLISH > dailyReview.publish in config > digest. */
+/**
+ * Flag > FACTORY_DAILY_PUBLISH > modules.scheduledReview.publish in config > digest. The flag and the variable use the
+ * workflows' words (preview, digest, issue); the configuration's `summary`, `digest`, `issues` and `webhook` map to them.
+ */
 export function resolvePublishMode(flag, env, config) {
-  const mode = flag ?? (env.FACTORY_DAILY_PUBLISH?.trim() || undefined) ?? config?.modules?.dailyReview?.publish ?? "digest";
+  const configured = config?.modules?.scheduledReview?.publish;
+  const mode = flag ?? (env.FACTORY_DAILY_PUBLISH?.trim() || undefined) ?? (configured === undefined ? undefined : PUBLISH_RUNTIME_MODE[configured] ?? configured) ?? "digest";
   if (!PUBLISH_MODES.includes(mode)) throw new Error(`Invalid --publish ${JSON.stringify(mode)} (want ${PUBLISH_MODES.join(", ")})`);
   return mode;
 }
@@ -93,9 +98,8 @@ export function trustedLogin(config) {
  * decision when the delivery module accepts untriaged work automatically.
  */
 export function promotionConfigured(config) {
-  const delivery = config?.modules?.delivery;
-  if (delivery?.enabled && delivery.intake === "handle") return true;
-  return config?.version !== 1 && (config?.autonomy?.promoteIssues === true || config?.autonomy?.triageMode === "handle");
+  const { delivery, triage } = config?.modules ?? {};
+  return delivery?.enabled === true && triage?.enabled === true && triage.mode === "handle";
 }
 
 /** `canPromote` from scripts/factory/promotion.ts, or a function that never promotes. */

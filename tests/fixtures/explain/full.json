@@ -1,11 +1,231 @@
 {
   "release": "v1.6.0",
   "configVersion": 1,
-  "legacy": false,
   "header": "Mordecai v1.6.0 · factory.yaml v1",
+  "settings": [
+    {
+      "path": "model.endpoint",
+      "value": "https://llm-gateway.example.com/v1",
+      "effect": "model calls go to llm-gateway.example.com instead of the default provider",
+      "status": "accepted, not yet active (#146)",
+      "notYetActive": 146
+    },
+    {
+      "path": "model.tokenFrom",
+      "value": "LLM_TOKEN",
+      "effect": "the model token is read from the secret LLM_TOKEN",
+      "status": "accepted, not yet active (#146)",
+      "notYetActive": 146
+    },
+    {
+      "path": "budget.monthlyUsd",
+      "value": 20,
+      "effect": "spending is capped at $20 for the budget period",
+      "status": "accepted, not yet active (#146)",
+      "notYetActive": 146
+    },
+    {
+      "path": "budget.until",
+      "value": "monthly",
+      "effect": "the budget period is a calendar month",
+      "status": "accepted, not yet active (#146)",
+      "notYetActive": 146
+    },
+    {
+      "path": "budget.onExceed",
+      "value": "pause",
+      "effect": "at the cap a run is skipped, and the reason is recorded; nothing else is stopped",
+      "status": "accepted, not yet active (#146)",
+      "notYetActive": 146
+    },
+    {
+      "path": "labels.finding",
+      "value": "type::bug",
+      "effect": "issues for findings carry the label type::bug",
+      "status": "accepted, not yet active (#151)",
+      "notYetActive": 151
+    },
+    {
+      "path": "labels.digest",
+      "value": "type::report",
+      "effect": "digest issues carry the label type::report",
+      "status": "accepted, not yet active (#151)",
+      "notYetActive": 151
+    },
+    {
+      "path": "labels.ready",
+      "value": "ready-for-agent",
+      "effect": "an issue is offered to delivery with the label ready-for-agent",
+      "status": "accepted, not yet active (#151)",
+      "notYetActive": 151
+    },
+    {
+      "path": "forge.gitlab.host",
+      "value": "gitlab.example.com",
+      "effect": "GitLab components are included from gitlab.example.com",
+      "status": "accepted, not yet active (#153)",
+      "notYetActive": 153
+    },
+    {
+      "path": "forge.gitlab.componentPath",
+      "value": "platform/mordecai",
+      "effect": "GitLab components are included from the project platform/mordecai",
+      "status": "accepted, not yet active (#153)",
+      "notYetActive": 153
+    },
+    {
+      "path": "inbox.mention",
+      "value": [
+        "your-github-login"
+      ],
+      "effect": "@your-github-login are mentioned in what Mordecai posts",
+      "status": "accepted, not yet active (#158)",
+      "notYetActive": 158
+    },
+    {
+      "path": "trust.autoPromote",
+      "value": false,
+      "effect": "Mordecai never moves itself to a higher trust level; the owner does",
+      "status": "accepted, not yet active (#156)",
+      "notYetActive": 156
+    },
+    {
+      "path": "runtime.repository",
+      "value": "example-org/mordecai-mirror",
+      "effect": "the runtime and the called workflows come from example-org/mordecai-mirror, a mirror, instead of Cabeda/mordecai"
+    }
+  ],
   "modules": {
-    "pullRequestReview": {
+    "review": {
       "enabled": true,
+      "settings": [
+        {
+          "path": "modules.review.publish",
+          "value": "summary",
+          "effect": "writes only the job summary: no comment, no check, no label",
+          "status": "accepted, not yet active (#144)",
+          "notYetActive": 144
+        },
+        {
+          "path": "modules.review.comment",
+          "value": "update",
+          "effect": "keeps one comment per pull request and edits it",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.check",
+          "value": "none",
+          "effect": "reports no check",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.include",
+          "value": [
+            "services/payments/**"
+          ],
+          "effect": "reviews only files matching services/payments/**",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.exclude",
+          "value": [
+            "**/*.lock",
+            "**/generated/**"
+          ],
+          "effect": "leaves out files matching **/*.lock, **/generated/**",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.skip.drafts",
+          "value": true,
+          "effect": "skips draft pull requests",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.skip.authors",
+          "value": [
+            "renovate[bot]"
+          ],
+          "effect": "skips pull requests by renovate[bot]",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.skip.labels",
+          "value": [
+            "no-ai-review"
+          ],
+          "effect": "skips pull requests labelled no-ai-review",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.trigger",
+          "value": [
+            "opened",
+            "ready_for_review"
+          ],
+          "effect": "reviews on these events: opened, ready for review",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.catchUp",
+          "value": "off",
+          "effect": "runs no catch-up pass for missed events",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.minSeverity",
+          "value": "medium",
+          "effect": "reports findings of medium severity or higher",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.maxFindings",
+          "value": 5,
+          "effect": "reports at most 5 findings per review",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.language",
+          "value": "en",
+          "effect": "writes the review in en",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.limits.reviewsPerDay",
+          "value": 20,
+          "effect": "at most 20 reviews per day; later ones are skipped and the reason recorded",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.limits.maxDiffLines",
+          "value": 1500,
+          "effect": "skips a pull request whose diff is over 1500 lines, and records why",
+          "status": "accepted, not yet active (#143)",
+          "notYetActive": 143
+        },
+        {
+          "path": "modules.review.experts",
+          "value": [
+            "security"
+          ],
+          "effect": "reviews with security",
+          "status": "accepted, not yet active (#159)",
+          "notYetActive": 159
+        }
+      ],
       "runsOn": "pull requests opened, updated, reopened or marked ready, from branches in this repository (forks are skipped); also every 30 minutes, to catch missed events",
       "backgroundPasses": [
         {
@@ -28,22 +248,64 @@
         "model": "opencode-go/muse-ember-1.1-free",
         "source": "release default"
       },
-      "skills": [
-        ".agents/skills/api-compatibility"
-      ],
       "publishes": "one review comment and a \"Factory Review\" check per head",
       "merges": "never. Merges stay with maintainers."
     },
-    "dailyReview": {
+    "botPullRequests": {
       "enabled": true,
-      "runsOn": "Monday to Friday at 08:00 (Europe/Lisbon), or on demand",
+      "settings": [
+        {
+          "path": "modules.botPullRequests.authors",
+          "value": [
+            "renovate[bot]",
+            "dependabot[bot]"
+          ],
+          "effect": "covers pull requests by renovate[bot], dependabot[bot]",
+          "status": "accepted, not yet active (#152)",
+          "notYetActive": 152
+        },
+        {
+          "path": "modules.botPullRequests.action",
+          "value": "review",
+          "effect": "reviews them in a lane of their own",
+          "status": "accepted, not yet active (#152)",
+          "notYetActive": 152
+        }
+      ],
+      "runsOn": "nothing yet (accepted, not yet active (#152)): no lane for renovate[bot], dependabot[bot] exists",
+      "authors": [
+        "renovate[bot]",
+        "dependabot[bot]"
+      ],
+      "action": "review",
+      "publishes": "nothing yet"
+    },
+    "scheduledReview": {
+      "enabled": true,
+      "settings": [
+        {
+          "path": "modules.scheduledReview.limits.maxFindings",
+          "value": 5,
+          "effect": "at most 5 findings per run",
+          "status": "accepted, not yet active (#150)",
+          "notYetActive": 150
+        },
+        {
+          "path": "modules.scheduledReview.pauseWhenNoiseAbove",
+          "value": 0.5,
+          "effect": "pauses itself when more than 50% of findings are closed as noise",
+          "status": "accepted, not yet active (#150)",
+          "notYetActive": 150
+        }
+      ],
+      "runsOn": "Monday at 08:00 (Europe/Lisbon), or on demand",
       "schedules": [
         {
-          "cron": "0 8 * * 1-5",
+          "cron": "0 8 * * 1",
           "timezone": "Europe/Lisbon"
         }
       ],
-      "schedule": "0 8 * * 1-5",
+      "schedule": "0 8 * * 1",
       "timezone": "Europe/Lisbon",
       "backgroundPasses": [],
       "identity": {
@@ -57,48 +319,62 @@
       },
       "experts": [
         {
-          "name": "architecture",
-          "source": "custom",
-          "listed": true,
-          "instructions": ".github/mordecai/architecture.md",
-          "tools": [
-            {
-              "name": "serviceCatalog",
-              "type": "mcp",
-              "host": "catalog.internal.example",
-              "secret": "SERVICE_CATALOG_TOKEN"
-            }
-          ],
-          "overridesBuiltin": true
-        },
-        {
           "name": "security",
           "source": "builtin",
-          "listed": true,
-          "instructions": null,
-          "tools": []
+          "runs": true
         },
         {
-          "name": "qa",
+          "name": "architecture",
           "source": "builtin",
-          "listed": true,
-          "instructions": null,
-          "tools": []
+          "runs": true
         }
       ],
-      "tools": [
+      "publish": "digest",
+      "publishes": "one digest issue per day titled \"Mordecai daily review YYYY-MM-DD\", labelled factory:digest, never queued for delivery"
+    },
+    "triage": {
+      "enabled": true,
+      "settings": [
         {
-          "name": "serviceCatalog",
-          "type": "mcp",
-          "host": "catalog.internal.example",
-          "secret": "SERVICE_CATALOG_TOKEN"
+          "path": "modules.triage.mode",
+          "value": "advise",
+          "effect": "assesses new issues and comments; the label is applied only after the owner agrees",
+          "status": "accepted, not yet active (#155)",
+          "notYetActive": 155
         }
       ],
-      "publish": "issue",
-      "publishes": "one issue per finding labelled factory:explored, at most 5 per run, never queued for delivery, plus the digest issue labelled factory:digest"
+      "runsOn": "issues labelled ready-for-agent; Mordecai assesses new issues and comments, and the label is applied only after the owner agrees. Its own workflow and its issues-write-only token are accepted, not yet active (#155); until then the delivery jobs act on this mode",
+      "mode": "advise",
+      "identity": {
+        "login": null,
+        "text": "not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>; mordecai init sets it on a new install; until then mordecai-factory[bot])",
+        "appId": null
+      },
+      "publishes": "assessments as issue comments; the ready label only after the owner agrees (advise) or on its own (handle)"
     },
     "delivery": {
       "enabled": true,
+      "settings": [
+        {
+          "path": "modules.delivery.pilot",
+          "value": true,
+          "effect": "delivery runs as a pilot",
+          "status": "accepted, not yet active (no issue assigned yet)",
+          "notYetActive": null
+        },
+        {
+          "path": "modules.delivery.repair",
+          "value": false,
+          "effect": "the repair loop is off",
+          "status": "accepted, not yet active (no issue assigned yet)",
+          "notYetActive": null
+        },
+        {
+          "path": "modules.delivery.reportFactoryDefects",
+          "value": false,
+          "effect": "runtime defects are not reported"
+        }
+      ],
       "runsOn": "issues labelled ready-for-agent; Mordecai assesses new issues and comments, and the label is applied only after the owner agrees",
       "backgroundPasses": [
         {
@@ -163,8 +439,9 @@
         "source": "release default"
       },
       "publishes": "Changes on factory/* branches",
-      "merge": "manual",
-      "merges": "never. Merges stay with maintainers.",
+      "pilot": true,
+      "repair": false,
+      "merges": "two-way-door Changes (see merge)",
       "requiredChecks": [
         "CI"
       ],
@@ -177,6 +454,34 @@
           "database"
         ]
       }
+    },
+    "merge": {
+      "enabled": true,
+      "settings": [
+        {
+          "path": "modules.merge.scope",
+          "value": "twoWayDoors",
+          "effect": "merges changes that are green, approved on the exact head and touch no one-way path"
+        }
+      ],
+      "runsOn": "Changes the delivery jobs finish, on their own schedule",
+      "scope": "twoWayDoors",
+      "identity": {
+        "login": null,
+        "text": "not set (set FACTORY_APP_SLUG: gh variable set FACTORY_APP_SLUG --body <slug>; mordecai init sets it on a new install; until then mordecai-factory[bot])",
+        "appId": null
+      },
+      "publishes": "merges",
+      "merges": "two-way-door Changes that pass review and required checks: CI, Analyze (javascript-typescript), Typecheck, Lint, Dependency Audit, Build, PR Links Issue; one-way doors wait for the owner",
+      "requiredChecks": [
+        "CI",
+        "Analyze (javascript-typescript)",
+        "Typecheck",
+        "Lint",
+        "Dependency Audit",
+        "Build",
+        "PR Links Issue"
+      ]
     },
     "operations": {
       "enabled": true,
@@ -198,5 +503,157 @@
       },
       "publishes": "health reports; apps are never restarted"
     }
-  }
+  },
+  "notYetActive": [
+    {
+      "path": "model.endpoint",
+      "issue": 146
+    },
+    {
+      "path": "model.tokenFrom",
+      "issue": 146
+    },
+    {
+      "path": "budget.monthlyUsd",
+      "issue": 146
+    },
+    {
+      "path": "budget.until",
+      "issue": 146
+    },
+    {
+      "path": "budget.onExceed",
+      "issue": 146
+    },
+    {
+      "path": "labels.finding",
+      "issue": 151
+    },
+    {
+      "path": "labels.digest",
+      "issue": 151
+    },
+    {
+      "path": "labels.ready",
+      "issue": 151
+    },
+    {
+      "path": "forge.gitlab.host",
+      "issue": 153
+    },
+    {
+      "path": "forge.gitlab.componentPath",
+      "issue": 153
+    },
+    {
+      "path": "inbox.mention",
+      "issue": 158
+    },
+    {
+      "path": "trust.autoPromote",
+      "issue": 156
+    },
+    {
+      "path": "modules.review.publish",
+      "issue": 144
+    },
+    {
+      "path": "modules.review.comment",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.check",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.include",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.exclude",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.skip.drafts",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.skip.authors",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.skip.labels",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.trigger",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.catchUp",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.minSeverity",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.maxFindings",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.language",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.limits.reviewsPerDay",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.limits.maxDiffLines",
+      "issue": 143
+    },
+    {
+      "path": "modules.review.experts",
+      "issue": 159
+    },
+    {
+      "path": "modules.botPullRequests.authors",
+      "issue": 152
+    },
+    {
+      "path": "modules.botPullRequests.action",
+      "issue": 152
+    },
+    {
+      "path": "modules.scheduledReview.limits.maxFindings",
+      "issue": 150
+    },
+    {
+      "path": "modules.scheduledReview.pauseWhenNoiseAbove",
+      "issue": 150
+    },
+    {
+      "path": "modules.triage.mode",
+      "issue": 155
+    },
+    {
+      "path": "modules.delivery.pilot",
+      "issue": null
+    },
+    {
+      "path": "modules.delivery.repair",
+      "issue": null
+    }
+  ],
+  "notAvailable": [
+    {
+      "command": "mordecai report",
+      "issue": 147
+    },
+    {
+      "command": "mordecai remove",
+      "issue": 147
+    }
+  ]
 }

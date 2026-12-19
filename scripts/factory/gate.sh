@@ -25,7 +25,7 @@ while IFS= read -r -d '' source; do
 done < <(git ls-files --cached --others --exclude-standard -z -- '*.sh')
 
 node "$runtime/scripts/smoke-config.mjs" factory.yaml
-for config in examples/*.factory.yaml; do
+for config in examples/v1/*.factory.yaml; do
   node "$runtime/scripts/smoke-config.mjs" "$config"
 done
 

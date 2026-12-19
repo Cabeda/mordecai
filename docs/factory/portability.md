@@ -5,7 +5,7 @@ a consumer supplies policy, agent instructions and validation commands. A separa
 factory repository is not required to test these interfaces here.
 
 The current configuration entry point is `factory.yaml` at the project root
-(legacy `factory.json` still loads when no yaml exists). Precedence, highest
+(the same version 1 file as `factory.json` loads when no yaml exists). Precedence, highest
 first: `FACTORY_*` env vars — GitHub repository variables bound into the job
 env by the workflows, which is how deployment overrides arrive — then the
 committed yaml. `FACTORY_CONFIG` can point the loader at another policy file

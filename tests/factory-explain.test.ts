@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, describe, it } from "node:test";
 import { customExpertWarnings, loadConfig } from "../scripts/factory/config.mjs";
-import { normalizeConfig } from "../scripts/factory/modules.mjs";
+import { MODULE_NAMES, normalizeConfig } from "../scripts/factory/modules.mjs";
 import { JOB_PURPOSES, backgroundPasses, describeCron, explain, pinnedRelease, releaseLabel, schedulesOf } from "../scripts/factory/cli/explain.mjs";
 import { githubWorkflow, MODULE_WORKFLOWS } from "../scripts/factory/sync/generate.mjs";
 import { DIGEST_LABEL, EXPLORED_LABEL } from "../scripts/daily-review/labels.mjs";
@@ -24,8 +24,7 @@ const RELEASE = "v1.6.0";
 const REVIEW_ONLY = join(ROOT, "examples/v1/review-only.factory.yaml");
 const FULL = join(ROOT, "examples/v1/full.factory.yaml");
 const WEB_APP = join(ROOT, "examples/v1/web-app.factory.yaml");
-const LEGACY = join(ROOT, "examples/web-app.factory.yaml");
-const LEGACY_WITHOUT_OPERATIONS = join(ROOT, "examples/dotfiles.factory.yaml");
+const OWN = join(ROOT, "factory.yaml");
 
 type Options = { module?: string; json?: boolean; appSlug?: string; appId?: string; forge?: string };
 
@@ -48,10 +47,15 @@ describe("mordecai explain", () => {
   it("review-only", () => golden("review-only.txt", render(REVIEW_ONLY)));
   it("full", () => golden("full.txt", render(FULL)));
   it("web-app v1", () => golden("web-app-v1.txt", render(WEB_APP)));
-  it("legacy factory.yaml", () => {
-    const text = render(LEGACY);
-    assert.match(text, /^Mordecai v1\.6\.0 · legacy factory\.yaml \(no version key\)\n/);
-    golden("legacy-web-app.txt", text);
+  it("the repository's own factory.yaml", () => {
+    const text = render(OWN);
+    assert.match(text, /^Mordecai v1\.6\.0 · factory\.yaml v1\n/);
+    // The merger and the operator are kept by overrides: no module derives them, but the workflows gate on both.
+    assert.match(text, /^ {2}merger {7}enabled by overrides/m);
+    assert.match(text, /^ {2}operator {5}enabled by overrides/m);
+    assert.match(text, /^ {2}Experts {6}security, qa, tester, devops$/m);
+    assert.match(text, /^triage {13}disabled/m);
+    assert.match(text, /^merge {14}disabled/m);
   });
   it("names the app when known", () => {
     const text = render(REVIEW_ONLY, { appSlug: "acme-mordecai", appId: "123456" });
@@ -61,7 +65,7 @@ describe("mordecai explain", () => {
     assert.match(render(REVIEW_ONLY, {}, { FACTORY_APP_SLUG: "acme-mordecai" }), /Identity {5}acme-mordecai\[bot\]/);
   });
   it("shows where each daily review value came from", () => {
-    golden("module-dailyReview-full.txt", render(FULL, { module: "dailyReview" }));
+    golden("module-scheduledReview-full.txt", render(FULL, { module: "scheduledReview" }));
   });
   it("marks env overrides in resolved values", () => {
     const env = { FACTORY_ISSUES_PER_DAY: "5", FACTORY_RISK_LABELS: "billing" };
@@ -74,10 +78,24 @@ describe("mordecai explain", () => {
     const text = render(REVIEW_ONLY, {}, { FACTORY_MODEL_CHAIN: "opencode-go/deepseek-v4.1-flash" });
     assert.match(text, /Model {8}opencode-go\/deepseek-v4\.1-flash \(env FACTORY_MODEL_CHAIN\)/);
   });
-  it("never prints a tool URL path or a secret value", () => {
+  it("never prints a model endpoint path or a token", () => {
     const text = render(FULL).replace(/\s+/g, " ");
-    assert.match(text, /host catalog\.internal\.example, token from secret SERVICE_CATALOG_TOKEN/);
-    assert.doesNotMatch(text, /\/mcp/);
+    assert.match(text, /model calls go to llm-gateway\.example\.com instead of the default provider/);
+    assert.match(text, /the model token is read from the secret LLM_TOKEN/);
+    // The webhook sink prints its host only.
+    const dir = mkdtempSync(join(tmpdir(), "explain-webhook-"));
+    try {
+      const file = join(dir, "factory.yaml");
+      writeFileSync(file, 'version: 1\nmodules:\n  scheduledReview:\n    publish: webhook\n    sink: { webhook: https://bridge.example.com/hooks/secret-path }\n');
+      const hooked = explain(loadConfig(file, {}), { release: RELEASE }).replace(/\s+/g, " ");
+      assert.match(hooked, /findings are posted to bridge\.example\.com/);
+      assert.doesNotMatch(hooked, /secret-path/, "a webhook's path is its credential");
+      assert.match(hooked, /sink\.webhook = https:\/\/bridge\.example\.com\/…:/);
+      assert.doesNotMatch(explain(loadConfig(file, {}), { release: RELEASE, json: true }), /secret-path/);
+      assert.doesNotMatch(explain(loadConfig(file, {}), { release: RELEASE, module: "scheduledReview" }), /secret-path/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it("explains two-way-door merging with the built-in checks", () => {
     const text = render(WEB_APP).replace(/\s+/g, " ");
@@ -86,24 +104,29 @@ describe("mordecai explain", () => {
   });
   it("emits the same data as JSON with stable keys", () => {
     const json = JSON.parse(render(FULL, { json: true }));
-    assert.deepEqual(Object.keys(json), ["release", "configVersion", "legacy", "header", "modules"]);
-    assert.deepEqual(Object.keys(json.modules), ["pullRequestReview", "dailyReview", "delivery", "operations"]);
+    assert.deepEqual(Object.keys(json), ["release", "configVersion", "header", "settings", "modules", "notYetActive", "notAvailable"]);
+    assert.deepEqual(Object.keys(json.modules), [...MODULE_NAMES]);
     assert.equal(json.configVersion, 1);
-    assert.equal(json.modules.dailyReview.runsOn, "Monday to Friday at 08:00 (Europe/Lisbon), or on demand");
-    assert.deepEqual(json.modules.dailyReview.tools, [
-      { name: "serviceCatalog", type: "mcp", host: "catalog.internal.example", secret: "SERVICE_CATALOG_TOKEN" },
+    assert.equal(json.modules.scheduledReview.runsOn, "Monday at 08:00 (Europe/Lisbon), or on demand");
+    assert.deepEqual(json.modules.scheduledReview.experts, [
+      { name: "security", source: "builtin", runs: true }, { name: "architecture", source: "builtin", runs: true },
     ]);
     golden("full.json", render(FULL, { json: true }));
   });
   it("marks disabled modules in JSON", () => {
     const json = JSON.parse(render(REVIEW_ONLY, { json: true }));
-    assert.equal(json.modules.pullRequestReview.enabled, true);
-    assert.deepEqual(json.modules.dailyReview, { enabled: false, howToEnable: "add `dailyReview: {}` under modules" });
+    assert.equal(json.modules.review.enabled, true);
+    assert.deepEqual(json.modules.scheduledReview, { enabled: false, howToEnable: "add `scheduledReview: {}` under modules" });
+    assert.equal(json.notYetActive, undefined, "a file that sets nothing pending lists nothing");
   });
   it("adds resolved values to JSON for --module", () => {
-    const json = JSON.parse(render(FULL, { json: true, module: "dailyReview" }));
-    assert.deepEqual(json.resolved.dailyReview.find((entry: { path: string }) => entry.path === "modules.dailyReview.timezone"), {
-      path: "modules.dailyReview.timezone", value: "Europe/Lisbon", source: "factory.yaml",
+    const json = JSON.parse(render(FULL, { json: true, module: "scheduledReview" }));
+    assert.deepEqual(json.resolved.scheduledReview.find((entry: { path: string }) => entry.path === "modules.scheduledReview.timezone"), {
+      path: "modules.scheduledReview.timezone", value: "Europe/Lisbon", source: "factory.yaml",
+    });
+    // A key whose runtime is not built carries the issue that builds it.
+    assert.deepEqual(json.resolved.scheduledReview.find((entry: { path: string }) => entry.path === "modules.scheduledReview.pauseWhenNoiseAbove"), {
+      path: "modules.scheduledReview.pauseWhenNoiseAbove", value: 0.5, source: "factory.yaml", status: "accepted, not yet active (#150)", notYetActive: 150,
     });
   });
   it("throws on an unknown module", () => {
@@ -139,7 +162,7 @@ describe("mordecai explain", () => {
       }
     }
     assert.ok(checked >= 8, "the table must have schedules to check");
-    assert.match(text, /pullRequestReview enabled Runs on .*also every 30 minutes, to catch missed events/);
+    assert.match(text, /review enabled Runs on .*also every 30 minutes, to catch missed events/);
   });
   it("lists delivery's background passes one per line, `<cron>  <job id> (<purpose>)`, with a purpose for every delivery job", () => {
     const lines = render(FULL).split("\n");
@@ -165,100 +188,94 @@ describe("mordecai explain", () => {
     const dir = mkdtempSync(join(tmpdir(), "explain-labels-"));
     try {
       const file = join(dir, "factory.yaml");
-      writeFileSync(file, readFileSync(FULL, "utf8").replace("publish: issue ", "publish: digest "));
-      const digest = explain(loadConfig(file, {}), { release: RELEASE, module: "dailyReview" }).replace(/\s+/g, " ");
-      assert.ok(digest.includes(
-        `one digest issue per day titled "Mordecai daily review YYYY-MM-DD", labelled ${DIGEST_LABEL}, never queued for delivery`));
-      const issue = explain(loadConfig(FULL, {}), { release: RELEASE, module: "dailyReview" }).replace(/\s+/g, " ");
+      writeFileSync(file, readFileSync(FULL, "utf8").replace("publish: digest ", "publish: issues "));
+      const issue = explain(loadConfig(file, {}), { release: RELEASE, module: "scheduledReview" }).replace(/\s+/g, " ");
       assert.ok(issue.includes(`one issue per finding labelled ${EXPLORED_LABEL}, at most 5 per run, never queued for delivery`));
       assert.ok(issue.includes(`digest issue labelled ${DIGEST_LABEL}`));
+      const digest = explain(loadConfig(FULL, {}), { release: RELEASE, module: "scheduledReview" }).replace(/\s+/g, " ");
+      assert.ok(digest.includes(
+        `one digest issue per day titled "Mordecai daily review YYYY-MM-DD", labelled ${DIGEST_LABEL}, never queued for delivery`));
+      writeFileSync(file, readFileSync(FULL, "utf8").replace("publish: digest ", "publish: summary "));
+      assert.match(explain(loadConfig(file, {}), { release: RELEASE }).replace(/\s+/g, " "), /Publishes a job summary only; nothing is posted/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
     assert.equal(publisher.DIGEST_LABEL, DIGEST_LABEL);
     assert.equal(publisher.EXPLORED_LABEL, EXPLORED_LABEL);
   });
-  it("marks custom experts and tools as validated but not executed", () => {
+  it("prints each setting you write with its effect, and marks the ones whose runtime is not built with their issue", () => {
     const text = render(FULL).replace(/\s+/g, " ");
-    // The tool row. The expert in the example is named like a built-in, so it is an override, not a custom row.
-    assert.equal(text.match(/\(validated, not executed yet\)/g)?.length, 1);
-    assert.equal(text.match(/Custom experts and tools are validated but not run in this release\./g)?.length, 1);
-    assert.doesNotMatch(render(REVIEW_ONLY), /validated/);
-  });
-  it("says a custom expert named like a built-in overrides it, and that the built-in still runs", () => {
-    const text = render(FULL).replace(/\s+/g, " ");
-    assert.ok(text.includes("architecture: custom override of the built-in (not executed yet; the built-in runs)"), text);
-    assert.doesNotMatch(text, /architecture: custom, instructions/);
+    for (const expected of [
+      "model.endpoint = https://llm-gateway.example.com/v1: model calls go to llm-gateway.example.com instead of the default provider (accepted, not yet active (#146))",
+      "budget.monthlyUsd = 20: spending is capped at $20 for the budget period (accepted, not yet active (#146))",
+      "budget.until = monthly: the budget period is a calendar month (accepted, not yet active (#146))",
+      "budget.onExceed = pause: at the cap a run is skipped, and the reason is recorded; nothing else is stopped (accepted, not yet active (#146))",
+      "labels.finding = type::bug: issues for findings carry the label type::bug (accepted, not yet active (#151))",
+      "forge.gitlab.componentPath = platform/mordecai: GitLab components are included from the project platform/mordecai (accepted, not yet active (#153))",
+      "inbox.mention = [your-github-login]: @your-github-login are mentioned in what Mordecai posts (accepted, not yet active (#158))",
+      "trust.autoPromote = false: Mordecai never moves itself to a higher trust level; the owner does (accepted, not yet active (#156))",
+      "modules.review.publish = summary: writes only the job summary: no comment, no check, no label (accepted, not yet active (#144))",
+      "modules.review.catchUp = off: runs no catch-up pass for missed events (accepted, not yet active (#143))",
+      "modules.review.experts = [security]: reviews with security (accepted, not yet active (#159))",
+      "modules.botPullRequests.action = review: reviews them in a lane of their own (accepted, not yet active (#152))",
+      "modules.scheduledReview.limits.maxFindings = 5: at most 5 findings per run (accepted, not yet active (#150))",
+      "modules.triage.mode = advise:",
+      "(accepted, not yet active (#155))",
+      "modules.merge.scope = twoWayDoors: merges changes that are green, approved on the exact head and touch no one-way path operations enabled",
+    ]) assert.ok(text.includes(expected), `missing: ${expected}`);
+    // runtime.repository is active (sync writes it): no mark.
+    assert.match(text, /runtime\.repository = example-org\/mordecai-mirror: the runtime and the called workflows come from example-org\/mordecai-mirror, a mirror, instead of \S+\/mordecai\n?/.source ? /runtime\.repository = example-org\/mordecai-mirror: the runtime and the called workflows come from example-org\/mordecai-mirror, a mirror, instead of \S+/ : /x/);
+    assert.doesNotMatch(text, /runtime\.repository[^.]*\(accepted/);
+    // A key that runs today is not marked, and a file that sets none of the pending keys has no mark at all.
+    assert.doesNotMatch(render(REVIEW_ONLY), /accepted, not yet active/);
+    assert.doesNotMatch(text, /modules\.scheduledReview\.schedule[^(]*\(accepted/);
+    // The footer names the commands that are not available yet.
+    assert.match(render(REVIEW_ONLY), /\nNot available yet: `mordecai report`, `mordecai remove` \(#147\)\.\n$/);
     const json = JSON.parse(render(FULL, { json: true }));
-    assert.deepEqual(json.modules.dailyReview.experts.map((expert: any) => [expert.name, expert.source, expert.overridesBuiltin]), [
-      ["architecture", "custom", true], ["security", "builtin", undefined], ["qa", "builtin", undefined],
-    ]);
+    assert.deepEqual(json.notAvailable, [{ command: "mordecai report", issue: 147 }, { command: "mordecai remove", issue: 147 }]);
+    assert.ok(json.notYetActive.some((entry: any) => entry.path === "model.endpoint" && entry.issue === 146));
+    assert.ok(json.notYetActive.some((entry: any) => entry.path === "modules.delivery.pilot" && entry.issue === null));
+    assert.ok(!json.notYetActive.some((entry: any) => entry.path === "modules.scheduledReview.schedule"));
+    assert.ok(!json.notYetActive.some((entry: any) => entry.path === "runtime.repository"));
+  });
+  it("marks the modules with no runtime of their own, with the issue that builds each", () => {
+    const text = render(WEB_APP).replace(/\s+/g, " ");
+    assert.match(text, /triage enabled Runs on issues labelled ready-for-agent; Mordecai assesses new issues and offers them itself.*Its own workflow and its issues-write-only token are accepted, not yet active \(#155\); until then the delivery jobs act on this mode/);
+    const bare = explain(normalizeConfig({ version: 1, modules: { review: {}, botPullRequests: {}, merge: {} } }), { release: RELEASE }).replace(/\s+/g, " ");
+    assert.match(bare, /botPullRequests enabled Runs on nothing yet \(accepted, not yet active \(#152\)\)/);
+    assert.match(bare, /merge enabled Runs on nothing yet \(accepted, not yet active \(#152\)\)/);
+    const json = JSON.parse(explain(normalizeConfig({ version: 1, modules: { review: {}, botPullRequests: {}, triage: {} } }), { release: RELEASE, json: true }));
+    assert.deepEqual(json.notYetActive, [{ path: "modules.botPullRequests", issue: 152 }, { path: "modules.triage", issue: 155 }]);
+    const alone = explain(normalizeConfig({ version: 1, modules: { triage: {} } }), { release: RELEASE }).replace(/\s+/g, " ");
+    assert.match(alone, /Nothing runs until delivery is enabled or its own workflow lands/);
   });
 });
 
 describe("mordecai explain custom experts", () => {
-  const config = (experts: string[]) => normalizeConfig({
-    version: 1,
-    modules: { dailyReview: { experts } },
-    experts: {
-      "api-compat": { instructions: "docs/experts/api.md", tools: ["catalog"] },
-      billing: { instructions: "docs/experts/billing.md", tools: ["ledger", "catalog"] },
-    },
-    tools: {
-      catalog: { type: "mcp", url: "https://catalog.internal.example/mcp", tokenFrom: "CATALOG_TOKEN" },
-      ledger: { type: "mcp", url: "https://ledger.internal.example/mcp", tokenFrom: "LEDGER_TOKEN" },
-    },
-  });
+  const config = (experts: string[]) => normalizeConfig({ version: 1, modules: { scheduledReview: { experts } } });
   const flat = (text: string) => text.replace(/\s+/g, " ");
 
-  it("lists every declared custom expert and its tools, also when dailyReview.experts does not name it", () => {
-    const text = flat(explain(config(["security", "api-compat"]), { release: RELEASE }));
-    assert.ok(text.includes("api-compat: custom, instructions docs/experts/api.md; tools: catalog (validated, not executed yet)"), text);
-    // billing is declared but not in the list: listed, its tools too, marked as not in the list.
-    assert.ok(text.includes("billing: custom, instructions docs/experts/billing.md; tools: ledger, catalog; not in dailyReview.experts (validated, not executed yet)"), text);
-    assert.ok(text.includes("Tool catalog: mcp, host catalog.internal.example, token from secret CATALOG_TOKEN (validated, not executed yet)"), text);
-    assert.ok(text.includes("Tool ledger: mcp, host ledger.internal.example, token from secret LEDGER_TOKEN (validated, not executed yet)"), text);
-    assert.equal(text.match(/Tool catalog:/g)?.length, 1, "a tool two experts use is listed once");
-    // It does not run, and the list still says what does.
-    assert.match(explain(config(["security", "api-compat"]), { release: RELEASE }), /^ {2}Experts {6}security$/m);
-    const json = JSON.parse(explain(config(["security", "api-compat"]), { release: RELEASE, json: true })).modules.dailyReview;
-    assert.deepEqual(json.experts.map((expert: any) => [expert.name, expert.listed]), [["security", true], ["api-compat", true], ["billing", false]]);
-    assert.deepEqual(json.tools.map((tool: any) => tool.name), ["catalog", "ledger"]);
-  });
-
-  it("lists a custom expert even when the list names only built-in ones", () => {
-    const text = flat(explain(config(["security"]), { release: RELEASE }));
-    assert.ok(text.includes("api-compat: custom, instructions docs/experts/api.md; tools: catalog; not in dailyReview.experts (validated, not executed yet)"), text);
-    assert.ok(text.includes("Tool catalog:"), text);
-    assert.ok(text.includes("Custom experts and tools are validated but not run in this release."), text);
-  });
-
-  it("does not list in the Experts row a custom expert named like a built-in that dailyReview.experts leaves out", () => {
-    const unlisted = normalizeConfig({
-      version: 1,
-      modules: { dailyReview: { experts: ["security"] } },
-      experts: { qa: { instructions: "docs/experts/qa.md" } },
-    });
-    const text = explain(unlisted, { release: RELEASE });
+  it("lists a custom name with its file, as accepted and not run, and keeps built-in names running", () => {
+    const text = explain(config(["security", "api-compat"]), { release: RELEASE });
     assert.match(text, /^ {2}Experts {6}security$/m);
-    assert.match(flat(text), /qa: custom, instructions docs\/experts\/qa\.md; not in dailyReview\.experts \(validated, not executed yet\)/);
-    // Listed, the same expert runs as the built-in.
-    assert.match(explain(normalizeConfig({ version: 1, modules: { dailyReview: { experts: ["security", "qa"] } }, experts: { qa: { instructions: "docs/experts/qa.md" } } }), { release: RELEASE }), /^ {2}Experts {6}security, qa$/m);
+    assert.ok(flat(text).includes("api-compat: custom, .mordecai/experts/api-compat.md; accepted, not yet active (#159)"), text);
+    const json = JSON.parse(explain(config(["security", "api-compat"]), { release: RELEASE, json: true })).modules.scheduledReview;
+    assert.deepEqual(json.experts.map((expert: any) => [expert.name, expert.source, expert.runs]), [["security", "builtin", true], ["api-compat", "custom", false]]);
+    assert.doesNotMatch(explain(config(["security", "qa"]), { release: RELEASE }), /custom/);
   });
 
-  it("says the daily review has nothing to run when every listed expert is custom, in explain and in the warnings", () => {
+  it("says the scheduled review has nothing to run when every listed expert is custom, in explain and in the warnings", () => {
     const only = config(["api-compat", "billing"]);
     const text = flat(explain(only, { release: RELEASE }));
-    assert.ok(text.includes("or on demand; no built-in expert is listed, so the daily review has nothing to run"), text);
-    assert.ok(JSON.parse(explain(only, { release: RELEASE, json: true })).modules.dailyReview.runsOn.endsWith("no built-in expert is listed, so the daily review has nothing to run"));
-    assert.ok(customExpertWarnings(only).includes("dailyReview.experts: no built-in expert is listed, so the daily review has nothing to run"));
-    // A built-in left in the list: neither says it. A custom expert named like a built-in keeps that built-in running.
-    for (const built of [config(["security", "api-compat"]), normalizeConfig({ version: 1, modules: { dailyReview: { experts: ["qa"] } }, experts: { qa: { instructions: "docs/experts/qa.md" } } })]) {
-      assert.doesNotMatch(explain(built, { release: RELEASE }), /nothing to run/);
-      assert.ok(!customExpertWarnings(built).some((message) => /nothing to run/.test(message)), customExpertWarnings(built).join("\n"));
-    }
-    // A disabled daily review has no warning.
-    assert.deepEqual(customExpertWarnings(normalizeConfig({ version: 1, modules: { pullRequestReview: {} }, experts: { "xx": { instructions: "docs/x.md" } } })), []);
+    assert.ok(text.includes("or on demand; no built-in expert is listed, so the scheduled review has nothing to run"), text);
+    assert.ok(JSON.parse(explain(only, { release: RELEASE, json: true })).modules.scheduledReview.runsOn.endsWith("no built-in expert is listed, so the scheduled review has nothing to run"));
+    assert.ok(customExpertWarnings(only).includes("scheduledReview.experts: no built-in expert is listed, so the scheduled review has nothing to run"));
+    // A built-in left in the list: neither says it.
+    const built = config(["security", "api-compat"]);
+    assert.doesNotMatch(explain(built, { release: RELEASE }), /nothing to run/);
+    assert.ok(!customExpertWarnings(built).some((message) => /nothing to run/.test(message)), customExpertWarnings(built).join("\n"));
+    // A disabled scheduled review has no warning.
+    assert.deepEqual(customExpertWarnings(normalizeConfig({ version: 1, modules: { review: {} } })), []);
   });
 });
 
@@ -271,21 +288,20 @@ describe("mordecai explain wording", () => {
     // A slug that is set is the login.
     assert.doesNotMatch(explain(loadConfig(REVIEW_ONLY, { FACTORY_APP_SLUG: "acme-bot" }), { release: RELEASE }), /not set/);
   });
-  it("tells a legacy file to switch to version 1 before enabling a module", () => {
-    const legacy = render(LEGACY_WITHOUT_OPERATIONS).replace(/\s+/g, " ");
-    assert.match(legacy, /operations disabled \(switch to version: 1 first \(mordecai sync --migrate\), then add `operations: \{ url: https:\/\/example\.com\/health \}` under modules\)/);
+  it("tells a file how to enable a module that is off", () => {
     const v1 = render(REVIEW_ONLY).replace(/\s+/g, " ");
     assert.match(v1, /operations disabled \(add `operations: \{ url: https:\/\/example\.com\/health \}` under modules\)/);
-    assert.doesNotMatch(v1, /switch to version/);
+    assert.match(v1, /triage disabled \(add `triage: \{\}` under modules\)/);
+    assert.doesNotMatch(v1, /switch to version|migrate/);
   });
   it("gives a fixed workflow cron no time zone, and a module's own schedule its zone", () => {
     const view = { schedule: "0 8 * * 1-5", timezone: "Europe/Lisbon" };
-    // pullRequestReview's cron is fixed: the module's time zone is not its zone.
-    assert.deepEqual(schedulesOf("pullRequestReview", view), [
+    // review's cron is fixed: the module's time zone is not its zone.
+    assert.deepEqual(schedulesOf("review", view), [
       { cron: "*/30 * * * *", timezone: undefined, text: "every 30 minutes" },
     ]);
-    // dailyReview's schedule is the module's own.
-    assert.deepEqual(schedulesOf("dailyReview", view), [
+    // scheduledReview's schedule is the module's own.
+    assert.deepEqual(schedulesOf("scheduledReview", view), [
       { cron: "0 8 * * 1-5", timezone: "Europe/Lisbon", text: "Monday to Friday at 08:00 (Europe/Lisbon)" },
     ]);
     assert.deepEqual(schedulesOf("delivery", view).filter((entry) => entry.timezone !== undefined), []);
@@ -312,36 +328,28 @@ describe("mordecai explain CLI", () => {
         encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }),
       });
       assert.equal(result.status, 2);
-      assert.equal(result.stderr, `No factory.yaml in ${realpathSync(dir)}. Run \`mordecai init --module pullRequestReview --sha <commit> --runtime PATH\` (PATH is a local clone of ${SLUG}; see docs/tutorials/review-your-first-pull-request.md#pin-a-commit) to start, or set FACTORY_CONFIG.\n`);
+      assert.equal(result.stderr, `No factory.yaml in ${realpathSync(dir)}. Run \`mordecai init --module review --sha <commit> --runtime PATH\` (PATH is a local clone of ${SLUG}; see docs/tutorials/review-your-first-pull-request.md#pin-a-commit) to start, or set FACTORY_CONFIG.\n`);
       assert.equal(result.stdout, "");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  it("prints the resolved config path, relative to the working directory, and refuses a missing instructions file", (context) => {
+  it("prints the resolved config path, relative to the working directory, and warns about a custom expert", (context) => {
     const dir = mkdtempSync(join(tmpdir(), "explain-here-"));
     context.after(() => rmSync(dir, { recursive: true, force: true }));
-    writeFileSync(join(dir, "factory.yaml"), readFileSync(FULL, "utf8"));
-    const explainHere = () => spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], {
+    writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  scheduledReview:\n    experts: [security, api-review]\n");
+    const result = spawnSync(process.execPath, [join(ROOT, "scripts/factory/cli/explain.mjs")], {
       encoding: "utf8", cwd: dir, env: cleanEnv({ FACTORY_CONFIG: undefined }),
     });
-    const missing = explainHere();
-    assert.equal(missing.status, 2);
-    assert.equal(missing.stdout, "");
-    assert.equal(missing.stderr, "experts.architecture.instructions: .github/mordecai/architecture.md does not exist; create it or correct the path\n");
-
-    mkdirSync(join(dir, ".github/mordecai"), { recursive: true });
-    writeFileSync(join(dir, ".github/mordecai/architecture.md"), "# architecture\n");
-    const again = explainHere();
-    assert.equal(again.status, 0, again.stderr);
-    assert.match(again.stdout, /^Mordecai CLI \S+(?: \(\w+\))? · factory\.yaml v1\nConfig: factory\.yaml\n/);
-    // architecture is defined by the file with a built-in's name: an override, and the built-in still runs.
-    assert.equal(again.stderr, "warning: experts.architecture overrides the built-in architecture expert; in this release the built-in still runs and .github/mordecai/architecture.md is not read\n");
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^Mordecai CLI \S+(?: \(\w+\))? · factory\.yaml v1\nConfig: factory\.yaml\n/);
+    // The name is checked by shape only: the file is not looked for, so no error, only the note that it is not run yet.
+    assert.equal(result.stderr, "warning: scheduledReview.experts: api-review is not a built-in expert; custom experts (.mordecai/experts/api-review.md) are accepted but not yet active (#159)\n");
   });
   it("exits 2 and lists the modules for an unknown module", () => {
     const result = run(["--module", "nope"]);
     assert.equal(result.status, 2);
-    assert.match(result.stderr, /pullRequestReview, dailyReview, delivery, operations/);
+    assert.match(result.stderr, new RegExp(MODULE_NAMES.join(", ")));
   });
   it("exits 2 for every usage error: an unknown flag, forge or module, and a flag without its value", () => {
     for (const args of [["--bogus"], ["--forge", "bitbucket"], ["--module", "nope"], ["--repo"], ["--module"], ["--forge", "--json"], ["--repo", "--json"]]) {
@@ -369,7 +377,7 @@ describe("mordecai explain CLI", () => {
     const options = lines.slice(2);
     assert.deepEqual(options.map((line) => /^ {2}(--[a-z-]+)(?: [A-Za-z|/]+)? {2,}\S/.exec(line)?.[1]), ["--module", "--json", "--forge", "--app-id", "--app-slug", "--repo", "--help"],
       `every option has a description on its own line:\n${help.stdout}`);
-    assert.match(options[0], /pullRequestReview, dailyReview, delivery, operations/);
+    assert.match(options[0], new RegExp(MODULE_NAMES.join(", ")));
     assert.ok(options.some((line) => /^ {2}--repo OWNER\/REPO {2}accepted and ignored: explain reads factory\.yaml in the current directory$/.test(line)), help.stdout);
     // A wrong flag prints the same block after the error.
     const wrong = run(["--bogus"]);

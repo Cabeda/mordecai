@@ -135,7 +135,7 @@ function world(context: { after: (fn: () => void) => void }, yaml: string, rawSt
 }
 
 const yamlWith = (required: string[]) =>
-  `version: 1\nmodules:\n  delivery:\n    merge: twoWayDoors\n${required.length ? `    checks:\n      required: [${required.map((name) => `"${name}"`).join(", ")}]\n` : ""}`;
+  `version: 1\nmodules:\n  merge:\n    scope: twoWayDoors\n  delivery:${required.length ? `\n    checks:\n      required: [${required.map((name) => `"${name}"`).join(", ")}]\n` : " {}\n"}`;
 
 test("automerge-run holds a bump back until the configured checks pass", (context) => {
   const prs = [{ number: 5, author: { login: "app/dependabot", is_bot: true }, baseRefName: "main", headRefName: "dependabot/npm/x", isDraft: false, mergeable: "MERGEABLE", labels: [] }];
@@ -202,51 +202,15 @@ test("a factory Change without a passing Factory Review check is never eligible,
   }
 });
 
-// ---- a legacy file's delivery.requiredChecks reaches the gate ----
-
-const WEB_APP_LEGACY = join(ROOT, "examples/web-app.factory.yaml");
-const LEGACY_REQUIRED = "CI / legacy";
-const legacyYaml = (checks: string[]) =>
-  `${readFileSync(WEB_APP_LEGACY, "utf8")}\ndelivery:\n  requiredChecks: [${checks.map((name) => `"${name}"`).join(", ")}]\n`;
-
-test("a legacy file's delivery.requiredChecks becomes modules.delivery.requiredChecks", (context) => {
-  const dir = mkdtempSync(join(tmpdir(), "mordecai-legacy-checks-"));
-  context.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, "factory.yaml"), legacyYaml([LEGACY_REQUIRED, "lint"]));
-  const config = loadConfig(join(dir, "factory.yaml"), {});
-  assert.equal(config.version, 0, "still the legacy shape");
-  assert.deepEqual(config.modules.delivery.requiredChecks, [LEGACY_REQUIRED, "lint"]);
-  writeFileSync(join(dir, "none.yaml"), readFileSync(WEB_APP_LEGACY, "utf8"));
-  assert.deepEqual(loadConfig(join(dir, "none.yaml"), {}).modules.delivery.requiredChecks, []);
-});
-
-test("factory-merge-run refuses a Change that lacks the check a legacy file requires", (context) => {
-  const signature = createHmac("sha256", KEY).update(signedMessage(HEAD, "approve")).digest("hex");
-  const prs = [{ number: 33, author: { login: "app/acme-bot" }, baseRefName: "main", headRefName: "factory/21-x", headRefOid: HEAD, isDraft: false, mergeable: "MERGEABLE", labels: [] }];
-  const detail = {
-    files: [{ path: "README.md" }], reviews: [],
-    comments: [{ author: { login: "app/acme-bot" }, createdAt: "2026-01-03T12:00:00Z", body: `<!-- factory:verdict:approve -->\n<!-- factory:reviewed:${HEAD}:${signature} -->` }],
-  };
-  const outcome = (extra: unknown[]) =>
-    world(context, legacyYaml([LEGACY_REQUIRED]), { prs, detail, rollup: [...green([...REQUIRED_CHECKS, "Factory Review"]), ...extra] })("scripts/factory/factory-merge-run.ts");
-
-  const missing = outcome([]);
-  assert.equal(missing.status, 0, missing.stderr);
-  assert.match(missing.stdout, new RegExp(`not eligible: .*required check "${LEGACY_REQUIRED}" never ran`));
-  assert.doesNotMatch(missing.stdout, /would merge/);
-  const passing = outcome([{ name: LEGACY_REQUIRED, conclusion: "SUCCESS" }]);
-  assert.match(passing.stdout, /would merge #33/);
-});
-
 // ---- an unreadable factory.yaml holds every bump instead of crashing the run ----
 
 test("automerge-run holds every bump, prints why and exits non-zero when factory.yaml cannot be read", (context) => {
   const prs = [5, 6].map((number) => ({ number, author: { login: "app/dependabot", is_bot: true }, baseRefName: "main", headRefName: `dependabot/npm/x${number}`, isDraft: false, mergeable: "MERGEABLE", labels: [] }));
   const state = { prs, checkRuns: green(REQUIRED_CHECKS) };
-  // A legacy-shaped file with a modules: key: the loader refuses it.
+  // A file with no version line: the loader refuses it.
   const unreadable = "owner: acme\nmodules:\n  delivery: {}\n";
   const result = world(context, unreadable, state)("scripts/factory/automerge-run.ts");
-  const reason = "factory.yaml could not be read: modules: requires a version: 1 line in factory.yaml; run `mordecai sync --migrate --sha <commit> --runtime PATH` to convert this file.";
+  const reason = "factory.yaml could not be read: factory.yaml needs a `version: 1` line (this release reads only version 1; see docs/reference/factory-yaml.md)";
   assert.equal(result.status, 1);
   assert.equal(result.stderr, `${reason}\n`, "one line, no stack trace");
   assert.equal(result.stdout, [5, 6].map((number) => `#${number} (dependabot/npm/x${number}) — not eligible: ${reason} (held)\n`).join(""));

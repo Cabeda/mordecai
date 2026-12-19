@@ -85,7 +85,9 @@ Nothing is invented: a legacy entry without a fingerprint or evidence is invalid
 `scripts/daily-review/file-issue.mjs` reads `findings.json` on stdin and
 `scripts/daily-review/digest.mjs` reads `digest.md` on stdin, exactly as
 `factory-daily.yml` calls them. `--publish` (or `FACTORY_DAILY_PUBLISH`, or
-`modules.dailyReview.publish`, default `digest`) selects:
+`modules.scheduledReview.publish`, default `digest`) selects. The flag and the variable use the
+workflows' words (`preview`, `digest`, `issue`); the configuration's `summary`, `digest`, `issues`
+and `webhook` map to `preview`, `digest`, `issue` and `preview` (`webhook` has no runtime yet, #151):
 
 | Mode | Behaviour |
 |---|---|
@@ -101,11 +103,11 @@ Rules for both publishers:
 - At most `FACTORY_DAILY_MAX_ISSUES` issues per run (default 5), highest severity then lowest cost first. The rest are deferred in the digest.
 - Findings below the bar (`low`/`info`, `low` confidence, cost `L` unless `critical`, or missing the role-specific evidence in the daily skill) are deferred, not filed.
 - A result that fails validation appears in the digest as "expert X returned invalid output" and is not published.
-- The publisher never adds `ready-for-agent`. When delivery accepts untriaged work (`modules.delivery.intake: handle`, or legacy `autonomy.promoteIssues`), it consults `scripts/factory/promotion.ts` and records on the issue that the evidence bar is met. Delivery decides whether to queue.
+- The publisher never adds `ready-for-agent`. When delivery accepts untriaged work (`modules.triage.mode: handle` with `modules.delivery` enabled), it consults `scripts/factory/promotion.ts` and records on the issue that the evidence bar is met. Delivery decides whether to queue.
 - GitHub is reached with `gh api` and argument arrays. Titles and bodies travel in `--input` files, never in arguments.
 
 ## See also
 
 - [Add a daily review](../tutorials/add-a-daily-review.md) turns the publisher on.
 - [Add an expert](../how-to/add-an-expert.md) says which parts of custom experts run today.
-- [`factory.yaml` reference](factory-yaml.md) defines `modules.dailyReview.publish`.
+- [`factory.yaml` reference](factory-yaml.md) defines `modules.scheduledReview.publish`.

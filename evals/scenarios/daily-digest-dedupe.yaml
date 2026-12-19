@@ -7,7 +7,7 @@ tiers: [generation, journey]
 config:
   version: 1
   modules:
-    dailyReview:
+    scheduledReview:
       publish: digest
 journey: daily-digest
 expect:

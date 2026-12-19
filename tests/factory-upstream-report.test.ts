@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../scripts/factory/config.mjs";
 import { feedbackProblems, setupProblems } from "../scripts/factory/doctor.mjs";
+import { githubWorkflow } from "../scripts/factory/sync/generate.mjs";
 import {
   buildReport, CATEGORY, decideReport, publishReport, reportBody, reportDefect,
   reportedCount, reportedFingerprint, reportTitle, upstreamFeedbackEnabled,
@@ -70,17 +71,19 @@ test("a closed thread is a human no for the defect", () => {
   assert.equal(decideReport(report, [quoted]).action, "create");
 });
 
-test("the flag is a committed boolean and anything else is off", () => {
+test("the flag is modules.delivery.reportFactoryDefects: off by default, on only for the boolean true", () => {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-feedback-"));
   const path = join(dir, "factory.yaml");
-  writeFileSync(path, "identity: master\n");
+  writeFileSync(path, "version: 1\nmodules:\n  delivery: {}\n");
   assert.equal(upstreamFeedbackEnabled(loadConfig(path)), false);
-  writeFileSync(path, "feedback:\n  reportFactoryDefects: true\n");
+  writeFileSync(path, "version: 1\nmodules:\n  delivery:\n    reportFactoryDefects: true\n");
   assert.equal(upstreamFeedbackEnabled(loadConfig(path)), true);
-  // A quoted value stays invalid rather than throwing: the shared loader also
-  // mints tokens, and a bad opt-in must not break delivery.
-  writeFileSync(path, "feedback:\n  reportFactoryDefects: yes-please\n");
+  // Delivery off: the flag has nothing to report on.
+  writeFileSync(path, "version: 1\nmodules:\n  review: {}\n");
   assert.equal(upstreamFeedbackEnabled(loadConfig(path)), false);
+  // Any other value is a validation error like every other key.
+  writeFileSync(path, "version: 1\nmodules:\n  delivery:\n    reportFactoryDefects: yes-please\n");
+  assert.throws(() => loadConfig(path), /modules\.delivery\.reportFactoryDefects: expected true or false/);
 });
 
 test("doctor fails setup when the flag is on and the role cannot write Discussions", () => {
@@ -99,6 +102,7 @@ test("doctor fails setup when the flag is on and the role cannot write Discussio
     autonomy: { mergeTwoWayDoors: false },
     limits: { concurrentChanges: 1 },
     feedback: { reportFactoryDefects: true },
+    modules: { delivery: { enabled: true } },
   };
   assert.match(setupProblems(config, rules, 123).join("\n"), /discussions: write/);
   const granted = { ...config, roles: { ...config.roles, implementer: { permissions: { discussions: "write" } } } };
@@ -143,24 +147,23 @@ else process.exit(1);
 `);
   chmodSync(join(bin, "gh"), 0o755);
   writeFileSync(join(temp, "factory.yaml"), [
-    "identity: master",
-    "identities:",
-    "  master:",
-    "    login: factory[bot]",
-    "roles:",
-    "  implementer:",
-    "    permissions:",
-    "      discussions: write",
-    "  reviewer:",
-    "    permissions: {}",
-    "autonomy:",
-    "  mergeTwoWayDoors: false",
-    "limits:",
-    "  concurrentChanges: 1",
-    "feedback:",
-    "  reportFactoryDefects: true",
+    "version: 1",
+    "modules:",
+    "  delivery:",
+    "    limits:",
+    "      concurrentChanges: 1",
+    "    reportFactoryDefects: true",
+    "overrides:",
+    "  roles:",
+    "    implementer:",
+    "      permissions:",
+    "        discussions: write",
     "",
   ].join("\n"));
+  // The doctor also checks the generated workflow against factory.yaml.
+  mkdirSync(join(temp, ".github/workflows"), { recursive: true });
+  writeFileSync(join(temp, ".github/workflows/mordecai.yml"),
+    githubWorkflow(loadConfig(join(temp, "factory.yaml"), {}).modules, { sha: "a".repeat(40) }));
 
   const rules = [
     { type: "pull_request", parameters: { required_approving_review_count: 0 } },
@@ -304,7 +307,7 @@ function deliverFixture(files: Record<string, string>, withBundle = false) {
   const base = git(candidate, "rev-parse", "HEAD");
   git(candidate, "push", "origin", "main");
   git(temp, "clone", bare, trusted);
-  writeFileSync(join(trusted, "factory.yaml"), "owner: fixture\nfeedback:\n  reportFactoryDefects: true\n");
+  writeFileSync(join(trusted, "factory.yaml"), "version: 1\nowner: fixture\nmodules:\n  delivery:\n    reportFactoryDefects: true\n");
 
   if (withBundle) {
     const branch = "factory/21-fixture";

@@ -1,29 +1,75 @@
-# Every module, one custom expert with one tool, and the advanced overrides.
-# Values not written here come from the Mordecai release you pin
-# (scripts/factory/release-defaults.mjs); `mordecai explain` shows which.
+# Every module and every setting, once each. Copy the parts you want: a key
+# you leave out comes from the Mordecai release you pin
+# (scripts/factory/release-defaults.mjs), and `mordecai explain` shows which.
+#
+# Some keys are accepted before the runtime that acts on them exists. They
+# validate today, and `mordecai explain` marks each "accepted, not yet active
+# (#NNN)" with the issue that builds it.
 version: 1
 owner: your-github-login
 
+# Send model calls to your own endpoint. tokenFrom names a secret, never a token. (#146)
+model: { endpoint: https://llm-gateway.example.com/v1, tokenFrom: LLM_TOKEN }
+
+# A spending cap. When it is reached a run is skipped and the reason is recorded. (#146)
+budget: { monthlyUsd: 20, until: monthly, onExceed: pause }
+
+# Your label names for Mordecai's logical labels. A GitLab scoped label is fine. (#151)
+labels: { finding: "type::bug", digest: "type::report", ready: ready-for-agent }
+
+# Call a mirror of the Mordecai repository from the generated workflow.
+runtime: { repository: example-org/mordecai-mirror }
+
+# Where a self-hosted GitLab finds Mordecai's components. (#153)
+forge: { gitlab: { host: gitlab.example.com, componentPath: platform/mordecai } }
+
+# Who is mentioned in what Mordecai posts. Nobody by default. (#158)
+inbox: { mention: [your-github-login] }
+
+# Mordecai never moves itself to a higher trust level. (#156)
+trust: { autoPromote: false }
+
 modules:
   # Review pull requests from branches in this repository.
-  pullRequestReview:
-    skills:
-      - .agents/skills/api-compatibility
+  review:
+    publish: summary          # summary | comment        (#144)
+    comment: update           # update | new | none      (#143)
+    check: none               # none | neutral | <check name>
+    include: [services/payments/**]
+    exclude: ["**/*.lock", "**/generated/**"]
+    skip: { drafts: true, authors: [renovate[bot]], labels: [no-ai-review] }
+    trigger: [opened, ready_for_review]   # also push | manual | label:<name>
+    catchUp: off              # off | hourly | <cron>
+    minSeverity: medium       # critical | high | medium | low | info
+    maxFindings: 5
+    language: en
+    limits: { reviewsPerDay: 20, maxDiffLines: 1500 }
+    experts: [security]       # built in, or .mordecai/experts/<name>.md  (#159)
+
+  # A lane for dependency-bot pull requests. (#152)
+  botPullRequests:
+    authors: [renovate[bot], dependabot[bot]]
+    action: review            # review | label | merge-when-green
 
   # Scan the codebase on a schedule. Quote the cron: other YAML tools read a leading * as an alias.
-  dailyReview:
-    schedule: "0 8 * * 1-5"
+  scheduledReview:
+    schedule: "0 8 * * 1"
     timezone: Europe/Lisbon
-    experts: [architecture, security, qa]
-    publish: issue          # preview | digest | issue
+    experts: [security, architecture]
+    publish: digest           # summary | digest | issues | webhook
+    limits: { maxFindings: 5 }                # (#150)
+    pauseWhenNoiseAbove: 0.5  # share of findings closed as noise  (#150)
+
+  # Assess new issues. Holds issues: write and nothing else. (#155)
+  triage: { mode: advise }    # advise | handle
 
   # Deliver approved issues as pull requests. Merging stays with you.
   delivery:
-    intake: advise          # off | advise | handle
-    merge: manual           # manual | twoWayDoors
-    conflicts: manual       # manual | resolve
+    pilot: true
+    repair: false
+    conflicts: manual         # manual | resolve
     checks:
-      required: ["CI"]      # must match a check your CI reports
+      required: ["CI"]        # must match a check your CI reports
     limits:
       concurrentChanges: 1
       attemptsPerTask: 3
@@ -31,26 +77,17 @@ modules:
       riskLabels: [database]
     generatedPaths:
       - dist/schema.d.ts
+    oneWayPaths: [db/migrations/]
+    reportFactoryDefects: false
+
+  # Merge. Needs review (delivery runs it too).
+  merge: { scope: twoWayDoors }   # bots | twoWayDoors
 
   # Probe a public health URL and report (or restart once) when it fails.
   operations:
     url: https://app.example.com/api/health
     apps: [web]
-    recovery: report        # report | restart-once
-
-# A custom expert named like a built-in overrides it by design. Custom experts are validated but
-# not run yet, so for now the built-in still runs and this file is not read.
-experts:
-  architecture:
-    instructions: .github/mordecai/architecture.md
-    tools: [serviceCatalog]
-
-# A tool names the SECRET that holds its token, never the token itself.
-tools:
-  serviceCatalog:
-    type: mcp
-    url: https://catalog.internal.example/mcp
-    tokenFrom: SERVICE_CATALOG_TOKEN
+    recovery: report          # report | restart-once
 
 # Advanced. A permission override can only lower what the modules grant, or
 # add a scope no release profile carries.
@@ -58,8 +95,6 @@ overrides:
   limits:
     concurrentChanges: 1
   roles:
-    reviewer:
-      model: opencode-go/deepseek-v4.1-flash
     sweeper:
       permissions:
         pull_requests: read

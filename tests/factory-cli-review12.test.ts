@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { applyFactoryEnvOverrides, legacyConfigFrom } from "../scripts/factory/config.mjs";
 import { didYouMean } from "../scripts/factory/cli/flags.mjs";
 import { main as init } from "../scripts/factory/cli/init.mjs";
 import { main as tryIt } from "../scripts/factory/cli/try.mjs";
@@ -14,7 +13,6 @@ import { parseSimpleYaml } from "../scripts/factory/factory-yaml.mjs";
 import { normalizeConfig } from "../scripts/factory/modules.mjs";
 import { doctor } from "../scripts/factory/onboarding/enrollment.mjs";
 import { main as sync } from "../scripts/factory/sync/cli.mjs";
-import { ConversionRefused, convertLegacy, equivalenceReport } from "../scripts/factory/sync/convert.mjs";
 import { describeRelease } from "../scripts/factory/sync/release.mjs";
 import { callableFetch } from "./fixtures/callable.ts";
 import { cleanEnv, scrubProcessEnv } from "./fixtures/clean-env.ts";
@@ -44,7 +42,7 @@ function runSync(cwd: string, argv: string[], env: Record<string, string> = {}, 
   const err: string[] = [];
   return sync(["--forge", "github", "--sha", SHA, ...argv], {
     cwd, stdout: (text: string) => out.push(text), stderr: (text: string) => err.push(text), env,
-    git: () => ({ status: 1, stdout: "", stderr: "" }), fetch: callableFetch().fetch, migrateSource: { read: async () => null }, ...extra,
+    git: () => ({ status: 1, stdout: "", stderr: "" }), fetch: callableFetch().fetch, ...extra,
   } as any).then((status: number) => ({ status, out: out.join(""), err: err.join("") }));
 }
 
@@ -53,108 +51,18 @@ function copies(dir: string, files: Record<string, string>) {
   for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, ".github/workflows", name), text);
 }
 
-const V1_REVIEW = "version: 1\nmodules:\n  pullRequestReview: {}\n";
-const LEGACY_DOTFILES = () => parseSimpleYaml(readFileSync(join(ROOT, "examples/dotfiles.factory.yaml"), "utf8"));
-const SLUG = { FACTORY_APP_SLUG: "your-app" };
-
-// ---- the converter ----
-
-test("a legacy autonomy flag that is not literally true or false is refused, naming the key", () => {
-  const issues = (value: unknown) => {
-    const raw = LEGACY_DOTFILES();
-    raw.autonomy = { ...raw.autonomy, ...value as object };
-    try {
-      convertLegacy(raw);
-    } catch (error) {
-      assert.ok(error instanceof ConversionRefused, String(error));
-      return error.issues.map((issue: { path: string; message: string }) => `${issue.path}: ${issue.message}`);
-    }
-    return [];
-  };
-  for (const key of ["mergeTwoWayDoors", "resolveConflicts", "promoteIssues"]) {
-    for (const value of ["yes", "true", "false", 1, 0, null, []]) {
-      assert.deepEqual(issues({ [key]: value }), [`autonomy.${key}: expected true or false`], `${key}: ${JSON.stringify(value)}`);
-    }
-    for (const value of [true, false]) assert.deepEqual(issues({ [key]: value }), [], `${key}: ${value}`);
-  }
-  const refused = LEGACY_DOTFILES();
-  refused.autonomy = { promoteIssues: true, mergeTwoWayDoors: "yes", resolveConflicts: 1 };
-  assert.throws(() => convertLegacy(refused), (error: any) => error.issues.length === 2);
-});
-
-test("equivalenceReport compares mergeTwoWayDoors and resolveConflicts by the truthiness the runtime reads", () => {
-  const raw = LEGACY_DOTFILES();
-  // The runners test `autonomy.mergeTwoWayDoors` for truth: "yes" and 1 merge and resolve conflicts like true does.
-  const truthy = { ...raw, autonomy: { ...raw.autonomy, mergeTwoWayDoors: "yes", resolveConflicts: 1 } };
-  const converted = applyFactoryEnvOverrides(normalizeConfig(parseSimpleYaml(convertLegacy({ ...raw, autonomy: { ...raw.autonomy, mergeTwoWayDoors: true, resolveConflicts: true } }).yaml)), SLUG);
-  assert.equal(converted.autonomy.mergeTwoWayDoors, true);
-  const report = equivalenceReport(legacyConfigFrom(truthy, SLUG), converted);
-  assert.deepEqual(report.differences.filter((line: string) => line.startsWith("autonomy.")), []);
-  // The other way: a falsy value the runtime reads as off is off.
-  const falsy = { ...raw, autonomy: { ...raw.autonomy, mergeTwoWayDoors: 0, resolveConflicts: "" } };
-  const off = applyFactoryEnvOverrides(normalizeConfig(parseSimpleYaml(convertLegacy(raw).yaml)), SLUG);
-  assert.deepEqual(equivalenceReport(legacyConfigFrom(falsy, SLUG), off).differences.filter((line: string) => line.startsWith("autonomy.")), []);
-  assert.deepEqual(equivalenceReport(legacyConfigFrom(truthy, SLUG), off).differences.filter((line: string) => line.startsWith("autonomy.")),
-    ["autonomy.mergeTwoWayDoors: legacy true, converted false", "autonomy.resolveConflicts: legacy true, converted false"]);
-});
-
-test("a file that names identities.work is refused as an identity version 1 cannot say, never converted", async (context) => {
-  const dir = scratch(context);
-  writeFileSync(join(dir, "factory.json"), JSON.stringify({ owner: "acme", identity: "work", identities: { work: { login: "acme-work[bot]" } } }));
-  const run = await runSync(dir, ["--migrate"], { FACTORY_APP_SLUG: "acme-work" });
-  assert.equal(run.status, 2, run.out + run.err);
-  assert.match(run.out, /identity work: version 1 has one GitHub App identity \(master\)/);
-  assert.doesNotMatch(run.out, /identities\.work is not declared/);
-  // Named by the file and not declared: the name is still the one reported.
-  writeFileSync(join(dir, "factory.json"), JSON.stringify({ owner: "acme", identity: "work" }));
-  const undeclared = await runSync(dir, ["--migrate"], { FACTORY_APP_SLUG: "acme-work" });
-  assert.equal(undeclared.status, 2, undeclared.out + undeclared.err);
-  assert.match(undeclared.out, /identity work: version 1 has one GitHub App identity/);
-  assert.equal(readFileSync(join(dir, "factory.json"), "utf8"), JSON.stringify({ owner: "acme", identity: "work" }), "nothing was written");
-});
+const V1_REVIEW = "version: 1\nmodules:\n  review: {}\n";
 
 // ---- messages: sync ----
 
-test("the delete-the-copy hints name the repository-relative path, in the plain refusal, the plan and the write", async (context) => {
+test("the delete-the-copy hint names the repository-relative path", async (context) => {
   const dir = scratch(context);
   writeFileSync(join(dir, "factory.yaml"), V1_REVIEW);
   copies(dir, { "factory-reviewer.yml": "name: mine\n" });
-  const source = { read: async () => "name: upstream\n" };
-  const hint = "(git rm .github/workflows/factory-reviewer.yml)";
-
-  const plain = await runSync(dir, [], {}, { migrateSource: source });
+  const plain = await runSync(dir, []);
   assert.equal(plain.status, 2, plain.err);
-  assert.ok(plain.err.includes(hint), plain.err);
+  assert.ok(plain.err.includes("(git rm .github/workflows/factory-reviewer.yml)"), plain.err);
   assert.doesNotMatch(plain.err, /git rm factory-reviewer\.yml/);
-
-  const plan = await runSync(dir, ["--migrate", "--from", SHA2], {}, { migrateSource: source });
-  assert.ok(plan.out.includes(hint), plan.out);
-  const applied = await runSync(dir, ["--migrate", "--apply", "--from", SHA2], {}, { migrateSource: source });
-  assert.ok(applied.out.includes(hint), applied.out);
-  assert.doesNotMatch(applied.out + plan.out, /git rm factory-reviewer\.yml/);
-});
-
-test("the migration plan, not only --apply, warns that a kept copy of an enabled module would run twice", async (context) => {
-  const dir = scratch(context);
-  writeFileSync(join(dir, "factory.yaml"), "version: 1\nmodules:\n  pullRequestReview: {}\n  delivery: {}\n");
-  copies(dir, { "factory-reviewer.yml": "name: mine\n", "factory-issue.yml": "name: upstream\n", "factory-daily.yml": "name: a disabled module's copy\n" });
-  const source = { read: async (file: string) => (file === "factory-reviewer.yml" ? "name: upstream\n" : file === "factory-daily.yml" ? "name: different\n" : "name: upstream\n") };
-  const warning = (file: string, module: string) =>
-    `warning: .github/workflows/${file} would run ${module} twice next to mordecai.yml. Choose one: move the copy's change into factory.yaml and delete the copy (git rm .github/workflows/${file}), or disable the module.`;
-
-  const plan = await runSync(dir, ["--migrate", "--from", SHA2], {}, { migrateSource: source });
-  assert.equal(plan.status, 0, plan.err + plan.out);
-  const lines = plan.out.split("\n");
-  assert.ok(lines.includes(warning("factory-reviewer.yml", "pullRequestReview")), plan.out);
-  assert.equal(lines.filter((line) => line.startsWith("warning: ")).length, 1, "one per kept copy of an enabled module; the disabled module's copy has none");
-  assert.ok(lines.indexOf(warning("factory-reviewer.yml", "pullRequestReview")) > lines.indexOf("Kept, needs your decision:"), "after the list it is about");
-
-  // Nothing to delete: the caller is current and every copy is kept. The warning is still there.
-  assert.equal((await runSync(dir, ["--migrate", "--apply", "--from", SHA2], {}, { migrateSource: source })).status, 0);
-  copies(dir, { "factory-reviewer.yml": "name: mine\n" });
-  const nothing = await runSync(dir, ["--migrate", "--from", SHA2], {}, { migrateSource: source });
-  assert.match(nothing.out, /^Nothing to delete; 2 kept copies still run alongside mordecai\.yml$/m);
-  assert.ok(nothing.out.split("\n").includes(warning("factory-reviewer.yml", "pullRequestReview")), nothing.out);
 });
 
 test("--check says how to fix drift with the check's own pin and checkout", async (context) => {
@@ -176,16 +84,18 @@ test("--check says how to fix drift with the check's own pin and checkout", asyn
   assert.ok(recorded.err.includes(`mordecai sync --sha ${SHA2}\``), recorded.err);
 });
 
-test("a value error in sync names the problem, then points at --help; no usage block", async (context) => {
+test("a value error in sync names the problem; a flag mistake prints the usage block", async (context) => {
   const dir = scratch(context);
   writeFileSync(join(dir, "factory.yaml"), V1_REVIEW);
-  const gitlab = await runSync(dir, ["--migrate", "--forge", "gitlab"]);
-  assert.equal(gitlab.status, 2);
-  assert.equal(gitlab.err, "mordecai sync: --migrate only applies to GitHub workflows\nRun mordecai sync --help for options.\n");
-  const upgrade = await runSync(dir, ["--migrate", "--upgrade", "v1.0.0"]);
-  assert.equal(upgrade.status, 2);
-  assert.equal(upgrade.err, "mordecai sync: --upgrade cannot be combined with --migrate\nRun mordecai sync --help for options.\n");
-  // A flag mistake still prints the usage block.
+  const badForge = await runSync(dir, ["--forge", "bitbucket"]);
+  assert.equal(badForge.status, 2);
+  assert.equal(badForge.err, "mordecai sync: --forge must be github or gitlab\n");
+  // The commands that moved out of sync are unknown flags now.
+  for (const flag of ["--migrate", "--apply", "--accept-defaults"]) {
+    const gone = await runSync(dir, [flag]);
+    assert.equal(gone.status, 2, flag);
+    assert.match(gone.err, new RegExp(`unknown option ${flag}`));
+  }
   const unknown = await runSync(dir, ["--nope"]);
   assert.match(unknown.err, /\nUsage: mordecai sync/);
   assert.doesNotMatch(unknown.err, /Run mordecai sync --help/);
@@ -194,18 +104,14 @@ test("a value error in sync names the problem, then points at --help; no usage b
 test("a configuration that parses badly is named by its path; one that cannot be read says so", async (context) => {
   const dir = scratch(context);
   writeFileSync(join(dir, "factory.json"), "{ not json");
-  for (const argv of [[], ["--migrate"]]) {
-    const run = await runSync(dir, argv);
-    assert.equal(run.status, 2, run.err);
-    assert.match(run.err, new RegExp(`^mordecai sync: ${join(dir, "factory.json").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: `), argv.join(" "));
-    assert.doesNotMatch(run.err, /Cannot read/, argv.join(" "));
-  }
+  const run = await runSync(dir, []);
+  assert.equal(run.status, 2, run.err);
+  assert.match(run.err, new RegExp(`^mordecai sync: ${join(dir, "factory.json").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: `));
+  assert.doesNotMatch(run.err, /Cannot read/);
   const missing = join(dir, "missing.yaml");
-  for (const argv of [[], ["--migrate"]]) {
-    const run = await runSync(dir, argv, { FACTORY_CONFIG: missing });
-    assert.equal(run.status, 2, run.err);
-    assert.match(run.err, /^mordecai sync: Cannot read .*missing\.yaml: ENOENT/, argv.join(" "));
-  }
+  const unreadable = await runSync(dir, [], { FACTORY_CONFIG: missing });
+  assert.equal(unreadable.status, 2, unreadable.err);
+  assert.match(unreadable.err, /^mordecai sync: Cannot read .*missing\.yaml: ENOENT/);
 });
 
 // ---- the pin that predates callable workflows ----
@@ -284,17 +190,17 @@ test("init checks a local factory.yaml for the chosen modules before it detects 
   const lookup = { defaultRepo: () => { throw new Error("the repository must not be looked up first"); }, ghStatus: () => { throw new Error("gh must not be asked first"); } };
   for (const dryRun of [[], ["--dry-run"]]) {
     const run = initIo(cwd, lookup);
-    assert.equal(await init(["--module", "pullRequestReview", "--module", "dailyReview", ...dryRun], run.io), 2, run.stderr());
-    assert.equal(run.stderr(), "mordecai init: factory.yaml exists and does not enable dailyReview. Add this under modules, then run mordecai init again:\n  dailyReview: {}\n");
+    assert.equal(await init(["--module", "review", "--module", "scheduledReview", ...dryRun], run.io), 2, run.stderr());
+    assert.equal(run.stderr(), "mordecai init: factory.yaml exists and does not enable scheduledReview. Add this under modules, then run mordecai init again:\n  scheduledReview: {}\n");
   }
   // With the generated workflow already in the working tree the lines to add are followed by sync.
   copies(cwd, { "mordecai.yml": "name: Mordecai\n" });
   const synced = initIo(cwd, lookup);
-  assert.equal(await init(["--module", "dailyReview"], synced.io), 2);
-  assert.ok(synced.stderr().includes("then run mordecai sync again:\n  dailyReview: {}\n"), synced.stderr());
+  assert.equal(await init(["--module", "scheduledReview"], synced.io), 2);
+  assert.ok(synced.stderr().includes("then run mordecai sync again:\n  scheduledReview: {}\n"), synced.stderr());
   // A file that enables every chosen module goes on to the repository lookup.
   const next = initIo(cwd, { defaultRepo: () => { throw new Error("looked up"); } });
-  assert.equal(await init(["--module", "pullRequestReview"], next.io), 1);
+  assert.equal(await init(["--module", "review"], next.io), 1);
   assert.match(next.stderr(), /looked up/);
 });
 
@@ -307,7 +213,7 @@ test("a missing --key-file or --model-key-file is one line and a pointer to --he
   writeFileSync(join(dir, "model.key"), "MODELSECRET");
   writeFileSync(join(dir, "empty.key"), "\n");
   const args = (pem: string, model: string) =>
-    ["--repo", REPO, "--module", "pullRequestReview", "--app-id", "42", "--key-file", pem, "--model-key-file", model, "--sha", SHA, "--no-verify-pin", "--yes"];
+    ["--repo", REPO, "--module", "review", "--app-id", "42", "--key-file", pem, "--model-key-file", model, "--sha", SHA, "--no-verify-pin", "--yes"];
   const missing = join(dir, "absent");
   const tail = "Run mordecai init --help for options.\n";
 
@@ -342,20 +248,20 @@ const tryIo = (cwd: string) => {
 };
 
 test("try --issue on a module that is not delivery is a value error, exit 2, before anything is dispatched", async (context) => {
-  const world = createWorld({ files: TRY_FILES("pullRequestReview"), variables: TRY_VARIABLES });
+  const world = createWorld({ files: TRY_FILES("review"), variables: TRY_VARIABLES });
   context.after(() => world.cleanup());
   const cwd = scratch(context);
   const run = tryIo(cwd);
   const code = await tryIt(["--repo", REPO, "--issue", "3", "--yes"], { ...run.io });
   assert.equal(code, 2, run.stderr());
-  assert.equal(run.stderr(), "mordecai try: --issue is for delivery; pullRequestReview reviews pull requests (use --pr N)\n");
+  assert.equal(run.stderr(), "mordecai try: --issue is for delivery; review reviews pull requests (use --pr N)\n");
   assert.deepEqual(world.called("workflow", "run"), []);
   assert.equal(world.state().variables.FACTORY_PAUSED, "true", "nothing was resumed");
 
-  world.update((state) => { state.files["factory.yaml"] = "version: 1\nmodules:\n  dailyReview: {}\n"; });
+  world.update((state) => { state.files["factory.yaml"] = "version: 1\nmodules:\n  scheduledReview: {}\n"; });
   const daily = tryIo(cwd);
   assert.equal(await tryIt(["--repo", REPO, "--issue", "3", "--yes"], { ...daily.io }), 2);
-  assert.equal(daily.stderr(), "mordecai try: --issue is for delivery; dailyReview takes no issue\n");
+  assert.equal(daily.stderr(), "mordecai try: --issue is for delivery; scheduledReview takes no issue\n");
 
   // --issue still reaches delivery.
   world.update((state) => { state.files["factory.yaml"] = "version: 1\nmodules:\n  delivery: {}\n"; });
@@ -365,7 +271,7 @@ test("try --issue on a module that is not delivery is a value error, exit 2, bef
 });
 
 test("try without a found run points at the workflow's runs on GitHub", async (context) => {
-  const world = createWorld({ files: TRY_FILES("dailyReview"), variables: { ...TRY_VARIABLES, FACTORY_PAUSED: "false" }, noRun: true });
+  const world = createWorld({ files: TRY_FILES("scheduledReview"), variables: { ...TRY_VARIABLES, FACTORY_PAUSED: "false" }, noRun: true });
   context.after(() => world.cleanup());
   const run = tryIo(scratch(context));
   assert.equal(await tryIt(["--repo", REPO, "--yes"], { ...run.io, attempts: 1 }), 0, run.stderr());
@@ -373,18 +279,18 @@ test("try without a found run points at the workflow's runs on GitHub", async (c
 });
 
 test("try's missing-variables hint names the commit the local mordecai.yml pins", async (context) => {
-  const world = createWorld({ files: TRY_FILES("pullRequestReview"), variables: { FACTORY_APP_ID: "42" } });
+  const world = createWorld({ files: TRY_FILES("review"), variables: { FACTORY_APP_ID: "42" } });
   context.after(() => world.cleanup());
   const cwd = scratch(context);
   const without = tryIo(cwd);
   assert.equal(await tryIt(["--repo", REPO, "--yes"], { ...without.io }), 1);
-  assert.ok(without.stderr().includes(`is missing FACTORY_APP_SLUG, FACTORY_MODEL, FACTORY_RUNTIME_SHA. Run \`mordecai init --module pullRequestReview --repo ${REPO} --sha <commit> --runtime PATH\` again.`), without.stderr());
+  assert.ok(without.stderr().includes(`is missing FACTORY_APP_SLUG, FACTORY_MODEL, FACTORY_RUNTIME_SHA. Run \`mordecai init --module review --repo ${REPO} --sha <commit> --runtime PATH\` again.`), without.stderr());
 
   writeFileSync(join(cwd, "factory.yaml"), V1_REVIEW);
   assert.equal((await runSync(cwd, ["--sha", SHA2])).status, 0);
   const pinned = tryIo(cwd);
   assert.equal(await tryIt(["--repo", REPO, "--yes"], { ...pinned.io }), 1);
-  assert.ok(pinned.stderr().includes(`Run \`mordecai init --module pullRequestReview --repo ${REPO} --sha ${SHA2} --runtime PATH\` again.`), pinned.stderr());
+  assert.ok(pinned.stderr().includes(`Run \`mordecai init --module review --repo ${REPO} --sha ${SHA2} --runtime PATH\` again.`), pinned.stderr());
   assert.doesNotMatch(pinned.stderr(), /<commit>/);
 });
 

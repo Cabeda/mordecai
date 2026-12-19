@@ -33,9 +33,8 @@ On GitLab nothing runs yet. The review entry point is missing, the component pat
 
 ## Target configuration
 
-This is where the configuration is heading. Today `mordecai sync` rejects most of these keys; each one becomes valid when its work item lands.
+This is the shape `factory.yaml` has today. Every key validates now. A key whose runtime is not built yet is marked `accepted, not yet active (#NNN)` by `mordecai explain`; it becomes active when its work item lands. The [reference](../reference/factory-yaml.md) lists each one.
 
-<!-- invalid-example -->
 ```yaml
 version: 1
 model: { endpoint: https://llm-gateway.example.com/v1, tokenFrom: LLM_TOKEN }  # optional

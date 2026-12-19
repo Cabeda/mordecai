@@ -35,8 +35,8 @@ Files are in [`.github/workflows/`](../../.github/workflows). The job names are 
 
 | Workflow | Module | Generated job | Caller job permissions | `workflow_call` inputs |
 |---|---|---|---|---|
-| [`factory-reviewer.yml`](../../.github/workflows/factory-reviewer.yml) | `pullRequestReview` | `pull-request-review` | contents read, issues read, pull-requests read | `pr` |
-| [`factory-daily.yml`](../../.github/workflows/factory-daily.yml) | `dailyReview` | `daily-review` | actions read, contents read, issues read, pull-requests read, security-events read | `publish`, `module-enabled` |
+| [`factory-reviewer.yml`](../../.github/workflows/factory-reviewer.yml) | `review` | `pull-request-review` | contents read, issues read, pull-requests read | `pr` |
+| [`factory-daily.yml`](../../.github/workflows/factory-daily.yml) | `scheduledReview` | `daily-review` | actions read, contents read, issues read, pull-requests read, security-events read | `publish`, `module-enabled` |
 | [`factory-issue.yml`](../../.github/workflows/factory-issue.yml) | `delivery` | `delivery-issue` | contents read, issues write, pull-requests read | `issue` |
 | [`factory-fix-loop.yml`](../../.github/workflows/factory-fix-loop.yml) | `delivery` | `delivery-fix-loop` | actions write, contents read, issues write, pull-requests write | `pr`, `kick`, `caller-workflow` |
 | [`factory-janitor.yml`](../../.github/workflows/factory-janitor.yml) | `delivery` | `delivery-janitor` | actions write, contents read, issues read, pull-requests read | `caller-workflow` |
@@ -59,7 +59,7 @@ Every workflow above also accepts `runtime-repository` and `runtime-ref`.
 | `kick` | boolean | `false` | Set by the event relay, not by hand. Runs a repair round only if the change still needs one. |
 | `dry-run` | boolean | `true` | Report what would merge, without merging. The safe default means a caller that omits it merges nothing. |
 | `publish` | string | `digest` | Daily review mode: `preview`, `digest` or `issue`. |
-| `module-enabled` | boolean | `false` | Set by the generated caller when `modules.dailyReview` is configured. It replaces the `FACTORY_DAILY_ENABLED` and `FACTORY_AUXILIARY` switches on the call path. |
+| `module-enabled` | boolean | `false` | Set by the generated caller when `modules.scheduledReview` is configured. It replaces the `FACTORY_DAILY_ENABLED` and `FACTORY_AUXILIARY` switches on the call path. |
 | `caller-workflow` | string | empty | File name of your caller, for example `mordecai.yml`. When set, the workflow dispatches follow-up runs to that file with `job=<id>`. Empty: it dispatches the `factory-*.yml` files. |
 | `runtime-repository` | string | empty | Repository the runtime is checked out from. |
 | `runtime-ref` | string | empty | Full commit SHA of the runtime. Set together with `runtime-repository`. |

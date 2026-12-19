@@ -1,42 +1,165 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:mordecai:factory-kit:config.schema.json",
-  "title": "Mordecai factory.yaml, version 1 (modules)",
-  "description": "Editor support only. scripts/factory/modules.mjs is the authority at runtime and also checks that experts, tools and secret names resolve.",
+  "title": "Mordecai factory.yaml, version 1",
+  "description": "Editor support only. scripts/factory/modules.mjs is the authority at runtime. Some keys validate before the runtime that acts on them exists; `mordecai explain` marks each \"accepted, not yet active (#NNN)\".",
   "type": "object",
   "additionalProperties": false,
   "required": ["version"],
   "properties": {
     "version": { "const": 1 },
     "owner": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", "description": "GitHub login of the owner. FACTORY_OWNER wins." },
+    "model": {
+      "type": "object",
+      "description": "Send model calls to this endpoint. Accepted, not yet active (#146).",
+      "additionalProperties": false,
+      "required": ["endpoint", "tokenFrom"],
+      "properties": {
+        "endpoint": { "type": "string", "pattern": "^https://", "description": "An https URL without credentials, query string or fragment." },
+        "tokenFrom": { "$ref": "#/$defs/secretName" }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "description": "A spending cap. Accepted, not yet active (#146).",
+      "additionalProperties": false,
+      "required": ["monthlyUsd"],
+      "properties": {
+        "monthlyUsd": { "type": "number", "exclusiveMinimum": 0 },
+        "until": { "enum": ["quota", "monthly"], "description": "monthly (default): the budget period is a calendar month. quota: it lasts until the model provider's own quota resets." },
+        "onExceed": { "enum": ["pause"], "description": "pause (default): skip the run and record why." }
+      }
+    },
+    "labels": {
+      "type": "object",
+      "description": "Logical label -> the name your repository uses (a GitLab scoped label such as type::bug is fine). Accepted, not yet active (#151).",
+      "additionalProperties": false,
+      "properties": {
+        "finding": { "$ref": "#/$defs/labelName" },
+        "digest": { "$ref": "#/$defs/labelName" },
+        "ready": { "$ref": "#/$defs/labelName" },
+        "blocked": { "$ref": "#/$defs/labelName" }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "description": "A mirror of the Mordecai repository that the generated workflow calls." }
+      }
+    },
+    "forge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gitlab": {
+          "type": "object",
+          "description": "Accepted, not yet active (#153).",
+          "additionalProperties": false,
+          "properties": {
+            "host": { "type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\\d{1,5})?$" },
+            "componentPath": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$" }
+          }
+        }
+      }
+    },
+    "inbox": {
+      "type": "object",
+      "description": "Accepted, not yet active (#158).",
+      "additionalProperties": false,
+      "properties": {
+        "mention": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,99})?$" }, "description": "Logins or org/team to mention. Default: nobody." }
+      }
+    },
+    "trust": {
+      "type": "object",
+      "description": "Accepted, not yet active (#156).",
+      "additionalProperties": false,
+      "properties": {
+        "autoPromote": { "const": false, "description": "Mordecai never moves itself to a higher trust level." }
+      }
+    },
     "modules": {
       "type": "object",
       "description": "A module that is absent is disabled; {} enables it with this release's defaults.",
       "additionalProperties": false,
       "properties": {
-        "pullRequestReview": {
+        "review": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "skills": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/repoPath" } }
+            "publish": { "enum": ["summary", "comment"], "description": "summary (default) writes only the job summary. Accepted, not yet active (#144)." },
+            "comment": { "enum": ["update", "new", "none"], "description": "Accepted, not yet active (#143)." },
+            "check": { "type": "string", "minLength": 1, "maxLength": 100, "description": "none (default), neutral, or the name of a check context. Accepted, not yet active (#143)." },
+            "include": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/repoPath" } },
+            "exclude": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/repoPath" } },
+            "skip": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "drafts": { "type": "boolean" },
+                "authors": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/authorLogin" } },
+                "labels": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/labelName" } }
+              }
+            },
+            "trigger": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^(opened|ready_for_review|push|manual|label:[^\\s,]{1,100})$" } },
+            "catchUp": { "type": "string", "description": "off (default), hourly, or a five-field cron.", "pattern": "^(off|hourly|\\s*\\S+(\\s+\\S+){4}\\s*)$" },
+            "minSeverity": { "enum": ["critical", "high", "medium", "low", "info"] },
+            "maxFindings": { "type": "integer", "minimum": 1 },
+            "language": { "type": "string", "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$" },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "reviewsPerDay": { "type": "integer", "minimum": 1 },
+                "maxDiffLines": { "type": "integer", "minimum": 1 }
+              }
+            },
+            "experts": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/expertName" }, "description": "Built-in experts or custom ones in .mordecai/experts/<name>.md. Accepted, not yet active (#159)." }
           }
         },
-        "dailyReview": {
+        "botPullRequests": {
+          "type": "object",
+          "description": "Accepted, not yet active (#152).",
+          "additionalProperties": false,
+          "properties": {
+            "authors": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/authorLogin" } },
+            "action": { "enum": ["review", "label", "merge-when-green"] }
+          }
+        },
+        "scheduledReview": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "schedule": { "type": "string", "description": "Five-field cron. Quote it.", "pattern": "^\\s*\\S+(\\s+\\S+){4}\\s*$" },
             "timezone": { "type": "string", "description": "IANA time zone name, e.g. Europe/Lisbon.", "pattern": "^[A-Za-z][A-Za-z0-9_+\\-/]*$" },
-            "experts": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/expertName" }, "description": "Built-in experts (ux, security, qa, tester, devops, architecture, sre, product) or custom ones defined under experts." },
-            "publish": { "enum": ["preview", "digest", "issue"] }
+            "experts": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/expertName" }, "description": "Built-in experts (ux, security, qa, tester, devops, architecture, sre, product) or custom ones in .mordecai/experts/<name>.md (accepted, not yet active, #159). Default: security, architecture." },
+            "publish": { "enum": ["summary", "digest", "issues", "webhook"], "description": "webhook is accepted, not yet active (#151)." },
+            "sink": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "webhook": { "type": "string", "pattern": "^https://" } }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "maxFindings": { "type": "integer", "minimum": 1 } }
+            },
+            "pauseWhenNoiseAbove": { "type": "number", "minimum": 0, "maximum": 1 }
           }
+        },
+        "triage": {
+          "type": "object",
+          "description": "Holds issues: write and nothing else. Accepted, not yet active (#155) as a module of its own; the delivery jobs act on mode until then.",
+          "additionalProperties": false,
+          "properties": { "mode": { "enum": ["advise", "handle"] } }
         },
         "delivery": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "intake": { "enum": ["off", "advise", "handle"] },
-            "merge": { "enum": ["manual", "twoWayDoors"] },
+            "pilot": { "type": "boolean", "description": "Accepted, not yet active." },
+            "repair": { "type": "boolean", "description": "Accepted, not yet active." },
             "conflicts": { "enum": ["manual", "resolve"] },
             "checks": {
               "type": "object",
@@ -47,8 +170,15 @@
             },
             "limits": { "$ref": "#/$defs/limits" },
             "generatedPaths": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/repoPath" } },
-            "oneWayPaths": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/repoPath" }, "description": "Path globs (*, **, ?, trailing /) whose changes keep the human gate. Added to the built-in one-way paths, never replaces them." }
+            "oneWayPaths": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/repoPath" }, "description": "Path globs (*, **, ?, trailing /) whose changes keep the human gate. Added to the built-in one-way paths, never replaces them." },
+            "reportFactoryDefects": { "type": "boolean", "description": "Report a defect in the Mordecai runtime as a Discussion in this repository. Off by default." }
           }
+        },
+        "merge": {
+          "type": "object",
+          "description": "Merging needs review.",
+          "additionalProperties": false,
+          "properties": { "scope": { "enum": ["bots", "twoWayDoors"], "description": "bots is accepted, not yet active (#152)." } }
         },
         "operations": {
           "type": "object",
@@ -58,34 +188,6 @@
             "apps": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" } },
             "recovery": { "enum": ["report", "restart-once"] }
           }
-        }
-      }
-    },
-    "experts": {
-      "type": "object",
-      "description": "Custom experts. A custom expert named like a built-in overrides it by design; custom experts are validated but not run yet, so the built-in still runs.",
-      "propertyNames": { "$ref": "#/$defs/expertName" },
-      "additionalProperties": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["instructions"],
-        "properties": {
-          "instructions": { "$ref": "#/$defs/repoPath", "pattern": "\\.md$" },
-          "tools": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "Names defined under tools." }
-        }
-      }
-    },
-    "tools": {
-      "type": "object",
-      "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9-]*$" },
-      "additionalProperties": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["type", "url", "tokenFrom"],
-        "properties": {
-          "type": { "const": "mcp" },
-          "url": { "type": "string", "pattern": "^https://" },
-          "tokenFrom": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "description": "The NAME of a secret on the owner's allow-list, never its value." }
         }
       }
     },
@@ -102,7 +204,6 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "model": { "type": "string", "pattern": "^[^/]+/.+$", "description": "provider/model" },
               "permissions": {
                 "type": "object",
                 "propertyNames": { "enum": ["contents", "pull_requests", "issues", "checks", "actions", "discussions", "statuses"] },
@@ -133,7 +234,10 @@
     }
   },
   "$defs": {
-    "expertName": { "type": "string", "pattern": "^[a-z][a-z-]+$" },
+    "expertName": { "type": "string", "pattern": "^[a-z][a-z0-9-]+$" },
+    "secretName": { "type": "string", "pattern": "^(?!FACTORY_|GITHUB_)[A-Z][A-Z0-9_]*$", "description": "The NAME of a secret, never its value." },
+    "authorLogin": { "type": "string", "pattern": "^[A-Za-z0-9][\\w.-]{0,38}(\\[bot\\])?$" },
+    "labelName": { "type": "string", "minLength": 1, "maxLength": 255, "pattern": "^[^,]+$" },
     "repoPath": {
       "type": "string",
       "minLength": 1,

@@ -1,23 +1,20 @@
-# examples/web-app.factory.yaml (the legacy shape) expressed in version 1.
-# It mirrors a web app that runs with the delivery module fully on, not a template default: automatic
-# promotion, two-way-door merges and conflict resolution are deliberate,
-# owner-approved settings, and changing them is an owner decision.
+# A web app that runs with the delivery module fully on. This is not a template
+# default: automatic triage, two-way-door merges and conflict resolution are
+# deliberate, owner-approved settings, and changing them is an owner decision.
 #
 # Identity: version 1 has no identity key. The bot login comes from the
-# FACTORY_APP_SLUG repository variable, which `mordecai init` and `enroll` set.
-# This file equals the legacy web-app policy only when FACTORY_APP_SLUG is
-# web-app-factory. Without it the login is mordecai-factory[bot].
+# FACTORY_APP_SLUG repository variable, which `mordecai init` sets. Without it
+# the login is mordecai-factory[bot].
 version: 1
 owner: owner
 
 modules:
-  pullRequestReview: {}
-  dailyReview:
+  review: {}
+  scheduledReview:
     experts: [ux, architecture, qa, tester, security, devops, sre, product]
-    publish: issue
+    publish: issues
+  triage: { mode: handle }
   delivery:
-    intake: handle
-    merge: twoWayDoors
     conflicts: resolve
     limits:
       concurrentChanges: 3
@@ -27,6 +24,7 @@ modules:
       riskLabels: [database]
     generatedPaths:
       - src/generated/types.d.ts
+  merge: { scope: twoWayDoors }
   operations:
     url: https://app.example.com/api/health
     apps: [app, app-scheduler]

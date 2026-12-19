@@ -1,5 +1,7 @@
 # Modular adoption: tickets
 
+> **Superseded in part.** This is the first design draft. Its module names (`pullRequestReview`, `dailyReview`), its `delivery.intake` and `delivery.merge` keys, its `skills`, `tools` and custom-expert map, and its legacy-shape conversion no longer exist. The schema that ships is in [the `factory.yaml` reference](../../reference/factory-yaml.md); the direction is in [the adoption roadmap](../../explanation/roadmap.md).
+
 Design: [modular-adoption.md](modular-adoption.md). The tickets were
 implemented together in one pull request (`feat/modular-adoption`), at the
 owner's request. What that PR verified and what it leaves open is listed in

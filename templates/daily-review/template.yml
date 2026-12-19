@@ -4,9 +4,9 @@
 # generates; do not copy this job into a project by hand.
 #
 # GitLab has no cron in YAML. The job runs only in a pipeline schedule that
-# sets MORDECAI_SCHEDULE=dailyReview; `mordecai sync --forge gitlab` prints the
+# sets MORDECAI_SCHEDULE=scheduledReview; `mordecai sync --forge gitlab` prints the
 # `glab api` commands that create that schedule (cron and time zone come from
-# modules.dailyReview in factory.yaml).
+# modules.scheduledReview in factory.yaml).
 #
 # The job fetches the Mordecai runtime at the pinned commit (`ref`) and runs
 # `scripts/factory/gitlab/daily.mjs` from it, against the project in
@@ -26,7 +26,7 @@ spec:
       type: array
       description: When the job runs. Generated from factory.yaml; the default is the module's own rule.
       default:
-        - if: '$CI_PIPELINE_SOURCE == "schedule" && $MORDECAI_SCHEDULE == "dailyReview"'
+        - if: '$CI_PIPELINE_SOURCE == "schedule" && $MORDECAI_SCHEDULE == "scheduledReview"'
     repository:
       type: string
       default: https://github.com/Cabeda/mordecai.git
