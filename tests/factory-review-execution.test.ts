@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -10,6 +10,7 @@ import { currentFailures } from "../scripts/factory/check-evidence.ts";
 
 const head = "1".repeat(40);
 const publisher = fileURLToPath(new URL("../scripts/factory/review-publication.ts", import.meta.url));
+const workflow = readFileSync(new URL("../.github/workflows/factory-reviewer.yml", import.meta.url), "utf8");
 
 function scratch(context: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-review-"));
@@ -22,7 +23,6 @@ test("review capture accepts the exact limit and reports oversized or missing in
   mkdirSync(join(dir, "context"));
   writeFileSync(join(dir, "context", "diff.patch"), "é".repeat(262144));
   writeFileSync(join(dir, "context", "oversize.patch"), Buffer.alloc(524289));
-  const workflow = readFileSync(new URL("../.github/workflows/factory-reviewer.yml", import.meta.url), "utf8");
   const guard = /^          check_input\(\) \{\n[\s\S]+?^          \}/m.exec(workflow)?.[0];
   assert.ok(guard, "the capture step defines the input guard");
   const output = join(dir, "output");
@@ -101,4 +101,50 @@ test("review infrastructure failure does not consume a code repair, but failed C
   assert.equal(failures.length, 2);
   assert.match(failures[0], /^Factory Review \[other-app\//);
   assert.match(failures[1], /^CI /);
+});
+
+test("the callable publisher uses a new entry point from the pinned runtime before the consumer adds it", (context) => {
+  const dir = scratch(context);
+  const base = join(dir, "consumer-base");
+  const candidate = join(dir, "consumer-head");
+  const policyFile = join(base, "factory.yaml");
+  mkdirSync(base);
+  writeFileSync(policyFile, "version: 1\nmodules:\n  review: {}\n");
+  mkdirSync(join(candidate, "scripts/factory"), { recursive: true });
+  writeFileSync(join(candidate, "scripts/factory/review-publication.ts"), 'throw new Error("Candidate entry point ran");\n');
+
+  const harness = createHarness(dir, {
+    state: { repo: "eval/repo", commentAuthor: "example-app[bot]", pr: {
+      number: 7, headRefOid: head, state: "OPEN", isDraft: false, isCrossRepository: false, comments: [], reviews: [],
+    } },
+    author: "example-app[bot]",
+    env: { PR: "7", EXPECTED_HEAD: head, GITHUB_REPOSITORY: "eval/repo", GITHUB_RUN_ID: "28",
+      FACTORY_CONFIG: policyFile, FACTORY_APP_SLUG: "example-app",
+      FACTORY_REVIEW_KEY: "test-fixture-value-for-review-evidence-1234" },
+  });
+  cpSync(new URL("../scripts/factory", import.meta.url), join(harness.work, "scripts/factory"), { recursive: true });
+  const artifact = join(harness.work, "review-artifact");
+  mkdirSync(artifact);
+  writeFileSync(join(artifact, "review.md"), "Reviewed the complete diff.");
+  writeFileSync(join(artifact, "verdict"), "approve");
+  writeFileSync(join(artifact, "agent-outcome"), "success");
+
+  // Use the publish job's actual commands and checkout roots. The entry
+  // point exists in the pinned runtime and is absent on the consumer base.
+  const publish = workflow.split("\n  publish:\n")[1] ?? "";
+  assert.match(publish, /repository: \$\{\{ env\.RUNTIME_REPOSITORY \}\}\s+ref: \$\{\{ env\.RUNTIME_SHA \}\}/);
+  assert.match(publish, /path: \.factory-policy/);
+  assert.equal(existsSync(join(base, "scripts/factory/review-publication.ts")), false);
+  const [, stageScript, source, destination] = /^        run: node (\S+) stage (\S+) (\S+)$/m.exec(publish) ?? [];
+  const [, publisherScript] = /^        run: node (\S*\/review-publication\.ts)$/m.exec(publish) ?? [];
+  assert.ok(stageScript && source && destination && publisherScript);
+  const staged = harness.exec(join(harness.work, stageScript), ["stage", source, destination]);
+  assert.equal(staged.status, 0, staged.stderr);
+  const result = harness.exec(join(harness.work, publisherScript));
+  assert.equal(result.status, 0, result.stderr);
+  const state = harness.state();
+  assert.equal(state.pr.comments.length, 1);
+  assert.equal(state.checkRuns.length, 1);
+  assert.equal(state.checkRuns[0].head_sha, head);
+  assert.equal(state.checkRuns[0].conclusion, "success");
 });

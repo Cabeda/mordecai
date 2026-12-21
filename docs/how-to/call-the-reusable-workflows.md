@@ -86,4 +86,5 @@ All secrets are optional on the called side. `secrets: inherit` passes what your
 - It never uses `github.workflow`, which is the caller's name under `workflow_call`.
 - It reads the caller's event, so the fork and Dependabot skips apply unchanged.
 - It checks out the trusted scripts from `runtime-repository` at `runtime-ref`. Your pull request cannot replace them.
+- Publish steps run commands from that trusted checkout. When adding a factory entry point, ship it in the runtime and call it from the pinned checkout. The consumer's default branch supplies policy, so a new entry point does not depend on a matching file or link already existing there.
 - `factory-merge.yml` and `factory-automerge.yml` default to reporting only. Pass `dry-run: false` deliberately.

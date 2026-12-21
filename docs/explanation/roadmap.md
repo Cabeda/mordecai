@@ -103,6 +103,7 @@ Retain the team's human approval and Code Owner requirements at every phase. Rep
 | #142 Release | A tagged release with callable workflows; configurable runtime repository; no mutable `@v1` inside pinned workflows; browser download only when a module needs it | M1 |
 | #58 | Report an infrastructure failure as "did not run", with no verdict | M1 |
 | #56 | A change can use a runtime entry point it introduces | M1 |
+| #162 Oversized reviews | Cover the full change in bounded inputs and require complete review evidence on the current commit | M1 |
 | #126 | Project- and owner-neutral runtime: owner, legacy logins and one-way paths come from configuration | M1 |
 | #143 Review controls | include, exclude, skip, trigger, `catchUp: off` by default, `comment: update`, `check: none \| neutral`, minSeverity, maxFindings, language | M1 |
 | #144 Shadow mode | `publish: summary` writes nothing to the repository | M1 |
