@@ -111,6 +111,7 @@ Retain the team's human approval and Code Owner requirements at every phase. Rep
 | #147 Report and remove | `mordecai report` and `mordecai remove [--module]` | M1 |
 | #148 Replay | Local historical replay with a cost estimate, saved labelled cases and a comparison with an incumbent | M1 |
 | #149 Trust page | Advisory review, a required check from the reviewer App, and human approval rules | M1 |
+| #158 Owner inbox | One notification per unresolved condition, with a run link and a next decision or retry | M1 |
 | #161 Upgrade PRs | Open a reviewable caller update from the matching CLI and numbered release | M1 |
 | #150, #87 Scheduled review | Period digests, capped findings, noise auto-pause, and a comparison with GitHub Agentic Workflows | M2 |
 | #159 Maintainer expert | Use bounded live-run and replay evidence to propose changes to review scope, instructions or limits | M2 |
@@ -121,7 +122,6 @@ Retain the team's human approval and Code Owner requirements at every phase. Rep
 | #155 Triage | Its own module, advise then handle, with `issues: write` only. Evaluate an existing workflow backend. | M4 |
 | Delivery reliability | #67, #53, #105, #137, #86. Pilot one opted-in repair and report what landed and what still waits. | M5 |
 | #156 Trust levels | Evidence per phase, automatic demotion, shown in `explain` | M5 |
-| #158 Owner inbox | One notification per unresolved condition, with a run link and a next decision or retry | M5 |
 | #64, #83 Merge | Offer eligible current heads to the forge, with separate owner approval for one-way changes | M6 |
 | #157 and later | Hide keys that do not run yet; then tools and skills that run (#52, #131); the egress proxy (#65); fleet work (#6–#12); stacked pull requests (#139) | M7 |
 
