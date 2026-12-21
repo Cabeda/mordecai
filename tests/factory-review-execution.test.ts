@@ -17,32 +17,36 @@ function scratch(context: TestContext): string {
   return dir;
 }
 
-test("review capture names a missing file and reports the actual and allowed byte counts", (context) => {
+test("review capture accepts the exact limit and reports oversized or missing inputs", (context) => {
   const dir = scratch(context);
   mkdirSync(join(dir, "context"));
-  writeFileSync(join(dir, "context", "diff.patch"), Buffer.alloc(524289));
+  writeFileSync(join(dir, "context", "diff.patch"), "é".repeat(262144));
+  writeFileSync(join(dir, "context", "oversize.patch"), Buffer.alloc(524289));
   const workflow = readFileSync(new URL("../.github/workflows/factory-reviewer.yml", import.meta.url), "utf8");
   const guard = /^          check_input\(\) \{\n[\s\S]+?^          \}/m.exec(workflow)?.[0];
   assert.ok(guard, "the capture step defines the input guard");
   const output = join(dir, "output");
-  for (const [file, limit, message] of [
-    ["diff.patch", "524288", "Review input diff.patch is 524289 bytes. Limit: 524288 bytes."],
-    ["review-plan.json", "32768", "Missing review input: review-plan.json."],
-  ]) {
+  for (const [file, limit, status, message] of [
+    ["diff.patch", "524288", 0, ""],
+    ["oversize.patch", "524288", 1, "Review input oversize.patch is 524289 bytes. Limit: 524288 bytes."],
+    ["review-plan.json", "32768", 1, "Missing review input: review-plan.json."],
+  ] as const) {
     writeFileSync(output, "");
     const result: SpawnSyncReturns<string> = spawnSync("bash", ["-e", "-c", `${guard}\ncheck_input "$1" "$2"`, "capture", file, limit], {
       cwd: dir, env: { ...process.env, GITHUB_OUTPUT: output }, encoding: "utf8",
     });
-    assert.equal(result.status, 1, result.stderr);
-    assert.equal(readFileSync(output, "utf8"), `capture-error=${message}\n`);
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(readFileSync(output, "utf8"), message ? `capture-error=${message}\n` : "");
   }
 });
 
 test("an execution failure only updates the exact-head check and can be retried", (context) => {
   const harness = createHarness(scratch(context), {
-    state: { repo: "eval/repo", pr: { number: 7, headRefOid: head, state: "OPEN", isDraft: false, isCrossRepository: false, comments: [], reviews: [] } },
+    state: { repo: "eval/repo", commentAuthor: "example-app[bot]", pr: {
+      number: 7, headRefOid: head, state: "OPEN", isDraft: false, isCrossRepository: false, comments: [], reviews: [],
+    } },
     author: "example-app[bot]",
-    env: { PR: "7", EXPECTED_HEAD: head, GITHUB_REPOSITORY: "eval/repo", GITHUB_RUN_ID: "28",
+    env: { PR: "7", EXPECTED_HEAD: head, GITHUB_REPOSITORY: "eval/repo", GITHUB_RUN_ID: "28", FACTORY_APP_SLUG: "example-app",
       FACTORY_REVIEW_KEY: "test-fixture-value-for-review-evidence-1234" },
   });
   const artifact = join(harness.work, ".factory-review");
@@ -51,6 +55,7 @@ test("an execution failure only updates the exact-head check and can be retried"
   writeFileSync(join(artifact, "review.md"), "A partial review.");
   for (const [outcome, captureError, reason] of [
     ["capture-failed", "Missing review input: review-plan.json.", /Missing review input/],
+    ["capture-failed", "Review input diff.patch is 2097152 bytes. Limit: 524288 bytes.", /2097152 bytes\. Limit: 524288 bytes/],
     ["failure", "", /reviewer process failed/],
     ["cancelled", "", /reviewer process was cancelled/],
     ["invalid-handoff", "", /runner rejected the review output/],
@@ -75,6 +80,16 @@ test("an execution failure only updates the exact-head check and can be retried"
   const state = harness.state();
   assert.match(state.pr.comments[0].body, /factory:verdict:approve/);
   assert.equal(state.checkRuns.at(-1).conclusion, "success");
+
+  // A transient failure after the same head was approved cannot replace
+  // still-valid evidence. A superseded head cannot publish anything.
+  writeFileSync(join(artifact, "agent-outcome"), "failure");
+  assert.equal(harness.exec(publisher).status, 0);
+  assert.equal(harness.state().pr.comments.length, 1);
+  assert.equal(harness.state().checkRuns.at(-1).conclusion, "success");
+  const writes = harness.writes().length;
+  assert.equal(harness.exec(publisher, [], { extraEnv: { EXPECTED_HEAD: "2".repeat(40) } }).status, 0);
+  assert.equal(harness.writes().length, writes);
 });
 
 test("review infrastructure failure does not consume a code repair, but failed CI still does", () => {
