@@ -8,8 +8,19 @@ import { currentPatchId } from "./patch-id.ts";
 
 const sha = /^[a-f0-9]{40}$/;
 
-export function completedVerdict(outcome: string, rawVerdict: string, body: string): "approve" | "refuse" {
-  return outcome === "success" && rawVerdict.trim() === "approve" && body.trim() ? "approve" : "refuse";
+export function completedVerdict(outcome: string, rawVerdict: string, body: string): "approve" | "refuse" | null {
+  const verdict = rawVerdict.trim();
+  return outcome === "success" && body.trim() && (verdict === "approve" || verdict === "refuse")
+    ? verdict : null;
+}
+
+function incompleteReviewSummary(outcome: string, captureError: string): string {
+  if (outcome === "capture-failed") return captureError || "The runner could not prepare the review inputs.";
+  if (outcome === "invalid-handoff") return "The runner rejected the review output.";
+  if (outcome === "failure") return "The reviewer process failed.";
+  if (outcome === "cancelled") return "The reviewer process was cancelled.";
+  if (outcome === "success") return "The reviewer ended without a valid verdict and review body.";
+  return "The reviewer did not produce a result.";
 }
 
 function main(): void {
@@ -49,24 +60,25 @@ function main(): void {
   const outcome = read("agent-outcome").trim() || (REVIEW_OUTCOME ?? "");
   const verdict = existing?.verdict ?? carried?.verdict
     ?? completedVerdict(outcome, read("verdict"), body);
-  const complete = outcome === "success" && body !== "" && /^(approve|refuse)$/.test(read("verdict").trim());
-  if (!existing && !carried && complete) {
-    const post = body || "The review did not produce findings. This head requires a completed review.";
+  if (!existing && !carried && verdict) {
     const signature = createHmac("sha256", FACTORY_REVIEW_KEY)
       .update(signedMessage(EXPECTED_HEAD, verdict, patchId)).digest("hex");
     const marker = patchId
       ? `<!-- factory:reviewed:${EXPECTED_HEAD}:${patchId}:${signature} -->`
       : `<!-- factory:reviewed:${EXPECTED_HEAD}:${signature} -->`;
     gh("pr", "comment", PR, "--repo", GITHUB_REPOSITORY, "--body",
-      `${post}\n\n<!-- factory:verdict:${verdict} -->\n${marker}`);
+      `${body}\n\n<!-- factory:verdict:${verdict} -->\n${marker}`);
   }
 
+  const summary = verdict
+    ? "See the signed review on the pull request."
+    : `${incompleteReviewSummary(outcome, read("capture-error").trim())} Open the linked run for details. Retry the review after resolving the cause.`;
   gh("api", "--method", "POST", `repos/${GITHUB_REPOSITORY}/check-runs`,
     "-f", "name=Factory Review", "-f", `head_sha=${EXPECTED_HEAD}`, "-f", "status=completed",
-    "-f", `conclusion=${verdict === "approve" ? "success" : "failure"}`,
+    "-f", `conclusion=${verdict ? (verdict === "approve" ? "success" : "failure") : "action_required"}`,
     "-f", `details_url=https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`,
-    "-f", `output[title]=${existing || carried || complete ? verdict : "Incomplete review"}`, "-f", "output[summary]=See the signed review on the pull request.");
-  if (verdict === "refuse") process.exitCode = 1;
+    "-f", `output[title]=${verdict ?? "Review did not complete"}`, "-f", `output[summary]=${summary}`);
+  if (verdict !== "approve") process.exitCode = 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();

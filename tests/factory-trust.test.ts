@@ -50,10 +50,13 @@ test("only the owner's current offer admits an issue", () => {
   assert.equal(ownerOffered([event("guest"), event("owner", "unlabeled")], "owner"), false);
 });
 
-test("incomplete or failed reviews cannot approve", () => {
+test("only a completed review can give a verdict", () => {
   assert.equal(completedVerdict("success", "approve", "Read the diff"), "approve");
-  assert.equal(completedVerdict("failure", "approve", "Read the diff"), "refuse");
-  assert.equal(completedVerdict("success", "approve", "  "), "refuse");
+  assert.equal(completedVerdict("success", "refuse", "A regression needs fixing"), "refuse");
+  assert.equal(completedVerdict("failure", "approve", "Read the diff"), null);
+  assert.equal(completedVerdict("cancelled", "refuse", "A partial review"), null);
+  assert.equal(completedVerdict("success", "approve", "  "), null);
+  assert.equal(completedVerdict("success", "unknown", "Read the diff"), null);
 });
 
 test("handoff binds the exact verified commit to the admitted issue and base", (context) => {

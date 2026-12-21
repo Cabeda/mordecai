@@ -2,6 +2,8 @@
 
 You will connect Mordecai to one repository and get a signed review on one open pull request. It takes about 15 minutes. Mordecai merges nothing in this tutorial.
 
+The `Factory Review` check reports the review of a specific commit. Keep GitHub's human and Code Owner approvals in your ruleset. If the check says **Review did not complete**, open its run link, resolve the reported problem, and retry with `mordecai try --pr N`. A repository that requires this check still waits for a successful review. [Review and merge authority](../explanation/review-and-merge-authority.md)
+
 ## Before you start
 
 - Node.js 24 or later and `gh`, signed in as an administrator of the repository.

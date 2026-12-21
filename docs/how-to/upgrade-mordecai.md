@@ -10,7 +10,9 @@ The generated caller calls the workflows with `workflow_call`. The pin must be a
 
 ## Which pin to use
 
-`init` and `sync` pick the newest `vX.Y.Z` release whose workflows accept `workflow_call`. They print `pinning vX.Y.Z (newest release)` when they pick a tag. If no release qualifies, they stop with:
+Install the CLI tarball attached to the numbered GitHub Release, for example `npm install --global ./mordecai-2.0.0.tgz`. The release workflow checks that the package version matches the tag. A released CLI defaults to its own release. Use the CLI from the target release when upgrading your workflow pin.
+
+From an untagged source checkout, `init` and `sync` can pick the newest `vX.Y.Z` release whose workflows accept `workflow_call`. If no release qualifies, they stop with:
 
 ```text
 Pin a commit: mordecai sync --sha <commit> --runtime PATH (<reason>)

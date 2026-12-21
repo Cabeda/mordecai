@@ -11,7 +11,7 @@
  *   scheduledReview    dispatch the scheduled review in preview mode (no GitHub writes)
  *   delivery           pick one issue and run the existing pilot activation
  *
- * `io` replaces output, prompts, sleeping, the clock (`now`) and the activation flow for tests;
+ * `io` replaces output, prompts and the activation flow for tests;
  * `gh` itself is stubbed through PATH.
  */
 import { createInterface } from "node:readline/promises";
@@ -116,23 +116,12 @@ async function resume({ repo, vars, options, prompter, out, err }) {
   return true;
 }
 
-/** Dispatches one job through the generated workflow and finds its run. Returns the run URL or null. */
-async function dispatch({ repo, job, inputs, io }) {
-  const sleep = io.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-  const startedAt = (io.now ?? Date.now)();
-  enrollment.gh(["workflow", "run", WORKFLOW_FILE, "--repo", repo, "-f", `job=${job}`, ...inputs.flatMap(([name, value]) => ["-f", `${name}=${value}`])]);
-  for (let attempt = 0; attempt < (io.attempts ?? 10); attempt++) {
-    await sleep(attempt === 0 ? 1000 : 3000);
-    const runs = JSON.parse(enrollment.gh(["run", "list", "--repo", repo, "--workflow", WORKFLOW_FILE, "--event", "workflow_dispatch",
-      "--limit", "10", "--json", "databaseId,url,createdAt,displayTitle"]));
-    // GitHub's clock and ours differ a little: accept runs created within 30 seconds before the dispatch.
-    const fresh = runs.filter(({ createdAt }) => Date.parse(createdAt) >= startedAt - 30_000)
-      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    // Only the run this dispatch started: a fresh run with another title is somebody else's, and is never reported as ours.
-    const match = fresh.find(({ displayTitle }) => displayTitle?.includes(`mordecai ${job}`));
-    if (match) return match.url;
-  }
-  return null;
+/** Ask GitHub for the run from this dispatch, even if other maintainers dispatch the same job. */
+function dispatch({ repo, branch, job, inputs }) {
+  const run = enrollment.api(`repos/${repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`, "POST", {
+    ref: branch, return_run_details: true, inputs: { job, ...inputs },
+  });
+  return run?.html_url ?? null;
 }
 
 /** The module `mordecai try` runs by default: one the maintainer chose, not one another module implies. */
@@ -206,15 +195,15 @@ export async function main(argv, io = {}) {
       }
       const pr = await choose({ items: prs, wanted: options.pr, noun: "pull request", prompter, flag: "--pr" });
       if (!await resume({ repo, vars, options, prompter, out, err })) return 1;
-      const url = await dispatch({ repo, job: JOBS[module], inputs: [["pr", pr.number]], io });
+      const url = dispatch({ repo, branch, job: JOBS[module], inputs: { pr: String(pr.number) } });
       out(url ? `Started the review of #${pr.number}: ${url}\n` : `Dispatched the review of #${pr.number}; follow it at ${workflowUrl(repo)}\n`);
-      out(`The review comment will appear on ${pr.url} when the run finishes.\n`);
+      out(`See the review result on ${pr.url}. If the review cannot complete, open the Factory Review check or the linked run.\n`);
       return 0;
     }
 
     if (module === "scheduledReview") {
       if (!await resume({ repo, vars, options, prompter, out, err })) return 1;
-      const url = await dispatch({ repo, job: JOBS[module], inputs: [["publish", "preview"]], io });
+      const url = dispatch({ repo, branch, job: JOBS[module], inputs: { publish: "preview" } });
       out(url ? `Started the daily review in preview mode: ${url}\n` : `Dispatched the daily review in preview mode; follow it at ${workflowUrl(repo)}\n`);
       out("Preview writes nothing to GitHub: the report appears in the run summary.\n");
       return 0;

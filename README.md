@@ -87,7 +87,7 @@ The [evals design](docs/factory/design/evals.md) lists exactly what each journey
   [add an expert](docs/how-to/add-an-expert.md),
   [call the reusable workflows](docs/how-to/call-the-reusable-workflows.md).
 - Reference: [`factory.yaml`](docs/reference/factory-yaml.md), [CLI](docs/reference/cli.md), [permissions](docs/reference/permissions.md), [one-way paths](docs/reference/one-way-paths.md), [expert contract](docs/reference/expert-contract.md).
-- Explanation: [how it works](docs/explanation/how-it-works.md), [adoption roadmap](docs/explanation/roadmap.md), [vision](VISION.md).
+- Explanation: [how it works](docs/explanation/how-it-works.md), [review and merge authority](docs/explanation/review-and-merge-authority.md), [adoption roadmap](docs/explanation/roadmap.md), [vision](VISION.md).
 - Operating manual for contributors and owners: [docs/factory/README.md](docs/factory/README.md), [glossary](docs/factory/CONTEXT.md), [design notes](docs/factory/design/modular-adoption.md), [evals](docs/factory/design/evals.md).
 - Examples: [`examples/v1/`](examples/v1) holds `review-only`, `web-app` and `full` files. Compare one with your own `factory.yaml` rather than copying it.
 

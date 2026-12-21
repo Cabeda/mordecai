@@ -244,7 +244,7 @@ const TRY_FILES = (module: string) => ({ ".github/workflows/mordecai.yml": "name
 const TRY_VARIABLES = { FACTORY_APP_ID: "42", FACTORY_APP_SLUG: "acme-bot", FACTORY_MODEL: "opencode/x", FACTORY_RUNTIME_SHA: SHA, FACTORY_PAUSED: "true" };
 const tryIo = (cwd: string) => {
   const output = capture();
-  return { ...output, io: { ...output.io, interactive: false, ask: async () => { throw new Error("unexpected prompt"); }, sleep: async () => {}, now: () => 0, cwd } };
+  return { ...output, io: { ...output.io, interactive: false, ask: async () => { throw new Error("unexpected prompt"); }, cwd } };
 };
 
 test("try --issue on a module that is not delivery is a value error, exit 2, before anything is dispatched", async (context) => {
@@ -255,7 +255,7 @@ test("try --issue on a module that is not delivery is a value error, exit 2, bef
   const code = await tryIt(["--repo", REPO, "--issue", "3", "--yes"], { ...run.io });
   assert.equal(code, 2, run.stderr());
   assert.equal(run.stderr(), "mordecai try: --issue is for delivery; review reviews pull requests (use --pr N)\n");
-  assert.deepEqual(world.called("workflow", "run"), []);
+  assert.equal(world.state().dispatches, undefined);
   assert.equal(world.state().variables.FACTORY_PAUSED, "true", "nothing was resumed");
 
   world.update((state) => { state.files["factory.yaml"] = "version: 1\nmodules:\n  scheduledReview: {}\n"; });
@@ -274,7 +274,7 @@ test("try without a found run points at the workflow's runs on GitHub", async (c
   const world = createWorld({ files: TRY_FILES("scheduledReview"), variables: { ...TRY_VARIABLES, FACTORY_PAUSED: "false" }, noRun: true });
   context.after(() => world.cleanup());
   const run = tryIo(scratch(context));
-  assert.equal(await tryIt(["--repo", REPO, "--yes"], { ...run.io, attempts: 1 }), 0, run.stderr());
+  assert.equal(await tryIt(["--repo", REPO, "--yes"], run.io), 0, run.stderr());
   assert.ok(run.stdout().includes(`Dispatched the daily review in preview mode; follow it at https://github.com/${REPO}/actions/workflows/mordecai.yml\n`), run.stdout());
 });
 

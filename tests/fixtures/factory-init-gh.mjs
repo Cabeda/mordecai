@@ -186,6 +186,17 @@ if (command === "auth" && sub === "status") {
       print({});
     } else if (policies) print({ branch_policies: env.policies });
     else print({ deployment_branch_policy: env.custom ? { custom_branch_policies: true, protected_branches: false } : null });
+  } else if (method === "POST" && path === `repos/${repo}/actions/workflows/mordecai.yml/dispatches`) {
+    const body = JSON.parse(stdin());
+    if (body.ref !== (state.repoInfo?.default_branch ?? "main") || body.return_run_details !== true) {
+      fail("fake gh: expected the default branch and return_run_details=true");
+    }
+    state.dispatches = [...(state.dispatches ?? []), body];
+    save();
+    if (!state.noRun) {
+      const id = 100 + (state.runs?.length ?? 0);
+      print({ workflow_run_id: id, html_url: `https://github.invalid/${repo}/actions/runs/${id}` });
+    }
   } else if ((match = path.match(new RegExp(`^repos/${repo}/actions/runs/(\\d+)(/jobs)?$`)))) {
     const [, id, jobs] = match;
     const found = state.actionRuns?.[id];

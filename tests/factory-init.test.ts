@@ -354,7 +354,7 @@ function adopted(extra: Record<string, unknown> = {}) {
     ...extra,
   };
 }
-const tryIo = (extra: Record<string, unknown> = {}) => ({ ...offline().io, sleep: async () => {}, now: () => Date.parse(CLOCK), ...extra });
+const tryIo = (extra: Record<string, unknown> = {}) => ({ ...offline().io, ...extra });
 
 test("try refuses until the adoption pull request is merged", async (context) => {
   const world = createWorld();
@@ -367,7 +367,8 @@ test("try refuses until the adoption pull request is merged", async (context) =>
   const open = capture();
   assert.equal(await tryIt(["--repo", REPO, "--yes"], { ...tryIo(), ...open.io }), 1);
   assert.match(open.stderr(), /not merged yet: https:\/\/github\.invalid\/acme\/widgets\/pull\/9/);
-  for (const write of [["workflow", "run"], ["variable", "set"]]) assert.deepEqual(world.called(...write), []);
+  assert.equal(world.state().dispatches, undefined);
+  assert.deepEqual(world.called("variable", "set"), []);
 });
 
 test("try dispatches a review of the chosen pull request and links the run and the pull request", async (context) => {
@@ -375,12 +376,12 @@ test("try dispatches a review of the chosen pull request and links the run and t
   context.after(() => world.cleanup());
   const run = capture();
   assert.equal(await tryIt(["--repo", REPO, "--pr", "5", "--yes"], { ...tryIo(), ...run.io }), 0, run.stderr());
-  assert.deepEqual(world.called("workflow", "run"), [
-    ["workflow", "run", "mordecai.yml", "--repo", REPO, "-f", "job=pull-request-review", "-f", "pr=5"],
+  assert.deepEqual(world.state().dispatches, [
+    { ref: "main", return_run_details: true, inputs: { job: "pull-request-review", pr: "5" } },
   ]);
   assert.deepEqual(world.called("variable", "set"), [["variable", "set", "FACTORY_PAUSED", "--repo", REPO, "--body", "false"]]);
   assert.match(run.stdout(), /actions\/runs\/100/);
-  assert.match(run.stdout(), /review comment will appear on https:\/\/github\.invalid\/acme\/widgets\/pull\/5/);
+  assert.match(run.stdout(), /review result on https:\/\/github\.invalid\/acme\/widgets\/pull\/5/);
 });
 
 test("try picks the only eligible pull request and ignores drafts and forks", async (context) => {
@@ -388,7 +389,7 @@ test("try picks the only eligible pull request and ignores drafts and forks", as
   context.after(() => world.cleanup());
   const run = capture();
   assert.equal(await tryIt(["--repo", REPO, "--yes"], { ...tryIo(), ...run.io }), 0, run.stderr());
-  assert.ok(world.called("workflow", "run")[0].includes("pr=5"));
+  assert.equal(world.state().dispatches[0].inputs.pr, "5");
 
   const draft = capture();
   assert.equal(await tryIt(["--repo", REPO, "--pr", "6", "--yes"], { ...tryIo(), ...draft.io }), 1);
@@ -408,7 +409,7 @@ test("try asks before setting FACTORY_PAUSED=false", async (context) => {
   const declined = capture();
   assert.equal(await tryIt(["--repo", REPO, "--pr", "5"], { ...tryIo({ interactive: true, ask: async () => "n" }), ...declined.io }), 1);
   assert.deepEqual(world.called("variable", "set"), []);
-  assert.deepEqual(world.called("workflow", "run"), []);
+  assert.equal(world.state().dispatches, undefined);
 
   const questions: string[] = [];
   const accepted = capture();
@@ -423,7 +424,7 @@ test("try with no open pull request says the next one will be reviewed", async (
   const run = capture();
   assert.equal(await tryIt(["--repo", REPO, "--yes"], { ...tryIo(), ...run.io }), 0, run.stderr());
   assert.match(run.stdout(), /next pull request opened .* will be reviewed/);
-  assert.deepEqual(world.called("workflow", "run"), []);
+  assert.equal(world.state().dispatches, undefined);
 });
 
 test("try runs the daily review in preview mode and points at the run summary", async (context) => {
@@ -431,8 +432,8 @@ test("try runs the daily review in preview mode and points at the run summary", 
   context.after(() => world.cleanup());
   const run = capture();
   assert.equal(await tryIt(["--repo", REPO, "--yes"], { ...tryIo(), ...run.io }), 0, run.stderr());
-  assert.deepEqual(world.called("workflow", "run"), [
-    ["workflow", "run", "mordecai.yml", "--repo", REPO, "-f", "job=daily-review", "-f", "publish=preview"],
+  assert.deepEqual(world.state().dispatches, [
+    { ref: "main", return_run_details: true, inputs: { job: "daily-review", publish: "preview" } },
   ]);
   assert.match(run.stdout(), /run summary/);
 });
@@ -1277,35 +1278,29 @@ test("the fake gh filters `pr list` by --head and --state, `run list` by --workf
   assert.deepEqual(gh(["run", "list", "--repo", REPO, "--workflow", "ci.yml", "--json", "databaseId,workflowName,status"]).json(), [{ databaseId: 3, workflowName: "ci.yml", status: "completed" }]);
 });
 
-test("try reports the run its dispatch started, and never another one: not a newer push run, not another job's dispatch", async (context) => {
+test("try links only the run GitHub returned from its dispatch", async (context) => {
   const newer = "2026-06-01T12:00:20Z";
   const world = createWorld(adopted({
-    // GitHub has not registered our run: only other runs, all newer than the dispatch, are listed.
+    // The host did not return run details. Another maintainer ran the same job.
     noRun: true,
     runs: [
       { databaseId: 7, url: "https://github.invalid/acme/widgets/actions/runs/7", createdAt: newer, displayTitle: "mordecai push", event: "push", workflow: "mordecai.yml" },
       { databaseId: 8, url: "https://github.invalid/acme/widgets/actions/runs/8", createdAt: newer, displayTitle: "mordecai daily-review", event: "workflow_dispatch", workflow: "mordecai.yml" },
-      { databaseId: 9, url: "https://github.invalid/acme/widgets/actions/runs/9", createdAt: newer, displayTitle: "mordecai pull-request-review", event: "workflow_dispatch", workflow: "ci.yml" },
+      { databaseId: 9, url: "https://github.invalid/acme/widgets/actions/runs/9", createdAt: newer, displayTitle: "mordecai pull-request-review", event: "workflow_dispatch", workflow: "mordecai.yml" },
     ],
   }));
   context.after(() => world.cleanup());
   const run = capture();
-  assert.equal(await tryIt(["--repo", REPO, "--pr", "5", "--yes"], { ...tryIo({ attempts: 2 }), ...run.io }), 0, run.stderr());
+  assert.equal(await tryIt(["--repo", REPO, "--pr", "5", "--yes"], { ...tryIo(), ...run.io }), 0, run.stderr());
   assert.match(run.stdout(), /^Dispatched the review of #5; follow it at https:\/\/github\.com\/acme\/widgets\/actions\/workflows\/mordecai\.yml$/m);
   assert.doesNotMatch(run.stdout(), /actions\/runs/, "no run URL: none of the listed runs is the one this dispatch started");
-  // It asked for dispatch runs of the generated workflow only.
-  const lists = world.called("run", "list");
-  assert.ok(lists.length >= 1);
-  for (const call of lists) {
-    assert.equal(call[call.indexOf("--workflow") + 1], "mordecai.yml");
-    assert.equal(call[call.indexOf("--event") + 1], "workflow_dispatch");
-  }
+  assert.deepEqual(world.called("run", "list"), []);
 
-  // With the run registered, it is the one reported, though a push run is newer still.
   world.update((state) => { delete state.noRun; });
   const found = capture();
   assert.equal(await tryIt(["--repo", REPO, "--pr", "5", "--yes"], { ...tryIo(), ...found.io }), 0, found.stderr());
   assert.match(found.stdout(), /Started the review of #5: https:\/\/github\.invalid\/acme\/widgets\/actions\/runs\/103\n/);
+  assert.doesNotMatch(found.stdout(), /actions\/runs\/9/);
 });
 
 // ---- the explanation of a plan names the App the plan will use ----

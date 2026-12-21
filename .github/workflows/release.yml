@@ -26,17 +26,39 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Verify the release version and pack the CLI
+        id: cli
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error title=Release version::Tag $TAG does not match package.json version $version."
+            exit 1
+          fi
+          asset="$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP")"
+          test -f "$RUNNER_TEMP/$asset"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          ASSET: ${{ steps.cli.outputs.asset }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::notice title=Release::$TAG already has a release; leaving it alone"
+          if assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null)"; then
+            if ! grep -Fxq -- "$ASSET" <<< "$assets"; then
+              gh release upload "$TAG" "$RUNNER_TEMP/$ASSET" --repo "$GITHUB_REPOSITORY"
+            fi
           else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "$TAG" --generate-notes
+            gh release create "$TAG" "$RUNNER_TEMP/$ASSET" --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" --generate-notes --verify-tag
           fi
 
       - name: Float the major tag

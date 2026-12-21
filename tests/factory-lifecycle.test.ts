@@ -858,7 +858,8 @@ test("the reviewer workflow fans out per PR and binds head/outcome per instance"
   assert.match(workflow, /carryover != 'true'/);
   // Head and outcome are runner-written after the container exits.
   assert.match(workflow, /printf '%s' "\$\{\{ steps\.head\.outputs\.sha \}\}" > review-artifact\/head/);
-  assert.match(workflow, /printf '%s' "\$\{\{ steps\.review\.outcome \}\}" > review-artifact\/agent-outcome/);
+  assert.match(workflow, /REVIEW_OUTCOME: \$\{\{ steps\.review\.outcome \}\}/);
+  assert.match(workflow, /printf '%s' "\$outcome" > review-artifact\/agent-outcome/);
 });
 
 test("the daily workflow stays behind the pause switch and key masks are not chain-blind", () => {

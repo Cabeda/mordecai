@@ -209,24 +209,38 @@ jobs:
           mkdir -p context
           gh pr view "$PR" --repo "$GITHUB_REPOSITORY" \
             --json number,headRefOid,baseRefOid,title,body,comments,reviews,statusCheckRollup,closingIssuesReferences > context/pr-full.json
-          # Bound deterministically before any size assertion: a long-lived
-          # Change accumulates comments until the raw capture can never fit
-          # and no review runs again (#2393). Most-recent comments survive.
-          node runtime/scripts/factory/bound-pr-json.mjs context/pr-full.json context/pr.json
-          sha="$(jq -er .headRefOid context/pr.json)"
-          base="$(jq -er .baseRefOid context/pr.json)"
+          sha="$(jq -er .headRefOid context/pr-full.json)"
+          base="$(jq -er .baseRefOid context/pr-full.json)"
           [[ "$sha" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[0-9a-f]{40}$ ]] ||
             { echo "::error title=Runtime::the pull request head and base must be full 40-character commit SHAs"; exit 1; }
           if [[ -n "$EVENT_HEAD" && "$EVENT_HEAD" != "$sha" ]]; then exit 0; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+          check_input() {
+            local file="$1" limit="$2" bytes error
+            if [[ ! -f "context/$file" ]]; then
+              error="Missing review input: $file."
+            else
+              bytes="$(wc -c < "context/$file" | tr -d '[:space:]')"
+              if [[ "$bytes" -le "$limit" ]]; then return; fi
+              error="Review input $file is $bytes bytes. Limit: $limit bytes."
+            fi
+            echo "::error title=Review input::$error"
+            echo "capture-error=$error" >> "$GITHUB_OUTPUT"
+            return 1
+          }
+
+          # Bound long-running PRs' comments before checking the bytes.
+          node runtime/scripts/factory/bound-pr-json.mjs context/pr-full.json context/pr.json
           gh auth setup-git --hostname github.com
           git -C "$TARGET" fetch --no-tags origin "$sha" "$base"
           git -C "$TARGET" diff --no-ext-diff "$base...$sha" > context/diff.patch
-          test "$(wc -c < context/pr.json)" -le 262144
-          test "$(wc -c < context/diff.patch)" -le 524288
+          check_input pr.json 262144
+          check_input diff.patch 524288
           # Deterministic pre-pass on the trusted runner: changed paths, lens
           # picks, checks, prior review and patch-id — not the agent's job.
           node runtime/scripts/factory/review-plan.ts context/pr.json context/diff.patch context/review-plan.json
-          test "$(wc -c < context/review-plan.json)" -le 32768
+          check_input review-plan.json 32768
           # Delta since the prior reviewed head, when it is an ancestor.
           : > context/delta.patch
           prior="$(jq -r '.priorReview.head // ""' context/review-plan.json)"
@@ -240,7 +254,6 @@ jobs:
           git -C "$TARGET" update-ref refs/heads/factory-review-target "$sha"
           git clone --quiet --no-hardlinks "$TARGET" review
           mkdir -p review/.factory-context review/.factory-review
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "carryover=$(jq -r '.carryOver' context/review-plan.json)" >> "$GITHUB_OUTPUT"
       - name: Review the exact commit
         id: review
@@ -275,17 +288,27 @@ jobs:
             -v "$PWD/review:/review" -w /review "$RUNNER_IMAGE" \
             node /runtime/scripts/factory/opencode.mjs run --agent reviewer --model "$FACTORY_MODEL" \
             "Review PR #$PR at $HEAD_SHA. Read .factory-context/review-plan.json first, then .factory-context/pr.json and .factory-context/diff.patch (a delta.patch may also be present). Use git show $HEAD_SHA:<path> for candidate files. Follow VISION.md. Record the review and verdict as specified."
-      # Head, carryover and agent outcome are written here, by the runner,
+      # Head, capture error and agent outcome are written here, by the runner,
       # after the container is gone — the candidate container cannot forge
       # the binding the publisher signs for, and each matrix instance reads
       # its own files rather than another instance's job outputs.
       - name: Stage bounded review files
         if: steps.head.outputs.sha != '' && !cancelled()
+        env:
+          CAPTURE_OUTCOME: ${{ steps.head.outcome }}
+          CAPTURE_ERROR: ${{ steps.head.outputs.capture-error }}
+          REVIEW_OUTCOME: ${{ steps.review.outcome }}
         run: |
-          node runtime/scripts/factory/trusted-handoff.ts stage review/.factory-review review-artifact
+          outcome="$REVIEW_OUTCOME"
+          if [[ "$CAPTURE_OUTCOME" != "success" ]]; then
+            outcome=capture-failed
+            mkdir -p review-artifact
+          elif ! node runtime/scripts/factory/trusted-handoff.ts stage review/.factory-review review-artifact; then
+            outcome=invalid-handoff
+          fi
           printf '%s' "${{ steps.head.outputs.sha }}" > review-artifact/head
-          printf '%s' "${{ steps.head.outputs.carryover }}" > review-artifact/carryover
-          printf '%s' "${{ steps.review.outcome }}" > review-artifact/agent-outcome
+          printf '%s' "$outcome" > review-artifact/agent-outcome
+          printf '%s' "$CAPTURE_ERROR" > review-artifact/capture-error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: steps.head.outputs.sha != '' && !cancelled()
         with:
