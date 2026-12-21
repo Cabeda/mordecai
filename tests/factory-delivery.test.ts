@@ -178,11 +178,26 @@ test("a no-issue labelled blocked slice opens a Change with a stripped body; unl
   assert.equal(unlabelled.state().pull, undefined);
 
   // A Bind-downgraded handoff (validation-failed marker) is not a green
-  // slice, even on a no-issue Issue: preserved, no Change.
+  // slice, even on a no-issue Issue: it opens a *draft* for the Fixer, never
+  // a reviewable Change.
   const downgraded = sliceFixture(context, ["ready-for-agent", "no-issue"], true);
   const downgradedRun = downgraded.deploy();
   assert.equal(downgradedRun.status, 0, downgradedRun.stderr);
-  assert.equal(downgraded.state().pull, undefined);
+  const downgradedState = downgraded.state();
+  assert.equal(downgradedState.pull?.number, 33);
+  assert.equal(downgradedState.createdDraft, true);
+  // The report names the draft it opened, and never claims nothing was opened.
+  assert.match(downgradedState.issueComment, /draft Change/);
+  assert.match(downgradedState.issueComment, /pull\/33/);
+  assert.doesNotMatch(downgradedState.issueComment, /No Change was opened/);
+  assert.doesNotMatch(downgradedState.createdBody, /Fixed #21/);
+
+  // An owner decision on a red Gate stays the owner's: no machine-repaired draft.
+  const decision = sliceFixture(context, ["ready-for-agent"], true);
+  writeFileSync(join(decision.temp, "handoff", "owner-question.json"), JSON.stringify({ question: "Merge the migration?", recommendation: "Yes" }));
+  const decisionRun = decision.deploy();
+  assert.equal(decisionRun.status, 0, decisionRun.stderr);
+  assert.equal(decision.state().pull, undefined);
 });
 
 test("delivery with no handoff evidence releases this run's lease instead of blocking", (context) => {
