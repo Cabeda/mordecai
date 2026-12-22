@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { loadConfig } from "./config.mjs";
 import { authorFacts, decideAutomerge, explain, requiredChecksFor, type Check, type GhAuthor, type PullRequestFacts } from "./automerge-eligibility.ts";
 import { requireRepository } from "./repository.mjs";
+import { recoveryError } from "./operations.ts";
 
 const REPO = requireRepository();
 const DRY_RUN = process.env.DRY_RUN === "true";
@@ -35,12 +36,13 @@ interface RawPr {
  * claiming something the run had not achieved, which is the exact dishonesty
  * the deterministic-script argument exists to rule out.
  */
-function gh(args: string[]): { ok: boolean; out: string } {
+function gh(args: string[]): { ok: true; out: string } | { ok: false; out: ""; stderr: string } {
   try {
     const out = execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     return { ok: true, out };
-  } catch {
-    return { ok: false, out: "" };
+  } catch (error) {
+    const stderr = (error as { stderr?: string | Buffer })?.stderr?.toString() ?? "";
+    return { ok: false, out: "", stderr };
   }
 }
 
@@ -110,7 +112,10 @@ async function collectFacts(pr: RawPr, requiredChecks: string[]): Promise<PullRe
 
 async function arm(pr: PullRequestFacts): Promise<boolean> {
   // Arm first, and only claim it if the arm actually succeeded.
-  const armed = gh(["pr", "merge", String(pr.number), "--squash", "--auto", "--delete-branch"]);
+  const armed = gh(["pr", "merge", String(pr.number), "--repo", REPO, "--squash", "--auto", "--delete-branch"]);
+  const failure = armed.ok ? "" : recoveryError({ message: armed.stderr.trim() || "GitHub CLI supplied no error detail." })
+    .replace(/[\r\n\t]+/g, " ").replaceAll("`", "'").slice(0, 1000);
+  if (failure) console.error(`  #${pr.number}: auto-merge arming failed: ${failure}`);
 
   const body = armed.ok
     ? [
@@ -139,15 +144,12 @@ async function arm(pr: PullRequestFacts): Promise<boolean> {
         "</details>",
       ].join("\n")
     : [
-        "**The factory tried to arm auto-merge here and failed.** No auto-merge is",
-        "queued on this PR. Leaving it for a human.",
+        "**GitHub rejected the auto-merge request.** A maintainer can inspect the reason and decide whether to merge.",
         "",
-        "Usual cause: repository auto-merge is disabled, or the token lacks",
-        "`pull-requests: write`. Nothing about this PR's green gates is in question —",
-        "the gates are green, the *arming* is what failed.",
+        `GitHub CLI response: \`${failure}\``,
       ].join("\n");
 
-  const commented = gh(["pr", "comment", String(pr.number), "--body", body]);
+  const commented = gh(["pr", "comment", String(pr.number), "--repo", REPO, "--body", body]);
   if (!commented.ok) console.warn(`  #${pr.number}: could not post the audit comment`);
   return armed.ok;
 }
@@ -181,6 +183,7 @@ async function main(): Promise<number> {
   }
 
   let armed = 0;
+  let failed = 0;
   for (const raw of prs) {
     const facts = await collectFacts(raw, configured.checks);
     const verdict = decideAutomerge(facts);
@@ -194,10 +197,11 @@ async function main(): Promise<number> {
     // Count only arms that actually happened. A failed arm is reported, not
     // tallied, so the summary cannot overstate what the run did.
     if (await arm(facts)) armed += 1;
+    else failed += 1;
   }
 
   console.log(DRY_RUN ? "Dry run: nothing armed." : `Armed auto-merge on ${armed} PR(s).`);
-  return 0;
+  return failed ? 1 : 0;
 }
 
 process.exitCode = await main();

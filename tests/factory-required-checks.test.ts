@@ -137,6 +137,24 @@ function world(context: { after: (fn: () => void) => void }, yaml: string, rawSt
 const yamlWith = (required: string[]) =>
   `version: 1\nmodules:\n  merge:\n    scope: twoWayDoors\n  delivery:${required.length ? `\n    checks:\n      required: [${required.map((name) => `"${name}"`).join(", ")}]\n` : " {}\n"}`;
 
+test("automerge-run reports why GitHub rejected an eligible arm", (context) => {
+  const { checks, commitsBehindBase, authorIsBot, ...pr } = dependabot;
+  const token = "ghs_fixture_not_a_live_token";
+  const run = world(context, yamlWith([]), {
+    prs: [{ ...pr, author: { login: "app/dependabot", is_bot: true } }],
+    checkRuns: checks,
+    behind: { [pr.number]: commitsBehindBase },
+    armError: `Resource not accessible by integration (${token})`,
+  });
+  const result = run("scripts/factory/automerge-run.ts", { DRY_RUN: "false" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Resource not accessible by integration \(\[REDACTED\]\)/);
+  assert.match(result.stdout, /Armed auto-merge on 0 PR/);
+  const comment = run.calls().find(args => args[0] === "pr" && args[1] === "comment")?.join(" ") ?? "";
+  assert.match(comment, /Resource not accessible by integration \(\[REDACTED\]\)/);
+  assert.ok(!result.stderr.includes(token) && !comment.includes(token));
+});
+
 test("automerge-run holds a bump back until the configured checks pass", (context) => {
   const prs = [{ number: 5, author: { login: "app/dependabot", is_bot: true }, baseRefName: "main", headRefName: "dependabot/npm/x", isDraft: false, mergeable: "MERGEABLE", labels: [] }];
   const checkRuns = (extra: unknown[]) => [...green(REQUIRED_CHECKS), ...extra];

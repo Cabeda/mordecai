@@ -101,6 +101,12 @@ if (argv[0] === "pr" && argv[1] === "list") {
   const commit = commitOf(ref);
   if (!Object.hasOwn(state.checkRuns ?? {}, commit)) fail(`check-runs for ${commit} (${ref}) are not in the fixture`);
   console.log(JSON.stringify({ check_runs: state.checkRuns[commit] }));
+} else if (state.armError && argv[0] === "pr" && argv[1] === "merge" && argv.includes("--auto")) {
+  checkPullRequest();
+  fail(state.armError);
+} else if (state.armError && argv[0] === "pr" && argv[1] === "comment") {
+  checkPullRequest();
+  if (!flag("--body")) fail("empty audit comment");
 } else {
   console.error(`fake gh: unexpected call: gh ${argv.join(" ")}`);
   process.exit(1);
