@@ -92,6 +92,41 @@ test("an execution failure only updates the exact-head check and can be retried"
   assert.equal(harness.writes().length, writes);
 });
 
+test("native approvals publish signed evidence on the reviewed commit and preserve the fallback", (context) => {
+  const bot = "example-app[bot]";
+  for (const [author, rejectApproval, expectsReview] of [
+    ["maintainer", false, true], [bot, false, false], ["maintainer", true, false],
+  ] as const) {
+    const harness = createHarness(scratch(context), {
+      state: {
+        repo: "eval/repo", commentAuthor: bot, rejectApproval,
+        pr: { number: 7, headRefOid: head, state: "OPEN", isDraft: false, isCrossRepository: false,
+          author: { login: author }, comments: [], reviews: [] },
+      },
+      author: bot,
+      env: { PR: "7", EXPECTED_HEAD: head, GITHUB_REPOSITORY: "eval/repo", GITHUB_RUN_ID: "28",
+        FACTORY_APP_SLUG: "example-app", REVIEWER_LOGIN: bot, FACTORY_NATIVE_APPROVALS: "true",
+        FACTORY_REVIEW_KEY: "test-fixture-value-for-review-evidence-1234" },
+    });
+    const artifact = join(harness.work, ".factory-review");
+    mkdirSync(artifact);
+    writeFileSync(join(artifact, "review.md"), "Reviewed the complete diff.");
+    writeFileSync(join(artifact, "verdict"), "approve");
+    writeFileSync(join(artifact, "agent-outcome"), "success");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = harness.exec(publisher);
+      assert.equal(result.status, 0, result.stderr);
+    }
+    const state = harness.state();
+    assert.equal(state.pr.reviews.length, expectsReview ? 1 : 0);
+    assert.equal(state.pr.comments.length, expectsReview ? 0 : 1);
+    const evidence = expectsReview ? state.pr.reviews[0] : state.pr.comments[0];
+    assert.match(evidence.body, new RegExp(`factory:reviewed:${head}:`));
+    if (expectsReview) assert.equal(evidence.commit.oid, head);
+    assert.ok(state.checkRuns.every((check: { conclusion: string }) => check.conclusion === "success"));
+  }
+});
+
 test("review infrastructure failure does not consume a code repair, but failed CI still does", () => {
   const failures = currentFailures([
     { __typename: "CheckRun", name: "Factory Review", conclusion: "ACTION_REQUIRED", checkSuite: { app: { id: "1", slug: "example-app" } } },
@@ -124,10 +159,12 @@ test("the callable publisher uses a new entry point from the pinned runtime befo
   });
   cpSync(new URL("../scripts/factory", import.meta.url), join(harness.work, "scripts/factory"), { recursive: true });
   const artifact = join(harness.work, "review-artifact");
-  mkdirSync(artifact);
-  writeFileSync(join(artifact, "review.md"), "Reviewed the complete diff.");
-  writeFileSync(join(artifact, "verdict"), "approve");
+  mkdirSync(join(artifact, "single"), { recursive: true });
+  writeFileSync(join(artifact, "single", "review.md"), "Reviewed the complete diff.");
+  writeFileSync(join(artifact, "single", "verdict"), "approve");
+  writeFileSync(join(artifact, "mode"), "single");
   writeFileSync(join(artifact, "agent-outcome"), "success");
+  writeFileSync(join(artifact, "capture-error"), "");
 
   // Use the publish job's actual commands and checkout roots. The entry
   // point exists in the pinned runtime and is absent on the consumer base.
@@ -135,10 +172,11 @@ test("the callable publisher uses a new entry point from the pinned runtime befo
   assert.match(publish, /repository: \$\{\{ env\.RUNTIME_REPOSITORY \}\}\s+ref: \$\{\{ env\.RUNTIME_SHA \}\}/);
   assert.match(publish, /path: \.factory-policy/);
   assert.equal(existsSync(join(base, "scripts/factory/review-publication.ts")), false);
-  const [, stageScript, source, destination] = /^        run: node (\S+) stage (\S+) (\S+)$/m.exec(publish) ?? [];
+  const stageStep = publish.split("      - name: Recompute the bounded plan and validate batch evidence\n")[1]?.split("\n      - name:")[0];
+  const stageCommand = stageStep?.split("        run: |\n")[1];
   const [, publisherScript] = /^        run: node (\S*\/review-publication\.ts)$/m.exec(publish) ?? [];
-  assert.ok(stageScript && source && destination && publisherScript);
-  const staged = harness.exec(join(harness.work, stageScript), ["stage", source, destination]);
+  assert.ok(stageCommand && publisherScript);
+  const staged = spawnSync("bash", ["-e", "-c", stageCommand], { cwd: harness.work, encoding: "utf8" });
   assert.equal(staged.status, 0, staged.stderr);
   const result = harness.exec(join(harness.work, publisherScript));
   assert.equal(result.status, 0, result.stderr);

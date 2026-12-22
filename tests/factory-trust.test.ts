@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { ownerOffered } from "../scripts/factory/issue-authority.ts";
 import { completedVerdict } from "../scripts/factory/review-publication.ts";
 import { verifyOwnerBundle } from "../scripts/factory/owner-publication.ts";
-import { guardRetainedHandoff, inspectHandoff, issueBranch, stageHandoff, assertPublishable } from "../scripts/factory/trusted-handoff.ts";
+import { guardRetainedHandoff, inspectHandoff, issueBranch, stageHandoff, stageReviewHandoff, assertPublishable } from "../scripts/factory/trusted-handoff.ts";
 import { scrubProcessEnv } from "./fixtures/clean-env.ts";
 
 // The git the handoff code runs in-process must not follow a developer shell's GIT_DIR into another repository.
@@ -144,6 +144,22 @@ test("artifact staging rejects a linked file and keeps unrelated files out", (co
   stageHandoff(f.handoff, join(f.dir, "valid"));
   symlinkSync(join(f.repo, "README.md"), join(f.handoff, "title"));
   assert.throws(() => stageHandoff(f.handoff, join(f.dir, "invalid")), /Invalid handoff file: title/);
+});
+
+test("review evidence staging copies only allowlisted regular files", (context) => {
+  const f = fixture(context);
+  const source = join(f.dir, "evidence");
+  const target = join(f.dir, "staged");
+  mkdirSync(source);
+  writeFileSync(join(source, "batch-b0001.json"), '{"batch":"b0001"}');
+  writeFileSync(join(source, "batch-b0001.md"), "reviewed");
+  writeFileSync(join(source, "reconcile.md"), "reconciled");
+  writeFileSync(join(source, "unrelated"), "candidate text");
+  stageReviewHandoff(source, target, "batch-b0001");
+  assert.deepEqual(readdirSync(target).sort(), ["batch-b0001.json", "batch-b0001.md"]);
+  symlinkSync(join(f.repo, "README.md"), join(source, "batch-b0002.json"));
+  assert.throws(() => stageReviewHandoff(source, join(f.dir, "linked"), "batch-b0002"), /Invalid review evidence/);
+  assert.throws(() => stageReviewHandoff(source, join(f.dir, "partial"), "reconcile"), /Invalid review evidence/);
 });
 
 test("the offline packager commits candidate files and excludes handoffs and context", (context) => {

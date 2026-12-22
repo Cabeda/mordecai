@@ -121,6 +121,18 @@ if (group === "pr" && action === "view") {
     state.checkRuns = [...(state.checkRuns ?? []), fields];
     save();
     out({ id: state.checkRuns.length });
+  } else if (method === "POST" && /^repos\/[^/]+\/[^/]+\/pulls\/\d+\/reviews$/.test(route)) {
+    if (Number(route.split("/").at(-2)) !== state.pr.number || fields.event !== "APPROVE" ||
+        fields.commit_id !== state.pr.headRefOid || author === state.pr.author?.login || state.rejectApproval) {
+      console.error("stub gh: formal approval rejected");
+      process.exit(1);
+    }
+    state.pr.reviews.push({
+      author: { login: author }, body: fields.body, state: "APPROVED",
+      commit: { oid: fields.commit_id }, submittedAt: now(),
+    });
+    save();
+    out({ state: "APPROVED" });
   } else if (method === "GET" && /^repos\/[^/]+\/[^/]+\/issues\?/.test(route)) {
     const url = new URL(`https://stub/${route}`);
     // Like GitHub: no state means open, and a page holds at most 100.

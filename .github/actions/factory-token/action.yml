@@ -23,6 +23,9 @@ outputs:
   app-id:
     description: Numeric GitHub App ID for required check source binding
     value: ${{ steps.mint.outputs.app-id }}
+  login:
+    description: Verified GitHub App bot login
+    value: ${{ steps.mint.outputs.login }}
 runs:
   using: composite
   steps:
@@ -83,4 +86,5 @@ runs:
           core.setSecret(data.token);
           core.setOutput('token', data.token);
           core.setOutput('app-id', authenticated.data.id);
+          core.setOutput('login', login);
           core.info(`Authenticated role ${process.env.FACTORY_ROLE} as ${identity}`);

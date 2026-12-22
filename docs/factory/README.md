@@ -428,9 +428,15 @@ PRs three at a time, each with its own per-PR artifact and runner-bound head, so
 parallel instances can neither overwrite each other's review nor sign for the
 wrong head. Inside a review, a deterministic pre-pass (`review-plan.ts`, trusted
 runner) computes changed paths, checks, the prior review and the diff's stable
-patch-id before the agent starts; on a large diff the picked `daily/*` lenses run
-in parallel as subagents and the Reviewer — sole judge — verifies every claim
-against the diff. A merge-only head whose diff patch-id matches a signed verdict
+patch-id before the agent starts. The repository reviewer uses one session
+for diffs up to 512 KiB. With a runtime that supports batching, it reviews
+larger diffs in batches of at most 512 KiB and reconciles their reports in a
+separate session. A batch that fails to produce its report gets one retry in
+the same run. The publisher checks complete coverage against the captured
+base and head before signing. Missing evidence leaves the check unsatisfied.
+The workflow caps the capture at 12 MiB and the plan at 24 batches.
+
+A merge-only head whose diff patch-id matches a signed verdict
 skips the agent entirely: the publisher recomputes the patch-id under its own
 credential and re-issues the carried verdict's check on the new head, and the
 merge gate accepts the carried approval. Any tree change changes the patch-id

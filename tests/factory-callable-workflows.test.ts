@@ -482,7 +482,7 @@ test("with a separate runtime, every job reads factory.yaml from the default bra
 });
 
 test("the container boundaries are unchanged by the separate runtime", () => {
-  for (const [name, count] of [["factory-reviewer.yml", 1], ["factory-issue.yml", 3]] as const) {
+  for (const [name, count] of [["factory-reviewer.yml", 3], ["factory-issue.yml", 3]] as const) {
     const text = read(name);
     assert.equal(text.match(/docker run --rm --init (--network none )?--cap-drop=ALL --security-opt=no-new-privileges/g)?.length, count, name);
     assert.equal(text.match(/-v "\$PWD\/runtime:\/runtime:ro"/g)?.length, count, name);
@@ -492,6 +492,7 @@ test("the container boundaries are unchanged by the separate runtime", () => {
   assert.doesNotMatch(reviewer, /git -C runtime\b/);
   assert.match(reviewer, /TARGET: \$\{\{ inputs\.runtime-repository != '' && 'target' \|\| 'runtime' \}\}/);
   assert.match(reviewer, /git clone --quiet --no-hardlinks "\$TARGET" review/);
+  assert.equal(reviewer.match(/"\$\{policy\[@\]\}"/g)?.length, 3);
   const issue = read("factory-issue.yml");
   assert.match(issue, /classify "\$PWD\/handoff" "\$TARGET" "\$ISSUE" "\$BASE_SHA"/);
   assert.match(issue, /working-directory: \$\{\{ inputs\.runtime-repository != '' && '\.factory-target' \|\| '\.' \}\}/);
