@@ -155,7 +155,7 @@ jobs:
         run: |
           # A configuration that cannot be loaded stops the run: falling back to
           # digest would publish where the file may say preview.
-          mode=$(node --input-type=module -e "import { loadConfig } from './scripts/factory/config.mjs'; import { resolvePublishMode } from './scripts/daily-review/lib.mjs'; process.stdout.write(resolvePublishMode(process.env.PUBLISH_FLAG?.trim() || undefined, process.env, loadConfig(undefined, process.env)))") || {
+          mode=$(node --input-type=module -e "import { loadConfig } from './.factory-runtime/scripts/factory/config.mjs'; import { resolvePublishMode } from './.factory-runtime/scripts/daily-review/lib.mjs'; process.stdout.write(resolvePublishMode(process.env.PUBLISH_FLAG?.trim() || undefined, process.env, loadConfig(undefined, process.env)))") || {
             echo "::error title=Daily publish::the factory configuration could not be loaded, so the publication mode was not resolved"
             exit 1
           }
@@ -175,8 +175,8 @@ jobs:
       - name: Preview the report without GitHub writes
         if: steps.mode.outputs.mode == 'preview'
         run: |
-          node scripts/daily-review/file-issue.mjs --publish preview < .factory-daily/findings.json
-          node scripts/daily-review/digest.mjs --publish preview < .factory-daily/digest.md
+          node .factory-runtime/scripts/daily-review/file-issue.mjs --publish preview < .factory-daily/findings.json
+          node .factory-runtime/scripts/daily-review/digest.mjs --publish preview < .factory-daily/digest.md
       - uses: Cabeda/mordecai/.github/actions/factory-token@v1
         id: app-token
         if: steps.mode.outputs.mode != 'preview'
@@ -196,5 +196,5 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PUBLISH: ${{ steps.mode.outputs.mode }}
         run: |
-          node scripts/daily-review/file-issue.mjs --publish "$PUBLISH" < .factory-daily/findings.json
-          node scripts/daily-review/digest.mjs --publish "$PUBLISH" < .factory-daily/digest.md
+          node .factory-runtime/scripts/daily-review/file-issue.mjs --publish "$PUBLISH" < .factory-daily/findings.json
+          node .factory-runtime/scripts/daily-review/digest.mjs --publish "$PUBLISH" < .factory-daily/digest.md

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -221,6 +221,9 @@ test("the publication mode step fails, showing why, when the configuration canno
   const dir = mkdtempSync(join(tmpdir(), "mordecai-mode-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = fileURLToPath(new URL("..", import.meta.url));
+  mkdirSync(join(dir, ".factory-runtime"));
+  cpSync(join(root, "scripts"), join(dir, ".factory-runtime/scripts"), { recursive: true });
+  cpSync(join(root, "package.json"), join(dir, ".factory-runtime/package.json"));
   const configs = {
     good: join(dir, "good.yaml"), bad: join(dir, "bad.yaml"), missing: join(dir, "missing.yaml"),
   };
@@ -231,7 +234,7 @@ test("the publication mode step fails, showing why, when the configuration canno
     writeFileSync(output, "");
     // GitHub runs a step's script as `bash -e`.
     const result = spawnSync("bash", ["-e", "-c", script], {
-      cwd: root, encoding: "utf8", env: cleanEnv({ FACTORY_CONFIG: config, PUBLISH_FLAG: flag, GITHUB_OUTPUT: output }),
+      cwd: dir, encoding: "utf8", env: cleanEnv({ FACTORY_CONFIG: config, PUBLISH_FLAG: flag, GITHUB_OUTPUT: output }),
     });
     return { ...result, output: readFileSync(output, "utf8") };
   };
@@ -240,6 +243,19 @@ test("the publication mode step fails, showing why, when the configuration canno
   assert.equal(good.status, 0, good.stderr);
   assert.equal(good.output, "mode=preview\n", "the configured mode, in the workflow's words (summary is preview)");
   assert.equal(run(configs.good, "issue").output, "mode=issue\n", "the flag wins");
+
+  const preview = jobSteps(daily).publish.find((lines) => lines.some((line) => /name: Preview the report/.test(line)))!;
+  const previewStart = preview.findIndex((line) => /^\s+run: \|$/.test(line));
+  const previewScript = preview.slice(previewStart + 1).map((line) => line.slice(10)).join("\n");
+  mkdirSync(join(dir, ".factory-daily"));
+  writeFileSync(join(dir, ".factory-daily/findings.json"), '{"results":[]}');
+  writeFileSync(join(dir, ".factory-daily/digest.md"), "Daily report from the consumer.");
+  const summary = join(dir, "summary");
+  const published = spawnSync("bash", ["-e", "-c", previewScript], {
+    cwd: dir, encoding: "utf8", env: cleanEnv({ FACTORY_CONFIG: configs.good, GITHUB_STEP_SUMMARY: summary }),
+  });
+  assert.equal(published.status, 0, published.stderr);
+  assert.match(readFileSync(summary, "utf8"), /Daily report from the consumer\./);
 
   for (const [name, config] of [["unsupported", configs.bad], ["missing", configs.missing]] as const) {
     for (const flag of ["", "issue"]) {

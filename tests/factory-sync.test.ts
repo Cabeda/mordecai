@@ -526,6 +526,27 @@ test("copied factory-*.yml workflows block a plain sync unless --force; --check 
   }
 });
 
+test("delivery's implicit reviewer conflicts with a copied reviewer in sync and --check", async () => {
+  const dir = scratch();
+  try {
+    const flags = ["--forge", "github", "--sha", SHA];
+    assert.equal(await main(flags, harnessNet(dir, ["delivery"]).io), 0);
+    const generated = join(dir, ".github/workflows/mordecai.yml");
+    const original = readFileSync(generated, "utf8");
+    writeFileSync(join(dir, ".github/workflows/factory-reviewer.yml"), "name: copy\n");
+    const blocked = harnessNet(dir, ["delivery"]);
+    assert.equal(await main(flags, blocked.io), 2);
+    assert.match(blocked.err(), /would run review twice/);
+    assert.equal(readFileSync(generated, "utf8"), original);
+    const checked = harnessNet(dir, ["delivery"]);
+    assert.equal(await main(["--check", "--forge", "github"], checked.io), 1);
+    assert.match(checked.err(), /would run review twice/);
+    assert.doesNotMatch(checked.err(), /module review is not enabled/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("--check exits 1 when copies of an enabled module's workflow exist, even when mordecai.yml is current; --force and a disabled module's copy do not", async () => {
   const dir = scratch();
   try {

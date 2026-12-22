@@ -10,7 +10,7 @@
  *
  * A failed lookup is an error, never a pass; `--no-verify-pin` turns the check into a note.
  */
-import { DEFAULT_REPOSITORY, MODULE_WORKFLOWS } from "./generate.mjs";
+import { DEFAULT_REPOSITORY, isWorkflowModuleEnabled, MODULE_WORKFLOWS } from "./generate.mjs";
 import { acceptsWorkflowCall } from "./callable.mjs";
 import { COMMIT as SHA, listReleases } from "./release.mjs";
 
@@ -28,7 +28,7 @@ export const defaultFetch = (url) => fetch(url, { signal: AbortSignal.timeout(15
 /** The workflow files the caller for `modules` calls: every enabled module's, and the reviewer for delivery. */
 export function callableFiles(modules) {
   return [...new Set(Object.entries(MODULE_WORKFLOWS)
-    .filter(([name]) => modules[name]?.enabled === true || (name === "review" && modules.delivery?.enabled === true))
+    .filter(([name]) => isWorkflowModuleEnabled(modules, name))
     .flatMap(([, definitions]) => definitions.map((definition) => definition.file)))];
 }
 

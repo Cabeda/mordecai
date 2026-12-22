@@ -262,20 +262,20 @@ function assertModules(modules) {
   }
 }
 
+export function isWorkflowModuleEnabled(modules, name) {
+  // Delivery's merge gate and repair loop both depend on pull-request review.
+  return modules[name]?.enabled === true || (name === "review" && modules.delivery?.enabled === true);
+}
+
 function enabledModules(modules) {
   assertModules(modules);
-  const enabled = MODULE_ORDER.filter((name) => modules[name].enabled === true);
+  const enabled = MODULE_ORDER.filter((name) => isWorkflowModuleEnabled(modules, name));
   if (enabled.length === 0) {
     const idle = WITHOUT_WORKFLOW.filter((name) => modules[name]?.enabled === true);
     throw new Error(idle.length > 0
       ? `no enabled module has a workflow to generate yet (${idle.join(", ")} ${idle.length === 1 ? "is" : "are"} accepted, not yet active); enable review, scheduledReview, delivery or operations`
       : "no module is enabled; there is nothing to generate");
   }
-  // Delivery's merge gate is the Reviewer's signed verdict, and its repair loop
-  // dispatches the review job. Without the review job those dispatches have no
-  // target, so delivery always brings it along (config v1 already grants the
-  // reviewer role when delivery is on).
-  if (enabled.includes("delivery") && !enabled.includes("review")) enabled.unshift("review");
   return enabled;
 }
 

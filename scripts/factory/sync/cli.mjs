@@ -24,6 +24,7 @@ import {
   GITLAB_CI_PATH,
   MODULE_WORKFLOWS,
   githubWorkflowReport,
+  isWorkflowModuleEnabled,
   gitlabCi,
   gitlabScheduleCommands,
   gitlabSchedules,
@@ -182,7 +183,7 @@ function copiedWorkflows(cwd, modules) {
   for (const [module, definitions] of Object.entries(MODULE_WORKFLOWS)) {
     for (const { file } of definitions) {
       if (!existsSync(join(cwd, ".github/workflows", file))) continue;
-      if (modules[module]?.enabled === true) {
+      if (isWorkflowModuleEnabled(modules, module)) {
         duplicates.push(file);
         owners.set(file, module);
       }
