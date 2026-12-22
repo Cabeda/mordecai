@@ -139,6 +139,8 @@ function main(): number {
   }
 
   let merged = 0;
+  let checking = false;
+  const stale: RawPr[] = [];
   for (const pr of factory) {
     const { facts, verdict } = factsFor(pr);
     console.log(explain(facts, verdict));
@@ -153,31 +155,22 @@ function main(): number {
         continue;
       }
 
-      // A stale base is the one block the machine can clear itself, but not in
-      // this run: `update-branch` rewrites the head, the Reviewer has not seen
-      // the new one, and the next tick merges on a fresh review and fresh CI.
-      // `mergeability is UNKNOWN` is GitHub still computing, not a reason to
-      // leave the branch stale forever — it clears once the update lands.
-      const actionable = verdict.reasons.filter((r) => !r.includes("UNKNOWN"));
-      if (actionable.length > 0 && actionable.every((r) => r.includes(BEHIND_BASE))) {
-        if (DRY_RUN) {
-          console.log(`would update #${pr.number} onto ${pr.baseRefName}`);
-          continue;
-        }
-        try {
-          gh(["api", "--method", "PUT", `repos/${REPO}/pulls/${pr.number}/update-branch`,
-            "--raw-field", `expected_head_sha=${pr.headRefOid}`]);
-          console.log(`updated #${pr.number} onto ${pr.baseRefName}`);
-        } catch (error) {
-          console.log(`could not update #${pr.number}: ${error}`);
-        }
+      const actionable = verdict.reasons.filter((reason) => !reason.includes("UNKNOWN"));
+      if (actionable.length > 0 && actionable.every((reason) => reason.includes(BEHIND_BASE))) {
+        stale.push(pr);
+      }
+      // An approved diff on current main may be receiving checks for its
+      // new head. Don't warm a stale branch in parallel with that integration.
+      if (actionable.some((reason) => reason.endsWith("has not completed")) &&
+          actionable.every((reason) => /^required check ".+" (never ran|has not completed)$/.test(reason))) {
+        checking = true;
       }
       continue;
     }
 
     if (DRY_RUN) {
       console.log(`would merge #${pr.number}`);
-      continue;
+      return 0;
     }
 
     // `--match-head-commit` is the race guard: the decision was made about this
@@ -198,6 +191,26 @@ function main(): number {
     }
   }
 
+  // Updating multiple branches would start CI for combinations likely to
+  // become stale as soon as the first one lands. Leave the others untouched.
+  if (merged === 0 && !checking) {
+    for (const pr of stale) {
+      if (DRY_RUN) {
+        console.log(`would update #${pr.number} onto ${pr.baseRefName}`);
+        break;
+      }
+      try {
+        gh(["api", "--method", "PUT", `repos/${REPO}/pulls/${pr.number}/update-branch`,
+          "--raw-field", `expected_head_sha=${pr.headRefOid}`]);
+        console.log(`updated #${pr.number} onto ${pr.baseRefName}`);
+        break;
+      } catch (error) {
+        console.log(`could not update #${pr.number}: ${error}`);
+      }
+    }
+  } else if (merged === 0 && stale.length > 0) {
+    console.log("Deferred stale branch updates while required integration checks run.");
+  }
   console.log(merged === 0 ? "Nothing to merge." : `Merged ${merged}.`);
   return 0;
 }
