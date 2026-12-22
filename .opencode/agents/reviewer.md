@@ -50,3 +50,13 @@ Write the review as Markdown to `.factory-review/review.md` and the verdict
 (`approve` or `refuse`) to `.factory-review/verdict`. Put
 `<!-- factory:findings -->` on its own line only when a blocker is present.
 The separate publishing job signs the exact head and posts the outcome.
+
+In **batch mode** the prompt names one batch instead. Read
+`.factory-batches/manifest.json` for the same base, head and shared changed-path
+context every batch sees; review only `.factory-batches/<batch-id>.patch`, where
+a line marked `@@ batch part` continues one oversized hunk. Write a readable
+summary to `.factory-review/batch-<id>.md` and
+`.factory-review/batch-<id>.json` with `batch`, `head`, `bytes`, `sha256`
+(copied from that batch's manifest descriptor), `verdict`, `findings` and
+`attempts`. Your batch verdict is provisional: reconciliation is the sole
+authority that may become an approval. Never write outside `.factory-review/`.

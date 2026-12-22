@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -8,6 +8,10 @@ const limits = new Map([
   ["status", 16], ["branch", 120], ["title", 300], ["agent-outcome", 32],
   ["pr-body.md", 24_000], ["comment.md", 12_000], ["owner-question.json", 8_000],
   ["change.bundle", 20 * 1024 * 1024], ["review.md", 24_000], ["verdict", 16],
+  // Runner-written batch result and the independent reconciliation summary.
+  // Binding, manifest and collection stay in the trusted artifact: the model
+  // never gets a chance to overwrite them on the way to publication.
+  ["batch-result.json", 16_000], ["reconcile.md", 24_000],
 ]);
 
 /** Copy the protocol's regular files only. Candidate paths never reach the artifact uploader. */
@@ -22,6 +26,28 @@ export function stageHandoff(source: string, destination: string): void {
     if (!stat) continue;
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > maximum) {
       throw new Error(`Invalid handoff file: ${name}`);
+    }
+    copyFileSync(file, join(destination, name));
+  }
+}
+
+/**
+ * Stage model-written batch/reconciliation evidence by exact name. Only regular
+ * files with one link are copied, so a symlink cannot redirect the trusted
+ * artifact uploader into candidate-controlled paths.
+ */
+export function stageReviewHandoff(source: string, destination: string): void {
+  mkdirSync(destination, { recursive: true });
+  const directory = lstatSync(source, { throwIfNoEntry: false });
+  if (!directory) return;
+  if (!directory.isDirectory()) throw new Error("Review handoff must be a real directory");
+  const allowed = /^(?:batch-b\d{4,}\.(?:json|md)|reconcile\.(?:json|md))$/i;
+  for (const name of readdirSync(source)) {
+    if (!allowed.test(name)) continue;
+    const file = join(source, name);
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 24_000) {
+      throw new Error(`Invalid review evidence: ${name}`);
     }
     copyFileSync(file, join(destination, name));
   }
@@ -147,10 +173,11 @@ export function classifyHandoff(dir: string, repo: string, issue: string, base: 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [command, ...args] = process.argv.slice(2);
   if (command === "stage" && args.length === 2) stageHandoff(args[0], args[1]);
+  else if (command === "stage-review" && args.length === 2) stageReviewHandoff(args[0], args[1]);
   else if (command === "branch" && args.length === 1) console.log(issueBranch(args[0]));
   else if (command === "inspect" && args.length === 4) console.log(inspectHandoff(args[0], args[1], args[2], args[3]));
   else if (command === "classify" && args.length === 4) console.log(JSON.stringify(classifyHandoff(args[0], args[1], args[2], args[3])));
   else if (command === "guard-retained" && args.length === 4) guardRetainedHandoff(args[0], args[1], args[2], args[3]);
   else if (command === "guard" && (args.length === 2 || args.length === 3)) assertPublishable(".", args[0], args[1], args[2]);
-  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | branch ISSUE | inspect|classify|guard-retained HANDOFF REPO ISSUE BASE | guard BASE HEAD [TRUSTED_BASE]");
+  else throw new Error("Usage: trusted-handoff.ts stage|stage-review SOURCE DEST | branch ISSUE | inspect|classify|guard-retained HANDOFF REPO ISSUE BASE | guard BASE HEAD [TRUSTED_BASE]");
 }

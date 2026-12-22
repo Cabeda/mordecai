@@ -42,14 +42,31 @@ function main(): void {
   const patchId = currentPatchId(GITHUB_REPOSITORY, Number(PR));
   const carried = !existing && latest?.patchId && patchId && latest.patchId === patchId
     ? latest : null;
-  const body = read("review.md")
+  // Batched reviews consolidate through an independent reconciliation. The
+  // runner-written result gates every signature: incomplete, duplicate, stale
+  // or malformed batch evidence can never produce an approval check (#162).
+  const batchRaw = read("batch-result.json");
+  const batch = batchRaw
+    ? JSON.parse(batchRaw) as { complete: boolean; verdict: string; reasons: string[] }
+    : null;
+  let body = (batch ? read("reconcile.md") : read("review.md"))
     .replace(/<!--\s*factory:(?:reviewed|verdict):[^>]*-->/g, "").trim();
   // Runner-written outcome rides the artifact (each parallel reviewer
   // instance binds its own); the env value remains for manual invocation.
   const outcome = read("agent-outcome").trim() || (REVIEW_OUTCOME ?? "");
-  const verdict = existing?.verdict ?? carried?.verdict
-    ?? completedVerdict(outcome, read("verdict"), body);
-  const complete = outcome === "success" && body !== "" && /^(approve|refuse)$/.test(read("verdict").trim());
+  const rawVerdict = read("verdict").trim();
+  let verdict = existing?.verdict ?? carried?.verdict
+    ?? completedVerdict(outcome, rawVerdict, body);
+  let complete = outcome === "success" && body !== "" && /^(approve|refuse)$/.test(rawVerdict);
+  if (batch) {
+    if (!batch.complete) {
+      verdict = "refuse";
+      complete = false;
+    } else {
+      verdict = batch.verdict === "approve" ? "approve" : "refuse";
+      complete = true;
+    }
+  }
   if (!existing && !carried && complete) {
     const post = body || "The review did not produce findings. This head requires a completed review.";
     const signature = createHmac("sha256", FACTORY_REVIEW_KEY)
@@ -65,7 +82,10 @@ function main(): void {
     "-f", "name=Factory Review", "-f", `head_sha=${EXPECTED_HEAD}`, "-f", "status=completed",
     "-f", `conclusion=${verdict === "approve" ? "success" : "failure"}`,
     "-f", `details_url=https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`,
-    "-f", `output[title]=${existing || carried || complete ? verdict : "Incomplete review"}`, "-f", "output[summary]=See the signed review on the pull request.");
+    "-f", `output[title]=${batch && !batch.complete ? "Incomplete review" : (existing || carried || complete ? verdict : "Incomplete review")}`,
+    "-f", `output[summary]=${batch && !batch.complete
+      ? `Incomplete batched review: ${batch.reasons.slice(0, 5).join("; ").slice(0, 900)}`
+      : "See the signed review on the pull request."}`);
   if (verdict === "refuse") process.exitCode = 1;
 }
 
