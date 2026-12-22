@@ -36,8 +36,10 @@ is listed under `Follow-up:` and does not block.
 
 Write the consolidated review to `.factory-reconcile/reconcile.md` and
 `.factory-reconcile/reconcile.json` with `head` and `manifestSha256` copied from
-the manifest, `batches` as `[{"id","verdict","disposition"}]` covering every
+`.factory-batches/binding.json`, `batches` as `[{"id","verdict","disposition"}]` covering every
 batch exactly once, a top-level `verdict` of `approve` or `refuse`, and
 `findings`. Missing, duplicate, malformed or stale batch evidence, or a head
 that no longer matches the manifest, forbids approval. The separate publishing
 job signs the exact head only after re-validating this reconciliation.
+When a blocker remains, include `<!-- factory:findings -->` on its own line
+in the Markdown and give the file, line, and observable effect.

@@ -25,14 +25,14 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { diffStats, pickLenses } from "./review-plan.ts";
+import { diffStats } from "./review-plan.ts";
+import { pickLenses } from "./pick-lenses.mjs";
 import { patchIdFromDiff } from "./patch-id.ts";
 
 /** Same ceiling the reviewer used to hard-fail on. */
 export const BATCH_BYTE_LIMIT = 524_288;
 export const MANIFEST_VERSION = 1;
-const MAX_BATCHES = 9_999;
-const MAX_UNITS = 2_000;
+const MAX_BATCHES = 24;
 const SHA = /^[a-f0-9]{40}$/;
 const VERDICTS = new Set(["approve", "refuse"]);
 
@@ -73,6 +73,7 @@ export interface EvidenceStatus {
   status: "complete" | "missing" | "malformed" | "duplicate";
   attempts: number;
   reasons: string[];
+  verdict?: "approve" | "refuse";
 }
 
 export interface Collection {
@@ -88,6 +89,11 @@ export interface BatchResult {
   complete: boolean;
   verdict: "approve" | "refuse";
   reasons: string[];
+}
+
+export interface PublicationResult extends BatchResult {
+  base?: string;
+  head?: string;
 }
 
 interface Piece {
@@ -270,15 +276,11 @@ function buildPlan(base: string, head: string, diff: string, limit: number): Pla
 
   const batches: BatchDescriptor[] = groups.map((piecesInGroup, index) => {
     const text = piecesInGroup.map((piece) => piece.text).join("");
-    const units = new Set<string>();
-    for (const piece of piecesInGroup) {
-      if (units.size < MAX_UNITS) units.add(piece.path);
-    }
     return {
       id: `b${String(index + 1).padStart(4, "0")}`,
       bytes: bytes(text),
       sha256: digest(text),
-      units: [...units],
+      units: [...new Set(piecesInGroup.map((piece) => piece.path))],
     };
   });
   const { changedPaths } = diffStats(diff);
@@ -353,16 +355,20 @@ export function collectEvidence(binding: ReviewBinding, evidenceDir: string): Co
   }
   const batches: EvidenceStatus[] = binding.batches.map((bound) => {
     const candidates = byId.get(bound.id) ?? [];
+    const recordedAttempts = readOptional(join(evidenceDir, `batch-${bound.id}-attempts`));
+    const attempts = /^[12]$/.test(recordedAttempts) ? Number(recordedAttempts) : 0;
     if (candidates.length > 1) {
-      return { id: bound.id, status: "duplicate", attempts: 1, reasons: ["multiple reports for one batch"] };
+      return { id: bound.id, status: "duplicate", attempts, reasons: ["multiple reports for one batch"] };
     }
     if (!candidates.length) {
-      return { id: bound.id, status: "missing", attempts: 1, reasons: ["no batch report"] };
+      return { id: bound.id, status: "missing", attempts, reasons: ["no batch report"] };
     }
     const reasons: string[] = [];
     let evidence: Record<string, unknown> = {};
     try {
-      evidence = JSON.parse(readFileSync(join(evidenceDir, candidates[0]), "utf8")) as Record<string, unknown>;
+      const report = JSON.parse(readFileSync(join(evidenceDir, candidates[0]), "utf8"));
+      if (report === null || typeof report !== "object" || Array.isArray(report)) throw new Error("Expected an object");
+      evidence = report as Record<string, unknown>;
     } catch {
       reasons.push("malformed JSON");
     }
@@ -370,9 +376,9 @@ export function collectEvidence(binding: ReviewBinding, evidenceDir: string): Co
     if (evidence.head !== binding.head) reasons.push("head mismatch");
     if (evidence.bytes !== bound.bytes) reasons.push("byte size mismatch");
     if (evidence.sha256 !== bound.sha256) reasons.push("digest mismatch");
-    if (!VERDICTS.has(String(evidence.verdict))) reasons.push("invalid verdict");
+    const verdict = evidence.verdict === "approve" || evidence.verdict === "refuse" ? evidence.verdict : undefined;
+    if (!verdict) reasons.push("invalid verdict");
     if (!Array.isArray(evidence.findings)) reasons.push("findings must be an array");
-    const attempts = Number(evidence.attempts);
     const summary = join(evidenceDir, `batch-${bound.id}.md`);
     let hasSummary = false;
     try {
@@ -384,8 +390,9 @@ export function collectEvidence(binding: ReviewBinding, evidenceDir: string): Co
     return {
       id: bound.id,
       status: reasons.length ? "malformed" : "complete",
-      attempts: Number.isInteger(attempts) && attempts >= 1 && attempts <= 3 ? attempts : 1,
+      attempts,
       reasons,
+      verdict,
     };
   });
   const bound = new Set(binding.batches.map((batch) => batch.id));
@@ -425,6 +432,7 @@ export function validateBatches(
     reasons.push("collection is stale");
   }
   if (!collection.complete) {
+    reasons.push("batch evidence is incomplete");
     for (const status of collection.batches) {
       if (status.status !== "complete") reasons.push(`batch ${status.id} ${status.status}: ${status.reasons.join("; ")}`);
     }
@@ -448,17 +456,18 @@ export function validateBatches(
     if (reconcile.head !== binding.head) reasons.push("reconciliation is stale");
     if (reconcile.manifestSha256 !== binding.manifestSha256) reasons.push("reconciliation names another manifest");
     if (!VERDICTS.has(String(reconcile.verdict))) reasons.push("invalid reconciliation verdict");
+    if (!Array.isArray(reconcile.findings)) reasons.push("reconciliation findings must be an array");
     const reported = Array.isArray(reconcile.batches) ? reconcile.batches : [];
     const ids = reported.map((entry) => (entry as { id?: unknown })?.id);
     if (ids.length !== binding.batchCount || new Set(ids).size !== ids.length) {
       reasons.push("reconciliation does not cover each batch exactly once");
     }
-    for (const bound of binding.batches) {
-      const entry = reported.find((item) => (item as { id?: unknown })?.id === bound.id) as
+    for (const batch of collection.batches) {
+      const entry = reported.find((item) => (item as { id?: unknown })?.id === batch.id) as
         | { verdict?: unknown; disposition?: unknown }
         | undefined;
-      if (!entry || !VERDICTS.has(String(entry.verdict)) || !String(entry.disposition ?? "").trim()) {
-        reasons.push(`reconciliation did not account for ${bound.id}`);
+      if (!entry || entry.verdict !== batch.verdict || typeof entry.disposition !== "string" || !entry.disposition.trim()) {
+        reasons.push(`reconciliation did not account for ${batch.id}`);
       }
     }
   }
@@ -467,6 +476,35 @@ export function validateBatches(
     verdict: !reasons.length && reconcile?.verdict === "approve" ? "approve" : "refuse",
     reasons,
   };
+}
+
+function readOptional(file: string): string {
+  try { return readFileSync(file, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+}
+
+/** Recompute the manifest and collection outside the review workspaces. */
+export function verifyPublication(head: string, context: string, artifact: string): PublicationResult {
+  const incomplete = (reason: string): PublicationResult => ({ complete: false, verdict: "refuse", reasons: [reason] });
+  try {
+    if (readOptional(join(artifact, "mode")).trim() !== "batched") return incomplete("missing runner-bound batch mode");
+    const capture = JSON.parse(readFileSync(join(context, "pr.json"), "utf8"));
+    if (capture.headRefOid !== head) return incomplete("captured head differs from the publication head");
+    const manifest = planBatches(capture.baseRefOid, head, readFileSync(join(context, "diff.patch"), "utf8"));
+    if (!manifest.batched) return incomplete("the capture does not require batch review");
+    const binding = bindManifest(manifest, head);
+    if (JSON.stringify(binding) !== JSON.stringify(JSON.parse(readFileSync(join(artifact, "binding.json"), "utf8")))) {
+      return incomplete("recomputed plan differs from the runner binding");
+    }
+    const evidence = join(artifact, "evidence");
+    const collection = collectEvidence(binding, evidence);
+    return { ...validateBatches(manifest, binding, collection, evidence), base: manifest.base, head };
+  } catch {
+    return incomplete("missing or malformed runner-bound batch evidence");
+  }
 }
 
 function main(): void {
@@ -494,8 +532,11 @@ function main(): void {
       reconcileDir,
     );
     writeFileSync(outFile, `${JSON.stringify(result, null, 2)}\n`);
+  } else if (command === "verify" && args.length === 4) {
+    const [head, context, artifact, outFile] = args;
+    writeFileSync(outFile, `${JSON.stringify(verifyPublication(head, context, artifact))}\n`);
   } else {
-    throw new Error("Usage: review-batches.ts plan|bind|collect|validate ...");
+    throw new Error("Usage: review-batches.ts plan|bind|collect|validate|verify ...");
   }
 }
 

@@ -148,10 +148,11 @@ test("review evidence staging copies only allowlisted regular files", (context) 
   writeFileSync(join(source, "batch-b0001.md"), "reviewed");
   writeFileSync(join(source, "reconcile.md"), "reconciled");
   writeFileSync(join(source, "unrelated"), "candidate text");
-  stageReviewHandoff(source, target);
-  assert.deepEqual(readdirSync(target).sort(), ["batch-b0001.json", "batch-b0001.md", "reconcile.md"]);
+  stageReviewHandoff(source, target, "batch-b0001");
+  assert.deepEqual(readdirSync(target).sort(), ["batch-b0001.json", "batch-b0001.md"]);
   symlinkSync(join(f.repo, "README.md"), join(source, "batch-b0002.json"));
-  assert.throws(() => stageReviewHandoff(source, join(f.dir, "linked")), /Invalid review evidence/);
+  assert.throws(() => stageReviewHandoff(source, join(f.dir, "linked"), "batch-b0002"), /Invalid review evidence/);
+  assert.throws(() => stageReviewHandoff(source, join(f.dir, "partial"), "reconcile"), /Invalid review evidence/);
 });
 
 test("the offline packager commits candidate files and excludes handoffs and context", (context) => {

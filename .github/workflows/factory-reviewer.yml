@@ -120,16 +120,19 @@ jobs:
           if [[ -n "$EVENT_HEAD" && "$EVENT_HEAD" != "$sha" ]]; then exit 0; fi
           gh auth setup-git --hostname github.com
           git -C runtime fetch --no-tags origin "$sha" "$base"
-          git -C runtime diff --no-ext-diff "$base...$sha" > context/diff.patch
+          git -C runtime diff --no-ext-diff --no-textconv "$base...$sha" > context/diff.patch
           test "$(wc -c < context/pr.json)" -le 262144
-          # A diff larger than the old hard cap is partitioned into complete,
-          # byte-bounded batches on the trusted runner — never by the model.
-          # Small diffs produce one batch and keep the ordinary single-pass path.
-          node runtime/scripts/factory/review-batches.ts plan context/pr.json context/diff.patch context/batches
-          test "$(wc -c < context/batches/manifest.json)" -le 32768
+          diff_bytes="$(wc -c < context/diff.patch)"
+          test "$diff_bytes" -le 12582912
           mkdir -p review-artifact
-          cp context/batches/manifest.json review-artifact/manifest.json
-          node runtime/scripts/factory/review-batches.ts bind context/batches/manifest.json "$sha" review-artifact/binding.json
+          batched=false
+          if [[ "$diff_bytes" -gt 524288 ]]; then
+            test -f runtime/scripts/factory/review-batches.ts
+            node runtime/scripts/factory/review-batches.ts plan context/pr.json context/diff.patch context/batches
+            test "$(wc -c < context/batches/manifest.json)" -le 32768
+            node runtime/scripts/factory/review-batches.ts bind context/batches/manifest.json "$sha" review-artifact/binding.json
+            batched=true
+          fi
           # Deterministic pre-pass on the trusted runner: changed paths, lens
           # picks, checks, prior review and patch-id — not the agent's job.
           node runtime/scripts/factory/review-plan.ts context/pr.json context/diff.patch context/review-plan.json
@@ -146,11 +149,12 @@ jobs:
           fi
           git -C runtime update-ref refs/heads/factory-review-target "$sha"
           git clone --quiet --no-hardlinks runtime review
-          mkdir -p review/.factory-context review/.factory-review reconcile/.factory-reconcile
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "carryover=$(jq -r '.carryOver' context/review-plan.json)" >> "$GITHUB_OUTPUT"
-          echo "batched=$(jq -r '.batched' context/batches/manifest.json)" >> "$GITHUB_OUTPUT"
-          echo "batchcount=$(jq -r '.batchCount' context/batches/manifest.json)" >> "$GITHUB_OUTPUT"
+          mkdir -p review/.factory-context review/.factory-review review/.factory-batches review/.factory-reconcile
+          {
+            echo "sha=$sha"
+            echo "carryover=$(jq -r '.carryOver' context/review-plan.json)"
+            echo "batched=$batched"
+          } >> "$GITHUB_OUTPUT"
       - name: Review the exact commit
         id: review
         # A patch-id carry-over needs no agent run: the publisher re-issues
@@ -180,40 +184,50 @@ jobs:
               node /runtime/scripts/factory/opencode.mjs run --agent reviewer --model "$FACTORY_MODEL" \
               "Review PR #$PR at $HEAD_SHA. Read .factory-context/review-plan.json first, then .factory-context/pr.json and .factory-context/diff.patch (a delta.patch may also be present). Use git show $HEAD_SHA:<path> for candidate files. Follow VISION.md. Record the review and verdict as specified."
           else
-            # One bounded agent session per batch, same commit identity and
-            # trusted instructions, with the shared manifest as cross-file
-            # context. A failed batch gets exactly one infrastructure retry.
+            mkdir -p review-artifact/evidence
+            touch review/.factory-batches/{pr.json,manifest.json,binding.json}
             for id in $(jq -r '.batches[].id' context/batches/manifest.json); do
+              touch "review/.factory-batches/$id.patch"
               for attempt in 1 2; do
-                printf '%s' "$attempt" > "review-artifact/batch-$id-attempts"
+                output="$PWD/batch-output/$id/$attempt"
+                mkdir -p "$output"
+                printf '%s' "$attempt" > "review-artifact/evidence/batch-$id-attempts"
                 if docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
                   --user "$(id -u):$(id -g)" --pids-limit 256 \
                   -e HOME=/tmp -e FACTORY_MODEL -e FACTORY_MODEL_CHAIN -e FACTORY_CONFIG=/runtime/factory.yaml \
                   -e OPENCODE_CONFIG_DIR=/runtime/.opencode -e OPENCODE_DISABLE_PROJECT_CONFIG=1 \
                   -e OPENAI_API_KEY -e ANTHROPIC_API_KEY -e OPENCODE_API_KEY \
                   -v "$PWD/runtime:/runtime:ro" \
-                  -v "$PWD/context/batches:/review/.factory-batches:ro" \
-                  -v "$PWD/review:/review" -w /review "$RUNNER_IMAGE" \
+                  -v "$PWD/review:/review:ro" \
+                  -v "$PWD/context/pr.json:/review/.factory-batches/pr.json:ro" \
+                  -v "$PWD/context/batches/manifest.json:/review/.factory-batches/manifest.json:ro" \
+                  -v "$PWD/context/batches/$id.patch:/review/.factory-batches/$id.patch:ro" \
+                  -v "$output:/review/.factory-review" -w /review "$RUNNER_IMAGE" \
                   node /runtime/scripts/factory/opencode.mjs run --agent reviewer --model "$FACTORY_MODEL" \
-                  "Review batch $id of PR #$PR at $HEAD_SHA. Read .factory-batches/manifest.json for the exact base/head, shared changed paths and this batch's byte size and digest. Review only .factory-batches/$id.patch; a line marked '@@ batch part' continues one oversized hunk. Use git show $HEAD_SHA:<path> for candidate files. Follow VISION.md. Write .factory-review/batch-$id.json (batch, head, bytes, sha256, verdict, findings, attempts) and a readable summary to .factory-review/batch-$id.md. Your verdict is provisional; reconciliation is the sole authority."; then
+                  "Review batch $id of PR #$PR at $HEAD_SHA. Follow the batch instructions. Write .factory-review/batch-$id.json and .factory-review/batch-$id.md." \
+                  && node runtime/scripts/factory/trusted-handoff.ts stage-review "$output" review-artifact/evidence "batch-$id"; then
                   break
                 fi
               done
             done
-            # Reconciliation is a separate session with read-only evidence and
-            # read-only cross-file context; it alone writes the consolidated
-            # verdict the publisher may sign.
+            node runtime/scripts/factory/review-batches.ts collect review-artifact/binding.json review-artifact/evidence review-artifact/collection.json
+            if ! jq -e '.complete == true' review-artifact/collection.json >/dev/null; then exit 0; fi
+            mkdir -p reconciliation
             docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
               --user "$(id -u):$(id -g)" --pids-limit 256 \
               -e HOME=/tmp -e FACTORY_MODEL -e FACTORY_MODEL_CHAIN -e FACTORY_CONFIG=/runtime/factory.yaml \
               -e OPENCODE_CONFIG_DIR=/runtime/.opencode -e OPENCODE_DISABLE_PROJECT_CONFIG=1 \
               -e OPENAI_API_KEY -e ANTHROPIC_API_KEY -e OPENCODE_API_KEY \
               -v "$PWD/runtime:/runtime:ro" -v "$PWD/review:/review:ro" \
-              -v "$PWD/context/batches:/review/.factory-batches:ro" \
-              -v "$PWD/reconcile/.factory-reconcile:/review/.factory-reconcile" \
+              -v "$PWD/context/pr.json:/review/.factory-batches/pr.json:ro" \
+              -v "$PWD/context/batches/manifest.json:/review/.factory-batches/manifest.json:ro" \
+              -v "$PWD/review-artifact/binding.json:/review/.factory-batches/binding.json:ro" \
+              -v "$PWD/review-artifact/evidence:/review/.factory-review:ro" \
+              -v "$PWD/reconciliation:/review/.factory-reconcile" \
               -w /review "$RUNNER_IMAGE" \
               node /runtime/scripts/factory/opencode.mjs run --agent reconciler --model "$FACTORY_MODEL" \
-              "Reconcile PR #$PR at $HEAD_SHA. Read .factory-batches/manifest.json; every .factory-review/batch-*.json and .md is read-only evidence. Confirm one well-formed report per manifest batch for this exact head and that every changed path is accounted for. Verify each blocker with git show $HEAD_SHA:<path>. Write .factory-reconcile/reconcile.md and .factory-reconcile/reconcile.json (head, manifestSha256, batches[{id,verdict,disposition}], verdict, findings). Missing, duplicate, malformed or stale evidence forbids approval."
+              "Reconcile the read-only batch evidence for PR #$PR at $HEAD_SHA. Follow the reconciliation instructions."
+            node runtime/scripts/factory/trusted-handoff.ts stage-review reconciliation review-artifact/evidence reconcile
           fi
       # Head, carryover and agent outcome are written here, by the runner,
       # after the container is gone — the candidate container cannot forge
@@ -221,13 +235,17 @@ jobs:
       # its own files rather than another instance's job outputs.
       - name: Stage bounded review files
         if: steps.head.outputs.sha != '' && !cancelled()
+        env:
+          BATCHED: ${{ steps.head.outputs.batched }}
         run: |
-          node runtime/scripts/factory/trusted-handoff.ts stage review/.factory-review review-artifact
-          node runtime/scripts/factory/trusted-handoff.ts stage-review review/.factory-review review-artifact
-          if [[ -d reconcile/.factory-reconcile ]]; then
-            node runtime/scripts/factory/trusted-handoff.ts stage-review reconcile/.factory-reconcile review-artifact
+          if [[ "$BATCHED" == "true" ]]; then
+            printf 'batched\n' > review-artifact/mode
+          elif [[ "$BATCHED" == "false" ]]; then
+            node runtime/scripts/factory/trusted-handoff.ts stage review/.factory-review review-artifact/single
+            printf 'single\n' > review-artifact/mode
+          else
+            exit 1
           fi
-          node runtime/scripts/factory/review-batches.ts collect review-artifact/binding.json review-artifact review-artifact/collection.json
           printf '%s' "${{ steps.head.outputs.sha }}" > review-artifact/head
           printf '%s' "${{ steps.head.outputs.carryover }}" > review-artifact/carryover
           printf '%s' "${{ steps.review.outcome }}" > review-artifact/agent-outcome
@@ -238,10 +256,12 @@ jobs:
           path: review-artifact/
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: steps.head.outputs.sha != '' && !cancelled()
+        if: steps.head.outputs.sha != '' && steps.head.outputs.batched == 'true' && steps.head.outputs.carryover != 'true' && !cancelled()
         with:
           name: factory-review-context-${{ matrix.pr }}
-          path: context/batches/
+          path: |
+            context/batches/pr.json
+            context/batches/diff.patch
           retention-days: 7
 
   publish:
@@ -289,19 +309,24 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Recompute the bounded plan and validate batch evidence
         if: steps.headfile.outputs.sha != ''
+        env:
+          EXPECTED_HEAD: ${{ steps.headfile.outputs.sha }}
         run: |
-          incomplete='{"complete":false,"verdict":"refuse","reasons":["missing runner-bound batch evidence"]}'
-          if [[ "$(cat review-artifact/carryover 2>/dev/null || true)" == "true" ]]; then exit 0; fi
-          if [[ ! -f review-artifact/manifest.json ]] || [[ "$(jq -r .batched review-artifact/manifest.json)" != "true" ]]; then exit 0; fi
-          if [[ ! -f review-context/pr.json || ! -f review-context/diff.patch || ! -f review-artifact/binding.json || ! -f review-artifact/collection.json ]]; then
-            printf '%s\n' "$incomplete" > review-artifact/batch-result.json
-            exit 0
+          mode="$(cat review-artifact/mode 2>/dev/null || true)"
+          if [[ "$mode" == "single" || ( "$mode" == "batched" && "$(cat review-artifact/carryover 2>/dev/null || true)" == "true" ) ]]; then
+            # The publisher still verifies any signed carry-over independently.
+            mkdir -p review-artifact/single
+            node scripts/factory/trusted-handoff.ts stage review-artifact/single .factory-review
+          else
+            result="$RUNNER_TEMP/review-batch-result.json"
+            printf 'REVIEW_BATCH_RESULT_FILE=%s\n' "$result" >> "$GITHUB_ENV"
+            node scripts/factory/review-batches.ts verify "$EXPECTED_HEAD" review-context review-artifact "$result"
+            if jq -e '.complete == true' "$result" >/dev/null; then
+              node scripts/factory/trusted-handoff.ts stage-review review-artifact/evidence .factory-review reconcile
+            fi
           fi
-          node scripts/factory/review-batches.ts plan review-context/pr.json review-context/diff.patch recomputed
-          node scripts/factory/review-batches.ts validate recomputed/manifest.json review-artifact/binding.json review-artifact/collection.json review-artifact review-artifact/batch-result.json
-      - name: Validate artifact before minting credentials
-        if: steps.headfile.outputs.sha != ''
-        run: node scripts/factory/trusted-handoff.ts stage review-artifact .factory-review
+          mkdir -p .factory-review
+          cp review-artifact/agent-outcome .factory-review/agent-outcome
       - name: Mint review publishing token
         id: publisher
         if: steps.headfile.outputs.sha != ''

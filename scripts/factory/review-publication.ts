@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { latestSignedVerdict, reviewEntries, signedMessage, signedVerifier } from "./verdict-ledger.ts";
 import { currentPatchId } from "./patch-id.ts";
+import type { PublicationResult } from "./review-batches.ts";
 
 const sha = /^[a-f0-9]{40}$/;
 
@@ -13,14 +14,14 @@ export function completedVerdict(outcome: string, rawVerdict: string, body: stri
 }
 
 function main(): void {
-  const { PR, EXPECTED_HEAD, GITHUB_REPOSITORY, GITHUB_RUN_ID, FACTORY_REVIEW_KEY, REVIEW_OUTCOME } = process.env;
+  const { PR, EXPECTED_HEAD, GITHUB_REPOSITORY, GITHUB_RUN_ID, FACTORY_REVIEW_KEY, REVIEW_OUTCOME, REVIEW_BATCH_RESULT_FILE } = process.env;
   if (!PR || !/^[1-9]\d*$/.test(PR) || !EXPECTED_HEAD || !sha.test(EXPECTED_HEAD) ||
       !GITHUB_REPOSITORY || !GITHUB_RUN_ID || !FACTORY_REVIEW_KEY || FACTORY_REVIEW_KEY.length < 32) {
     throw new Error("Missing publication context or independent review key");
   }
   const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8", stdio: ["pipe", "pipe", "inherit"] });
   const pr = JSON.parse(gh("pr", "view", PR, "--repo", GITHUB_REPOSITORY, "--json",
-    "headRefOid,state,isDraft,isCrossRepository,comments,reviews"));
+    "headRefOid,baseRefOid,state,isDraft,isCrossRepository,comments,reviews"));
   if (pr.headRefOid !== EXPECTED_HEAD || pr.state !== "OPEN" || pr.isDraft || pr.isCrossRepository !== false) {
     console.log("Review superseded before publication");
     return;
@@ -45,28 +46,19 @@ function main(): void {
   // Batched reviews consolidate through an independent reconciliation. The
   // runner-written result gates every signature: incomplete, duplicate, stale
   // or malformed batch evidence can never produce an approval check (#162).
-  const batchRaw = read("batch-result.json");
-  const batch = batchRaw
-    ? JSON.parse(batchRaw) as { complete: boolean; verdict: string; reasons: string[] }
-    : null;
-  let body = (batch ? read("reconcile.md") : read("review.md"))
+  const batch = REVIEW_BATCH_RESULT_FILE
+    ? JSON.parse(readFileSync(REVIEW_BATCH_RESULT_FILE, "utf8")) as PublicationResult : null;
+  const body = (batch ? read("reconcile.md") : read("review.md"))
     .replace(/<!--\s*factory:(?:reviewed|verdict):[^>]*-->/g, "").trim();
   // Runner-written outcome rides the artifact (each parallel reviewer
   // instance binds its own); the env value remains for manual invocation.
   const outcome = read("agent-outcome").trim() || (REVIEW_OUTCOME ?? "");
   const rawVerdict = read("verdict").trim();
-  let verdict = existing?.verdict ?? carried?.verdict
-    ?? completedVerdict(outcome, rawVerdict, body);
-  let complete = outcome === "success" && body !== "" && /^(approve|refuse)$/.test(rawVerdict);
-  if (batch) {
-    if (!batch.complete) {
-      verdict = "refuse";
-      complete = false;
-    } else {
-      verdict = batch.verdict === "approve" ? "approve" : "refuse";
-      complete = true;
-    }
-  }
+  const batchComplete = batch?.complete === true && batch.head === EXPECTED_HEAD &&
+    batch.base === pr.baseRefOid && outcome === "success" && body !== "" && /^(approve|refuse)$/.test(batch.verdict);
+  const complete = batch ? batchComplete : outcome === "success" && body !== "" && /^(approve|refuse)$/.test(rawVerdict);
+  const verdict = batch && !batchComplete ? "refuse" : existing?.verdict ?? carried?.verdict ??
+    batch?.verdict ?? completedVerdict(outcome, rawVerdict, body);
   if (!existing && !carried && complete) {
     const post = body || "The review did not produce findings. This head requires a completed review.";
     const signature = createHmac("sha256", FACTORY_REVIEW_KEY)
@@ -82,9 +74,9 @@ function main(): void {
     "-f", "name=Factory Review", "-f", `head_sha=${EXPECTED_HEAD}`, "-f", "status=completed",
     "-f", `conclusion=${verdict === "approve" ? "success" : "failure"}`,
     "-f", `details_url=https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`,
-    "-f", `output[title]=${batch && !batch.complete ? "Incomplete review" : (existing || carried || complete ? verdict : "Incomplete review")}`,
-    "-f", `output[summary]=${batch && !batch.complete
-      ? `Incomplete batched review: ${batch.reasons.slice(0, 5).join("; ").slice(0, 900)}`
+    "-f", `output[title]=${batch && !batchComplete ? "Incomplete review" : (existing || carried || complete ? verdict : "Incomplete review")}`,
+    "-f", `output[summary]=${batch && !batchComplete
+      ? `Incomplete batched review: ${(batch.reasons.slice(0, 5).join("; ") || "the base, head or review outcome changed").slice(0, 900)}`
       : "See the signed review on the pull request."}`);
   if (verdict === "refuse") process.exitCode = 1;
 }

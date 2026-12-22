@@ -19,6 +19,7 @@ import {
 } from "../scripts/factory/review-batches.ts";
 
 const cli = fileURLToPath(new URL("../scripts/factory/review-batches.ts", import.meta.url));
+const publisher = fileURLToPath(new URL("../scripts/factory/review-publication.ts", import.meta.url));
 const base = "0".repeat(40);
 const head = "1".repeat(40);
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -51,9 +52,10 @@ function evidence(binding: ReviewBinding, dir: string): string {
   for (const batch of binding.batches) {
     writeFileSync(join(dir, `batch-${batch.id}.json`), JSON.stringify({
       batch: batch.id, head: binding.head, bytes: batch.bytes, sha256: batch.sha256,
-      verdict: "approve", findings: [], attempts: 1,
+      verdict: "approve", findings: [],
     }));
     writeFileSync(join(dir, `batch-${batch.id}.md`), `Batch ${batch.id} reviewed the patch with no blockers.\n`);
+    writeFileSync(join(dir, `batch-${batch.id}-attempts`), "1");
   }
   writeFileSync(join(dir, "reconcile.json"), JSON.stringify({
     head: binding.head,
@@ -148,12 +150,13 @@ test("the 2 MB planner-to-publication path runs as a CLI sequence and keeps desc
   assert.deepEqual(binding.batches, manifest.batches.map(({ id, bytes: size, sha256 }) => ({ id, bytes: size, sha256 })));
   assert.equal(binding.manifestSha256, manifestDigest(manifest));
 
-  const evidenceDir = evidence(binding, join(dir, "evidence"));
+  const evidenceDir = evidence(binding, join(dir, "art", "evidence"));
   run("collect", join(dir, "art", "binding.json"), evidenceDir, join(dir, "art", "collection.json"));
   const collection = JSON.parse(readFileSync(join(dir, "art", "collection.json"), "utf8")) as Collection;
   assert.equal(collection.complete, true);
   assert.deepEqual(collection.needsRetry, []);
   assert.equal(collection.batches.length, manifest.batchCount);
+  assert.ok(collection.batches.every((batch) => batch.attempts === 1));
 
   run("validate", join(dir, "batches", "manifest.json"), join(dir, "art", "binding.json"),
     join(dir, "art", "collection.json"), evidenceDir, join(dir, "art", "batch-result.json"));
@@ -164,6 +167,61 @@ test("the 2 MB planner-to-publication path runs as a CLI sequence and keeps desc
   run("validate", join(dir, "batches", "manifest.json"), join(dir, "art", "binding.json"),
     join(dir, "art", "collection.json"), evidenceDir, join(dir, "art", "retry.json"));
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "art", "retry.json"), "utf8")), result);
+
+  const publication = join(dir, "publication.json");
+  const verify = (expectedHead: string) => {
+    run("verify", expectedHead, join(dir, "batches"), join(dir, "art"), publication);
+    return JSON.parse(readFileSync(publication, "utf8"));
+  };
+  assert.equal(verify(head).complete, false, "missing trusted mode");
+  writeFileSync(join(dir, "art", "mode"), "batched\n");
+  assert.deepEqual(verify(head), { ...result, base, head });
+
+  const commandLog = join(dir, "gh-commands");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "gh"), `#!/bin/sh
+case "$1 $2" in
+  'pr view') printf '%s\\n' "$TEST_PR";;
+  'pr diff') cat "$TEST_DIFF";;
+  *) printf '%s\\n' "$*" >> "$TEST_GH_LOG";;
+esac
+`, { mode: 0o755 });
+  const output = join(dir, ".factory-review");
+  mkdirSync(output);
+  writeFileSync(join(output, "reconcile.md"), readFileSync(join(evidenceDir, "reconcile.md")));
+  const publish = (liveBase: string, outcome = "success") => {
+    writeFileSync(commandLog, "");
+    writeFileSync(join(output, "agent-outcome"), outcome);
+    const application = spawnSync(process.execPath, [publisher], {
+      cwd: dir, encoding: "utf8", env: {
+        ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_DIFF: diffFile,
+        TEST_GH_LOG: commandLog, TEST_PR: JSON.stringify({
+          headRefOid: head, baseRefOid: liveBase, state: "OPEN", isDraft: false, isCrossRepository: false,
+          comments: [], reviews: [],
+        }),
+        PR: "1", EXPECTED_HEAD: head, GITHUB_REPOSITORY: "example/sample", GITHUB_RUN_ID: "2",
+        FACTORY_REVIEW_KEY: "test-key-not-for-live-use-00000000", REVIEW_BATCH_RESULT_FILE: publication,
+      },
+    });
+    return { status: application.status, log: readFileSync(commandLog, "utf8") };
+  };
+  const approval = publish(base);
+  assert.equal(approval.status, 0);
+  assert.match(approval.log, /factory:verdict:approve/);
+  assert.match(approval.log, /conclusion=success/);
+  for (const failed of [publish("3".repeat(40)), publish(base, "failure")]) {
+    assert.equal(failed.status, 1);
+    assert.doesNotMatch(failed.log, /pr comment|factory:reviewed|conclusion=success/);
+    assert.match(failed.log, /output\[title\]=Incomplete review/);
+  }
+
+  assert.equal(verify("2".repeat(40)).complete, false, "head changed since capture");
+  rmSync(join(evidenceDir, `batch-${manifest.batches[0].id}.json`));
+  assert.equal(verify(head).complete, false, "publisher recomputes coverage from the evidence");
+  const incomplete = publish(base);
+  assert.equal(incomplete.status, 1);
+  assert.doesNotMatch(incomplete.log, /pr comment|factory:reviewed|conclusion=success/);
 });
 
 test("missing, duplicate and malformed batch evidence needs a retry and cannot approve", (context) => {
@@ -185,14 +243,14 @@ test("missing, duplicate and malformed batch evidence needs a retry and cannot a
   assert.deepEqual(missingCollection.needsRetry, [manifest.batches[1].id]);
 
   const good = evidence(binding, join(dir, "good"));
-  // A second report for one id (uppercase extension also matches the scanner).
-  writeFileSync(join(good, `batch-${manifest.batches[1].id}.JSON`), JSON.stringify({
+  // An extra file claims a batch already accounted for under its canonical name.
+  writeFileSync(join(good, "batch-b9999.json"), JSON.stringify({
     batch: manifest.batches[1].id, head, bytes: manifest.batches[1].bytes,
     sha256: manifest.batches[1].sha256, verdict: "refuse", findings: [],
   }));
   const duplicate = collectEvidence(binding, good);
   assert.equal(duplicate.complete, false);
-  assert.ok(duplicate.batches.some((status) => status.status === "duplicate"));
+  assert.deepEqual(duplicate.extra, ["b9999"]);
 
   const malformed = evidence(binding, join(dir, "malformed"));
   writeFileSync(join(malformed, `batch-${manifest.batches[0].id}.json`), "{not json");
