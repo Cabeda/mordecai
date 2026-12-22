@@ -27,6 +27,25 @@ export function stageHandoff(source: string, destination: string): void {
   }
 }
 
+/**
+ * Stage model-written batch/reconciliation evidence by exact name. Only regular
+ * files with one link are copied, so a symlink cannot redirect the trusted
+ * artifact uploader into candidate-controlled paths.
+ */
+export function stageReviewHandoff(source: string, destination: string, name: string): void {
+  if (!/^(?:batch-b[0-9]{4}|reconcile)$/.test(name)) throw new Error("Invalid review evidence name");
+  if (!lstatSync(source).isDirectory()) throw new Error("Review handoff must be a real directory");
+  const files = [`${name}.json`, `${name}.md`];
+  for (const file of files) {
+    const stat = lstatSync(join(source, file), { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.nlink !== 1 || stat.size === 0 || stat.size > 24_000) {
+      throw new Error(`Invalid review evidence: ${file}`);
+    }
+  }
+  mkdirSync(destination, { recursive: true });
+  for (const file of files) copyFileSync(join(source, file), join(destination, file));
+}
+
 export function issueBranch(issue: string): string {
   if (!/^[1-9]\d{0,14}$/.test(issue)) throw new Error("Expected a positive issue number");
   return `factory/${issue}-mordecai`;
@@ -147,10 +166,11 @@ export function classifyHandoff(dir: string, repo: string, issue: string, base: 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [command, ...args] = process.argv.slice(2);
   if (command === "stage" && args.length === 2) stageHandoff(args[0], args[1]);
+  else if (command === "stage-review" && args.length === 3) stageReviewHandoff(args[0], args[1], args[2]);
   else if (command === "branch" && args.length === 1) console.log(issueBranch(args[0]));
   else if (command === "inspect" && args.length === 4) console.log(inspectHandoff(args[0], args[1], args[2], args[3]));
   else if (command === "classify" && args.length === 4) console.log(JSON.stringify(classifyHandoff(args[0], args[1], args[2], args[3])));
   else if (command === "guard-retained" && args.length === 4) guardRetainedHandoff(args[0], args[1], args[2], args[3]);
   else if (command === "guard" && (args.length === 2 || args.length === 3)) assertPublishable(".", args[0], args[1], args[2]);
-  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | branch ISSUE | inspect|classify|guard-retained HANDOFF REPO ISSUE BASE | guard BASE HEAD [TRUSTED_BASE]");
+  else throw new Error("Usage: trusted-handoff.ts stage SOURCE DEST | stage-review SOURCE DEST NAME | branch ISSUE | inspect|classify|guard-retained HANDOFF REPO ISSUE BASE | guard BASE HEAD [TRUSTED_BASE]");
 }

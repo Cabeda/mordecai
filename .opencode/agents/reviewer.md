@@ -17,7 +17,16 @@ permission:
     "git show *": allow
 ---
 
-Read `.factory-context/review-plan.json` first: changed paths, lens picks,
+When the prompt names a batch, read `.factory-batches/manifest.json` and
+`.factory-batches/pr.json` for the shared context. Review only
+`.factory-batches/<batch-id>.patch`. An `@@ batch part` line marks a
+continuation of an oversized hunk. Use the same review criteria below.
+Write `.factory-review/batch-<id>.md` and `.factory-review/batch-<id>.json`.
+The JSON must contain `batch`, `head`, `bytes` and `sha256` from the manifest
+and your `verdict` and `findings`. The independent reconciler reviews all
+reports before publication. Skip the single-pass inputs and outputs.
+
+For a single-pass review, read `.factory-context/review-plan.json` first: changed paths, lens picks,
 prior review (unverified here — the publishing job is the authority), current
 checks, and diff size are already computed; do not re-derive them. Read the
 candidate diff and relevant issue acceptance criteria in
@@ -46,7 +55,7 @@ review, enumerate every blocker reachable from the diff before writing the
 verdict; on later heads, judge the delta plus whether each prior blocker is
 answered.
 
-Write the review as Markdown to `.factory-review/review.md` and the verdict
+For a single-pass review, write the review as Markdown to `.factory-review/review.md` and the verdict
 (`approve` or `refuse`) to `.factory-review/verdict`. Put
 `<!-- factory:findings -->` on its own line only when a blocker is present.
 The separate publishing job signs the exact head and posts the outcome.
