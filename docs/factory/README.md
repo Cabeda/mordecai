@@ -268,6 +268,7 @@ Queue order: oldest first. The `dex:priority-1` → `-2` → `-3` labels still s
 Issues are legacy and ignored. A Claim is a comment
 on the Issue; the next run reads claims before selecting, and a stale claim is reclaimed
 after its run's own timeout.
+The terminal delivery job releases the current run's claim after validation and delivery, including when a candidate is blocked. A run that never confirms work also settles its own attempt reservation without discarding the ledger entry.
 
 Budgets (example values; `limits` in `factory.yaml` sets yours): 10 Attempts per Gate, 6 per Issue, 500k tokens per Issue, 5M per day. `steps` in
 the agent frontmatter caps in-run iteration; `scripts/factory/attempt.ts` caps it across

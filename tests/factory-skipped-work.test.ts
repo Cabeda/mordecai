@@ -91,29 +91,27 @@ test("a work job that declined publishes no work for the gate to validate (#57)"
   // Delivery must not infer "no work" from a directory: a failed download of a
   // real handoff looks identical on disk.
   const deliver = job("deliver");
-  assert.match(deliver, /WORKED: \$\{\{ needs\.factory\.outputs\.worked \}\}/,
-    "delivery must read the work job's verdict");
-  // …and a handoff that IS present — including a stale one from an earlier
-  // attempt of the same run, which shares its artifacts — may never be
-  // published without a validated head, whatever `worked` says.
-  assert.match(deliver, /if \[\[ "\$WORKED" == 'true' \]\] \|\| compgen -G 'handoff\/\*' >\/dev\/null/,
-    "any handoff without a validated head must be reported Blocked, not published");
-  assert.match(deliver, /rm -f handoff\/change\.bundle/,
+  assert.match(deliver, /needs\.factory\.outputs\.worked == 'true'/,
+    "delivery must use the same work verdict as validation");
+  assert.match(deliver, /if \[\[ -z "\$VALIDATED_HEAD" \]\]; then\s+[\s\S]*?rm -f handoff\/change\.bundle/,
     "and its bundle must not survive to be pushed");
 });
 
-test("delivery requires the work job to have run, and covers a skipped one explicitly (#57)", () => {
+test("the terminal job releases leases after blocked delivery and settles only unused attempts (#67)", () => {
   const deliver = job("deliver");
-  assert.match(deliver, /needs\.factory\.result != 'skipped'/,
+  assert.match(deliver, /needs\.factory\.outputs\.worked == 'true'/,
     "deliver may not publish on admit alone");
 
   const release = job("release");
-  // A refused re-run leaves admit's output FALSE while attempt 1's lease is
-  // still live: `deliver` is gated on that output, so only this job can settle
-  // it. The condition is therefore "the work job produced nothing", not "it
-  // was skipped".
-  assert.match(release, /needs\.factory\.outputs\.worked != 'true'/,
-    "every run that produced no work must settle its lease");
+  assert.match(release, /needs: \[admit, factory, deliver\]/,
+    "the release must wait for delivery, including a gate failure reported as Blocked");
+  const guard = release.slice(0, release.indexOf("runs-on:"));
+  assert.match(guard, /always\(\) && !cancelled\(\)/);
+  assert.doesNotMatch(guard, /needs\.factory\.outputs\.worked/,
+    "both working and no-work runs settle their lease");
+  assert.match(step(release, "Settle the unused attempt"), /if: needs\.factory\.outputs\.worked != 'true'/,
+    "a run that confirmed work keeps its attempt reservation");
+  assert.match(release, /settleUnusedAttempt\(\)/);
   assert.match(release, /needs\.admit\.result == 'success'/,
     "and only when admit itself ran");
   assert.match(release, /admission\.ts --release "\$ISSUE"/, "it releases the lease it took");
@@ -124,7 +122,7 @@ test("delivery requires the work job to have run, and covers a skipped one expli
 test("every job that runs admission.ts may list pull requests, as the script does", () => {
   // `fetchQueue` runs `gh pr list`; an explicit `permissions:` block leaves
   // every unlisted scope `none`, so the step would fail before deciding.
-  for (const name of ["admit", "factory", "release"]) {
+  for (const name of ["admit", "factory", "deliver", "release"]) {
     assert.match(job(name).split("\n").slice(0, 20).join("\n"), /pull-requests: read/,
       `job "${name}" must grant pull-requests: read`);
   }

@@ -6,6 +6,7 @@ import { issueBranch } from "./trusted-handoff.ts";
 import { isFactoryCommand, loginKey } from "./verdict-ledger.ts";
 
 const marker = /^<!-- factory:issue-attempt:([1-9]\d*):([1-9]\d*):([1-9]\d*) -->$/;
+const releasedMarker = /^<!-- factory:issue-attempt-released:([1-9]\d*):([1-9]\d*):([1-9]\d*) -->$/;
 export const ATTEMPT_LEDGER_ACTOR = "github-actions[bot]";
 
 export interface Reservation {
@@ -54,8 +55,18 @@ export function attemptWindowStart(history: AttemptComment[], owner: string, rec
 }
 
 export function issueAttemptsUsed(issue: string, history: AttemptComment[], after: number): number {
-  return history.filter(comment =>
+  return outstandingAttempts(history).filter(comment =>
     comment.id > after && String(parseAttempt(comment.body, comment.user)?.issue) === issue).length;
+}
+
+function outstandingAttempts(history: AttemptComment[]): AttemptComment[] {
+  const released = new Set(history.filter(comment => isLedgerActor(comment.user?.login))
+    .map(comment => releasedMarker.exec(comment.body ?? "")?.slice(1).join(":"))
+    .filter(Boolean));
+  return history.filter(comment => {
+    const attempt = parseAttempt(comment.body, comment.user);
+    return attempt !== null && !released.has(`${attempt.issue}:${attempt.runId}:${attempt.attempt}`);
+  });
 }
 
 export function issueBudget(
@@ -74,11 +85,11 @@ export function issueBudget(
   if (issueAttemptsUsed(issue, history, resume) >= limits.attemptsPerTask) {
     return "Issue attempt budget exhausted";
   }
-  if (today.filter(match).length >= limits.issuesPerDay) return "Daily issue budget exhausted";
+  if (outstandingAttempts(today).length >= limits.issuesPerDay) return "Daily issue budget exhausted";
   return null;
 }
 
-function main(): void {
+function runIssueLedger(releaseUnused: boolean): void {
   const { ISSUE = "", GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_OUTPUT } = process.env;
   issueBranch(ISSUE);
   const record = `<!-- factory:issue-attempt:${ISSUE}:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT} -->`;
@@ -88,20 +99,36 @@ function main(): void {
     encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
   });
   const comments = (endpoint: string): AttemptComment[] => JSON.parse(gh("--paginate", "--slurp", endpoint)).flat();
+  const issueEndpoint = `${path}/${ISSUE}/comments`;
+  const history = comments(`${issueEndpoint}?per_page=100`);
+  if (releaseUnused) {
+    // Only the terminal no-work job calls this. Keep the reservation as
+    // evidence and settle only the exact attempt belonging to this run.
+    const release = `<!-- factory:issue-attempt-released:${ISSUE}:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT} -->`;
+    const ledger = history.filter(comment => isLedgerActor(comment.user?.login));
+    if (ledger.some(comment => comment.body === record) && !ledger.some(comment => comment.body === release)) {
+      gh("--method", "POST", issueEndpoint, "-f", `body=${release}`);
+    }
+    return;
+  }
   const day = new Date();
   day.setUTCHours(0, 0, 0, 0);
   const config = loadConfig();
   const { owner, limits } = config;
   const reason = issueBudget(ISSUE, record, owner, limits,
-    comments(`${path}/${ISSUE}/comments?per_page=100`),
+    history,
     comments(`${path}/comments?per_page=100&since=${day.toISOString()}`), resolveRole(config, "janitor").login);
   if (reason) {
     console.log(reason);
     appendFileSync(GITHUB_OUTPUT, "run=false\n");
     return;
   }
-  gh("--method", "POST", `${path}/${ISSUE}/comments`, "-f", `body=${record}`);
+  gh("--method", "POST", issueEndpoint, "-f", `body=${record}`);
   appendFileSync(GITHUB_OUTPUT, "run=true\n");
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();
+export function settleUnusedAttempt(): void {
+  runIssueLedger(true);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) runIssueLedger(false);

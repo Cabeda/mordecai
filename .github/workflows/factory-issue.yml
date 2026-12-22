@@ -417,12 +417,10 @@ jobs:
 
   deliver:
     needs: [admit, factory, validate]
-    # #57: an admitted run is not a run that worked. Delivery also requires the
-    # work job to have run — a skipped one has nothing to publish or report, and
-    # is settled by `release` below instead.
+    # A declined claim has no handoff to publish or report.
     if: >-
       always() && !cancelled() && needs.admit.outputs.run == 'true' &&
-      needs.factory.result != 'skipped' &&
+      needs.factory.outputs.worked == 'true' &&
       vars.FACTORY_PAUSED == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -430,6 +428,7 @@ jobs:
     permissions:
       contents: read
       issues: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -480,29 +479,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VALIDATED_HEAD: ${{ needs.validate.result == 'success' && needs.validate.outputs.head || '' }}
-          # The work job's own verdict. A failed artifact download of an
-          # existing handoff looks exactly like "no work" on disk, so the
-          # decision reads this, not the directory (#57 review 2).
-          WORKED: ${{ needs.factory.outputs.worked }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           TARGET: ${{ inputs.runtime-repository != '' && '.factory-target' || '.' }}
         run: |
           node scripts/factory/issue-authority.ts
           test "$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq .state)" = open
           if [[ -z "$VALIDATED_HEAD" ]]; then
-            # Two different things can sit in `handoff/` here, and neither may be
-            # published without a validated head:
-            #  - this attempt worked and either the gate failed or the artifact
-            #    did not download (`WORKED=true`);
-            #  - a handoff left by an *earlier attempt of the same run* — re-runs
-            #    share the run's artifacts, so a no-work attempt can see the
-            #    previous attempt's work (`WORKED` is false, files exist).
-            # Only an empty handoff with no work is settled silently below.
-            if [[ "$WORKED" == 'true' ]] || compgen -G 'handoff/*' >/dev/null; then
-              mkdir -p handoff
-              rm -f handoff/change.bundle
-              printf 'blocked\n' > handoff/status
-            fi
+            # This job only runs after confirmed work. A lost artifact or a
+            # failed gate must both stay Blocked without a publishable bundle.
+            mkdir -p handoff
+            rm -f handoff/change.bundle
+            printf 'blocked\n' > handoff/status
             exit 0
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/$DEFAULT_BRANCH" --jq .commit.sha)" = "$BASE_SHA"
@@ -544,17 +531,12 @@ jobs:
           FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
         run: node "$GITHUB_WORKSPACE/scripts/factory/deliver.ts"
 
-  # #57: a lease taken by a run that produced no work must not outlive the run.
-  # `deliver` cannot settle it — a refused re-run has `admit.outputs.run = false`
-  # (the reservation was declined) and `validate`/`deliver` are gated on that, so
-  # neither runs. This job settles every run whose work job produced nothing:
-  # a declined re-check, a skipped work job, or the unexplained skip this issue
-  # is about (run 48864667075). It frees the lease and posts no Blocked notice.
+  # Settle the lease after delivery or a declined start. The existing run
+  # fence prevents this finalizer from freeing another run's claim.
   release:
-    needs: [admit, factory]
+    needs: [admit, factory, deliver]
     if: >-
       always() && !cancelled() && needs.admit.result == 'success' &&
-      needs.factory.outputs.worked != 'true' &&
       vars.FACTORY_PAUSED == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -592,9 +574,16 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Release the lease this run took without working
+      - name: Release the lease this run took
         env:
           GH_TOKEN: ${{ github.token }}
           FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
           FACTORY_LEASE_TTL_HOURS: ${{ vars.FACTORY_LEASE_TTL_HOURS }}
         run: node scripts/factory/admission.ts --release "$ISSUE"
+      - name: Settle the unused attempt
+        if: needs.factory.outputs.worked != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # A named export makes mismatched older pins fail before touching the
+        # ledger. Calling a new flag on the old CLI would reserve an attempt.
+        run: node --input-type=module -e 'import { settleUnusedAttempt } from "./scripts/factory/issue-attempt.ts"; settleUnusedAttempt()'
