@@ -1,3 +1,4 @@
+import "./fixtures/scrub-env.ts";
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
@@ -230,7 +231,7 @@ test("a blocker of unknown state gets the plain held notice, never the open-bloc
 // The sweep sees only this env, so config, labels and roles come from the
 // committed factory.yaml rather than the developer's shell. (Role logins
 // inside owner-merge.ts still resolve from the process; see decisions.ts.)
-const sweepEnv: Record<string, string> = { GITHUB_OUTPUT: devNull };
+const sweepEnv: Record<string, string> = { GITHUB_OUTPUT: devNull, FACTORY_OWNER: "owner", GITHUB_REPOSITORY: "owner/repo" };
 const sweepConfig = loadConfig(undefined, sweepEnv);
 const owner = sweepConfig.owner;
 const janitor = resolveRole(sweepConfig, "janitor").login;

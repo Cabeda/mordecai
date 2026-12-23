@@ -1,0 +1,2 @@
+# Run output (scripts/evals/run.mjs). Nightly runs upload it as an artifact.
+results/

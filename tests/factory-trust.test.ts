@@ -3,12 +3,16 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ownerOffered } from "../scripts/factory/issue-authority.ts";
 import { completedVerdict } from "../scripts/factory/review-publication.ts";
 import { verifyOwnerBundle } from "../scripts/factory/owner-publication.ts";
 import { guardRetainedHandoff, inspectHandoff, issueBranch, stageHandoff, stageReviewHandoff, assertPublishable } from "../scripts/factory/trusted-handoff.ts";
+import { scrubProcessEnv } from "./fixtures/clean-env.ts";
+
+// The git the handoff code runs in-process must not follow a developer shell's GIT_DIR into another repository.
+after(scrubProcessEnv());
 
 function fixture(context: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "mordecai-trust-"));
@@ -41,15 +45,18 @@ function fixture(context: TestContext) {
 test("only the owner's current offer admits an issue", () => {
   const event = (login: string, type = "labeled") =>
     ({ event: type, label: { name: "ready-for-agent" }, actor: { login } });
-  assert.equal(ownerOffered([event("CABEDA")], "Cabeda"), true);
-  assert.equal(ownerOffered([event("Cabeda"), event("guest", "unlabeled"), event("guest")], "Cabeda"), false);
-  assert.equal(ownerOffered([event("guest"), event("Cabeda", "unlabeled")], "Cabeda"), false);
+  assert.equal(ownerOffered([event("OWNER")], "owner"), true);
+  assert.equal(ownerOffered([event("owner"), event("guest", "unlabeled"), event("guest")], "owner"), false);
+  assert.equal(ownerOffered([event("guest"), event("owner", "unlabeled")], "owner"), false);
 });
 
-test("incomplete or failed reviews cannot approve", () => {
+test("only a completed review can give a verdict", () => {
   assert.equal(completedVerdict("success", "approve", "Read the diff"), "approve");
-  assert.equal(completedVerdict("failure", "approve", "Read the diff"), "refuse");
-  assert.equal(completedVerdict("success", "approve", "  "), "refuse");
+  assert.equal(completedVerdict("success", "refuse", "A regression needs fixing"), "refuse");
+  assert.equal(completedVerdict("failure", "approve", "Read the diff"), null);
+  assert.equal(completedVerdict("cancelled", "refuse", "A partial review"), null);
+  assert.equal(completedVerdict("success", "approve", "  "), null);
+  assert.equal(completedVerdict("success", "unknown", "Read the diff"), null);
 });
 
 test("handoff binds the exact verified commit to the admitted issue and base", (context) => {

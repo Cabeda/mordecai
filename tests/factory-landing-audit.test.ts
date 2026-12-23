@@ -1,3 +1,4 @@
+import "./fixtures/scrub-env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -12,7 +13,7 @@ import { patchIdFromDiff } from "../scripts/factory/patch-id.ts";
 import { renderBaseline } from "../scripts/factory/baseline.ts";
 import { REQUIRED_CHECKS } from "../scripts/factory/automerge-eligibility.ts";
 
-const owner = "Cabeda";
+const owner = "owner";
 const head = "a".repeat(40);
 const good: LandingEvidence = {
   isFactory: true,
@@ -125,7 +126,7 @@ test("direct pushes and non-factory PRs are classified separately, not waved thr
 
 test("squash PR numbers come from the subject line, not a quoted body number", () => {
   assert.equal(prNumberFromMessage("fix(rulesets): owner bypass (#45)\n\nbody (#99)"), 45);
-  assert.equal(prNumberFromMessage("Merge pull request #66 from Cabeda/fix/x"), 66);
+  assert.equal(prNumberFromMessage("Merge pull request #66 from owner/fix/x"), 66);
   assert.equal(prNumberFromMessage("wip: no landing ref"), null);
 });
 

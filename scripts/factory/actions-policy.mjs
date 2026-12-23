@@ -1,8 +1,24 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { requireRepository } from "./repository.mjs";
 
-function validate(policy) {
+/**
+ * The generated consumer workflow (`mordecai sync`) gets its own policy, never
+ * an extra path in the trusted review policy: one policy has one event list,
+ * so adding the caller there would widen the events `factory-reviewer.yml`
+ * may run on. Applied only with `--consumer`, so Mordecai's own policy (the
+ * default) is unchanged.
+ */
+export const CONSUMER_WORKFLOW = ".github/workflows/mordecai.yml";
+export const CONSUMER_POLICY_NAME = "Mordecai generated workflow";
+/** Every event `mordecai sync` can put in the generated caller's `on:`. */
+export const CONSUMER_EVENTS = Object.freeze([
+  "check_suite", "issue_comment", "issues", "pull_request", "pull_request_review", "pull_request_target",
+  "repository_dispatch", "schedule", "workflow_dispatch", "workflow_run",
+]);
+
+export function validate(policy) {
   const paths = policy.conditions?.workflow_path?.include;
   if (!Array.isArray(paths) || !paths.length || new Set(paths).size !== paths.length ||
       paths.some(path => !/^\.github\/workflows\/[a-z\d][a-z\d-]*\.yml$/.test(path)) ||
@@ -19,6 +35,25 @@ function validate(policy) {
   }
 }
 
+/**
+ * The consumer policy for the generated caller. `events` narrows it to the
+ * triggers the enabled modules use; it may not name an event the generator
+ * cannot emit. Without pull_request_target no policy is needed at all, and
+ * `validate` refuses one.
+ */
+export function consumerPolicy(events = CONSUMER_EVENTS) {
+  const unknown = events.filter(event => !CONSUMER_EVENTS.includes(event));
+  if (unknown.length) throw new Error(`Consumer policy cannot allow ${unknown.join(", ")}`);
+  const policy = {
+    name: CONSUMER_POLICY_NAME,
+    enforcement: "active",
+    conditions: { workflow_path: { include: [CONSUMER_WORKFLOW], exclude: [] } },
+    rules: [{ type: "restrict_action_events", parameters: { allowed_events: [...new Set(events)].sort() } }],
+  };
+  validate(policy);
+  return policy;
+}
+
 function comparable(policy) {
   return JSON.stringify({
     name: policy.name, enforcement: policy.enforcement,
@@ -30,10 +65,14 @@ function comparable(policy) {
 
 function main() {
   const args = process.argv.slice(2);
-  if (args.some(arg => arg !== "--apply")) throw new Error("Usage: node scripts/factory/actions-policy.mjs [--apply]");
-  const desired = JSON.parse(readFileSync(new URL("../../.github/factory-actions-policy.json", import.meta.url), "utf8"));
+  if (args.some(arg => arg !== "--apply" && arg !== "--consumer")) {
+    throw new Error("Usage: node scripts/factory/actions-policy.mjs [--consumer] [--apply]");
+  }
+  const desired = args.includes("--consumer")
+    ? consumerPolicy()
+    : JSON.parse(readFileSync(new URL("../../.github/factory-actions-policy.json", import.meta.url), "utf8"));
   validate(desired);
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const repo = requireRepository();
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("Invalid GITHUB_REPOSITORY");
   const base = `repos/${repo}/actions/policies`;
   const gh = (endpoint, extra = [], input) => JSON.parse(execFileSync("gh", ["api", endpoint,

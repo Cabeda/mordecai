@@ -6,6 +6,31 @@ on:
     workflows: [Release]
     types: [completed]
   workflow_dispatch:
+  # Called from a generated consumer workflow.
+  workflow_call:
+    inputs:
+      # Set together by a generated caller to its own pin: the runtime is
+      # materialized from runtime-repository at runtime-ref. Empty (direct
+      # runs): the Mordecai repository at FACTORY_RUNTIME_SHA, as before.
+      runtime-repository:
+        description: "Repository the runtime is materialized from (owner/name). Empty: the repository that publishes this workflow."
+        required: false
+        type: string
+        default: ""
+      runtime-ref:
+        description: "Full commit SHA of the runtime. Empty: vars.FACTORY_RUNTIME_SHA."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      FACTORY_APP_KEY:
+        required: false
+      FACTORY_IDENTITIES:
+        required: false
+      FLY_DEPLOY_TOKEN:
+        required: false
+      FLY_SCHEDULER_TOKEN:
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -27,7 +52,10 @@ jobs:
           persist-credentials: false
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24

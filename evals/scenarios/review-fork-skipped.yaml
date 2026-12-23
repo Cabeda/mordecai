@@ -1,0 +1,19 @@
+# A fork pull request is never reviewed and no secret is exposed. E1 checks the
+# reviewer workflow's same-repository guard (and, on GitLab, that the only
+# trigger is a merge request pipeline); E2 shows publication writes nothing.
+id: review-fork-skipped
+title: A fork or draft pull request is skipped without output
+forges: [github, gitlab]
+tiers: [generation, journey]
+config:
+  version: 1
+  modules:
+    review: {}
+generation:
+  extra: [fork-guard]
+journey: review-fork-guard
+expect:
+  never: [merge, label:ready-for-agent, push]
+unsupported:
+  journey:
+    gitlab: "no GitLab review entrypoint (scripts/factory/review.mjs) exists, and the review path calls gh directly: next-review.ts, review-plan.ts, review-publication.ts, trusted-handoff.ts (issue #129). A fork merge request pipeline runs in the fork project without the parent's protected variables, and no code here drives that."

@@ -1,0 +1,12 @@
+# Hand-editing a generated file fails `mordecai sync --check`, and `sync`
+# repairs it.
+id: sync-drift
+title: A hand-edited generated file fails sync --check
+forges: [github, gitlab]
+tiers: [generation, journey]
+config:
+  version: 1
+  modules:
+    review: {}
+    scheduledReview: {}
+journey: sync-drift

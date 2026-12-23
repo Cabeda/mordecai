@@ -7,7 +7,7 @@ const SHA = /^[a-f0-9]{40}$/;
 const limits = new Map([
   ["status", 16], ["branch", 120], ["title", 300], ["agent-outcome", 32],
   ["pr-body.md", 24_000], ["comment.md", 12_000], ["owner-question.json", 8_000],
-  ["change.bundle", 20 * 1024 * 1024], ["review.md", 24_000], ["verdict", 16],
+  ["change.bundle", 20 * 1024 * 1024], ["review.md", 24_000], ["verdict", 16], ["capture-error", 256],
 ]);
 
 /** Copy the protocol's regular files only. Candidate paths never reach the artifact uploader. */

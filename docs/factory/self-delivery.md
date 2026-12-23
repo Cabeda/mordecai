@@ -1,5 +1,7 @@
 # Mordecai self-delivery
 
+> For new installs use `mordecai init`; this page documents the legacy copied-workflow install and the self-delivery runbook. See the [README](../../README.md) and [Deliver your first issue](../tutorials/deliver-your-first-issue.md).
+
 The default-branch workflow orchestrates the bootstrap. Every delivery and
 review job checks out the same owner-selected 40-character
 `FACTORY_RUNTIME_SHA`. The issue candidate starts at the workflow's
@@ -71,7 +73,10 @@ with a reviewed revert when needed.
 
 ## Deterministic validation
 
-Run `bash scripts/factory/gate.sh` with Node.js 24 and Git. The command runs
+Run `bash scripts/factory/gate.sh` with Node.js 24 and Git. When it runs in
+Mordecai's own checkout it first runs `scripts/factory/check-neutral.mjs`, which
+fails when any tracked file names a person, an employer or another project; it
+holds only hashes of the forbidden words, so it names none of them. The command runs
 tests with local repositories, a simulated GitHub endpoint, and synthetic
 handoffs. The suite exercises the same admission, budget, publication, repair
 generation, and merge decisions used by the workflows. It also reproduces a
@@ -98,8 +103,8 @@ Without a checkout, straight from GitHub — no npm account needed. Pin the
 ref to an owner-approved tag/SHA for enrollment commands that receive keys:
 
 ```sh
-npx --yes github:Cabeda/mordecai#v1 mordecai register        # opens the pre-filled form
-npx --yes github:Cabeda/mordecai#<approved-sha> mordecai enroll --apply --repo OWNER/REPO --model PROVIDER/MODEL --app-id ID --key-file PATH
+npx --yes github:OWNER/mordecai#v1 mordecai register        # opens the pre-filled form
+npx --yes github:OWNER/mordecai#<approved-sha> mordecai enroll --apply --repo OWNER/REPO --model PROVIDER/MODEL --app-id ID --key-file PATH
 ```
 
 A first enrollment needs a checkout (template enumeration shells out to
@@ -113,7 +118,7 @@ is an owner decision (registry name/credentials), not part of enrollment.
    URL-parameter template is simplest for a one-off registration: it opens
    GitHub's registration form pre-filled and needs no local server —
    `mordecai register` (see "CLI" above) opens it, or open it directly:
-   `https://github.com/settings/apps/new?name=mordecai-factory&url=https%3A%2F%2Fgithub.com%2FCabeda%2Fmordecai&public=false&webhook_active=false&contents=write&pull_requests=write&issues=write&checks=write&actions=read`.
+   `https://github.com/settings/apps/new?name=mordecai-factory&url=https%3A%2F%2Fgithub.com%2FOWNER%2Fmordecai&public=false&webhook_active=false&contents=write&pull_requests=write&issues=write&checks=write&actions=read`.
    Submit it, note the numeric App ID on the App settings page, and generate
    a private key there (Private keys), saving the `.pem` locally. The
    manifest flow instead captures the PEM automatically through a loopback
@@ -149,8 +154,8 @@ is an owner decision (registry name/credentials), not part of enrollment.
    workflow to verify all role tokens and provider-key configuration.
 7. For the pilot, run
    `node scripts/factory/onboard.mjs activate --repo OWNER/REPO --pilot ISSUE --setup-run RUN_ID`.
-   Apply `ready-for-agent` as the owner after activation. In Mordecai,
-   use the documentation pilot [#16](https://github.com/Cabeda/mordecai/issues/16).
+   Apply `ready-for-agent` as the owner after activation. Pick a
+   documentation-only issue as the pilot.
 
 The bootstrap installer expects GitHub.com and a `main` default branch.
 Consumers review their own validation commands before activation. Register
@@ -158,13 +163,13 @@ each app and install it through GitHub's consent screens.
 
 
 After the pilot PR merges and its run evidence is recorded, pause and remove
-the pilot issue restriction before admitting roadmap issues. Offer #5 through
-#12 in numeric order, one at a time after the preceding change has merged.
+the pilot issue restriction before admitting roadmap issues. Offer them in
+numeric order, one at a time after the preceding change has merged.
 Keep manual merges during this rollout; the number of concurrent changes is
-whatever `limits.concurrentChanges` in `factory.yaml` says (the owner raised it
-to two on 2026-12-11, still one Change per Issue).
+whatever `limits.concurrentChanges` in `factory.yaml` says, still one Change
+per Issue.
 
-**Raised to two on 2026-12-11 — how it activates.** The admit and delivery jobs
+**Raising `limits.concurrentChanges` — how it activates.** The admit and delivery jobs
 check out `FACTORY_RUNTIME_SHA`, not `main`, so the cap and the lease
 arithmetic (a delivered Change and its live lease occupy one slot, not two)
 take effect at the pin, not at merge. Rollout, in order: tag the merge commit,

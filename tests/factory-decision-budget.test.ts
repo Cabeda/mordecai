@@ -11,7 +11,7 @@ import { memoryForge } from "../scripts/factory/forge/memory.ts";
 import type { LabelEvent, Note, WorkItem } from "../scripts/factory/forge/model.ts";
 import { main as decisionsSweep } from "../scripts/factory/decisions.ts";
 
-const config = loadConfig(undefined, {});
+const config = loadConfig(undefined, { FACTORY_OWNER: "owner" });
 const owner = config.owner;
 const janitor = resolveRole(config, "janitor").login;
 const publisher = "github-actions[bot]";
@@ -107,7 +107,7 @@ test("an untargeted sweep sees items that carry only the pending label", () => {
   let tick = 0;
   const forge = memoryForge([{ number: 59, state: "open", isChange: false, labels: [pending], notes: [], labelEvents: [] }],
     { actor: janitor, now: () => `2026-02-01T00:00:${String(tick++).padStart(2, "0")}Z` });
-  assert.equal(decisionsSweep(forge, ["node", "decisions.ts", "--pick"], { GITHUB_OUTPUT: devNull }), "targets=[59]");
+  assert.equal(decisionsSweep(forge, ["node", "decisions.ts", "--pick"], { GITHUB_OUTPUT: devNull, GITHUB_REPOSITORY: "owner/repo", FACTORY_OWNER: "owner" }), "targets=[59]");
 });
 
 test("the escalation names the attempts actually used", () => {

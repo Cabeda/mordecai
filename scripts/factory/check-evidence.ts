@@ -34,9 +34,13 @@ function newer(a: Evidence, b: Evidence): boolean {
   // are ambiguous. A late completion alone must never erase a failure.
   return time(a.startedAt) > time(b.startedAt);
 }
-export function currentFailures(checks: Evidence[]): string[] {
+export function currentFailures(checks: Evidence[], reviewerSlug: string): string[] {
   return checks.filter(c => {
     const state = c.__typename === "CheckRun" ? c.conclusion : c.state;
+    // Review execution failures are fixed by retrying the reviewer. They
+    // provide no evidence that changing the candidate would help.
+    if (c.__typename === "CheckRun" && c.name === "Factory Review" &&
+        c.checkSuite?.app?.slug === reviewerSlug && state?.toUpperCase() === "ACTION_REQUIRED") return false;
     if (!bad.has((state ?? "").toUpperCase())) return false;
     const key = identity(c);
     return !key || !checks.some(other => identity(other) === key && newer(other, c));

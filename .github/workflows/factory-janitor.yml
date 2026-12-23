@@ -21,6 +21,43 @@ on:
     types: [labeled]
   pull_request:
     types: [closed]
+  # Called from a generated consumer workflow: the guards below read the
+  # caller's event, so the fork and Dependabot skips apply unchanged.
+  workflow_call:
+    inputs:
+      # Set together by a generated caller to its own pin: the runtime is
+      # materialized from runtime-repository at runtime-ref. Empty (direct
+      # runs): the Mordecai repository at FACTORY_RUNTIME_SHA, as before.
+      runtime-repository:
+        description: "Repository the runtime is materialized from (owner/name). Empty: the repository that publishes this workflow."
+        required: false
+        type: string
+        default: ""
+      runtime-ref:
+        description: "Full commit SHA of the runtime. Empty: vars.FACTORY_RUNTIME_SHA."
+        required: false
+        type: string
+        default: ""
+      # The generated caller's file name. Set, dispatches go to that file with
+      # `job=<id>` (scripts/factory/dispatch.mjs); empty, to the native files.
+      caller-workflow:
+        description: "Workflow file of the generated caller, e.g. mordecai.yml. Empty: dispatch the factory-*.yml files."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      FACTORY_APP_KEY:
+        required: false
+      FACTORY_IDENTITIES:
+        required: false
+      FACTORY_REVIEW_KEY:
+        required: false
+      OPENAI_API_KEY:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      OPENCODE_API_KEY:
+        required: false
 
 # Everything flows through the App token minted in the job below. The
 # default GITHUB_TOKEN needs no scope and must not carry one: it sits in
@@ -78,7 +115,10 @@ jobs:
           sparse-checkout: scripts/factory
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       # admission.ts is TypeScript run by node directly: the picker needs the
       # same Node 24 the other jobs pin, not whatever the image ships.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -91,6 +131,8 @@ jobs:
           FACTORY_REF: ${{ github.event.repository.default_branch }}
           # The picker must see the same cap the admit job enforces.
           FACTORY_MAX_IN_FLIGHT: ${{ vars.FACTORY_MAX_IN_FLIGHT }}
+          # Empty: dispatch the factory-*.yml files. Called: the caller's file.
+          FACTORY_CALLER_WORKFLOW: ${{ inputs.caller-workflow }}
         run: bash scripts/factory/wake.sh
 
   # Report-only liveness (#74): runs even when the wake path is disabled or
@@ -116,7 +158,10 @@ jobs:
           sparse-checkout: scripts/factory
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -177,7 +222,10 @@ jobs:
 
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24

@@ -1,5 +1,5 @@
 /**
- * Consumer smoke check: load a repo's factory.yaml (or legacy factory.json)
+ * Consumer smoke check: load a repo's factory.yaml (or factory.json)
  * through this runtime's loader and validate the chain + compaction policy.
  * Usage: FACTORY_CONFIG=./factory.yaml node scripts/smoke-config.mjs [file]
  * Prints the resolved owner/identity/modelChain/limits as JSON. No network,

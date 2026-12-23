@@ -28,8 +28,16 @@ case "$branch" in
 esac
 
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
-# `gh` prints the App as `app/<slug>`; the REST API as `<slug>[bot]`.
-app_logins='["app/convocarados-factory","convocarados-factory[bot]"]'
+# `gh` prints the App as `app/<slug>`; the REST API as `<slug>[bot]`. The
+# logins are the implementer's, plus any identities.<id>.legacyLogins.
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+app_logins="$(node --input-type=module -e '
+  import { pathToFileURL } from "node:url";
+  const config = await import(pathToFileURL(process.argv[1]).href);
+  const logins = [config.roleLogin("implementer"), ...config.legacyLogins(config.loadConfig())];
+  const names = logins.flatMap((login) => { const slug = login.replace(/\[bot\]$/, ""); return [`app/${slug}`, `${slug}[bot]`]; });
+  process.stdout.write(JSON.stringify([...new Set(names)]));
+' "$here/config.mjs")"
 
 strays="$(gh pr list --repo "$repo" --state open --limit 100 \
   --json number,headRefName,headRefOid,author \

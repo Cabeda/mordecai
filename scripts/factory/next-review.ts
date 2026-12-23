@@ -11,6 +11,7 @@ import {
 } from "./verdict-ledger.ts";
 import { loadConfig } from "./config.mjs";
 import { currentPatchId } from "./patch-id.ts";
+import { requireRepository } from "./repository.mjs";
 
 
 export interface ReviewCandidate {
@@ -65,7 +66,7 @@ function gh<T>(args: string[]): T {
 }
 
 function main(): number {
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const repo = requireRepository();
   const pilot = process.env.FACTORY_PILOT_ISSUE;
   const appId = Number(process.env.FACTORY_REVIEW_APP_ID ?? 0);
   const nextCandidate = (pr: ReviewCandidate): ReviewCandidate[] => {
@@ -77,14 +78,16 @@ function main(): number {
       pr = { ...pr, headPatchId: currentPatchId(repo, pr.number) };
     }
     if (!appId || pr.isDraft || pr.isCrossRepository !== false) return [pr];
-    const checks = gh<{ check_runs: Array<{ app: { id: number }; status: string; output?: { title?: string } }> }>([
+    const checks = gh<{ check_runs: Array<{ app: { id: number }; status: string; conclusion?: string; output?: { title?: string } }> }>([
       "api", `repos/${repo}/commits/${pr.headRefOid}/check-runs?check_name=Factory%20Review&filter=all`,
     ]).check_runs;
     const completed = checks.filter((check) => check.app?.id === appId && check.status === "completed");
-    if (!process.argv.includes("--only") && completed.filter((check) => check.output?.title === "Incomplete review").length >= 2) {
+    const incomplete = completed.filter((check) =>
+      check.conclusion === "action_required" || check.output?.title === "Incomplete review");
+    if (!process.argv.includes("--only") && incomplete.length >= 2) {
       return [];
     }
-    return [{ ...pr, hasPublishedCheck: completed.some((check) => check.output?.title !== "Incomplete review") }];
+    return [{ ...pr, hasPublishedCheck: completed.length > incomplete.length }];
   };
   // `--only <n>`: the dispatch/event pickers used to take their number on
   // faith, so a push, its relay dispatch, and the schedule could each review

@@ -27,7 +27,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { loadConfig } from "./config.mjs";
+import { requireOwner } from "./config.mjs";
 import { parseAttempt } from "./issue-attempt.ts";
 
 export const LEDGER_VERSION = 1;
@@ -404,7 +404,7 @@ function main(args: string[]): number {
       return 64;
     }
     const ownerArg = args.includes("--owner") ? args[args.indexOf("--owner") + 1] : undefined;
-    const owner = ownerArg || String(loadConfig().owner);
+    const owner = ownerArg || requireOwner();
     const decisionsPath = args[args.indexOf("--decisions") + 1];
     const decisions: DecisionFileEntry[] = decisionsPath && args.includes("--decisions")
       ? (readJson(decisionsPath) as DecisionFileEntry[]) : [];

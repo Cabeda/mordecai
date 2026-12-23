@@ -19,7 +19,7 @@ jobs:
       FACTORY_MODEL: ${{ vars.FACTORY_MODEL }}
     steps:
       - name: Require an immutable runtime revision
-        run: '[[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]]'
+        run: '[[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=Runtime::the runtime revision (FACTORY_RUNTIME_SHA or runtime-ref) must be a full 40-character commit SHA"; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.RUNTIME_SHA }}
@@ -28,8 +28,22 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      # Every matrix entry still runs and succeeds (onboarding counts nine
+      # successful doctor jobs): a role whose module factory.yaml does not
+      # enable has nothing to check and mints no token.
+      - name: Skip a role factory.yaml leaves disabled
+        id: role
+        env:
+          ROLE: ${{ matrix.role }}
+        run: node scripts/factory/role-permissions.mjs enabled "$ROLE"
+      - name: Report a disabled role
+        if: steps.role.outputs.enabled == 'false'
+        env:
+          ROLE: ${{ matrix.role }}
+        run: echo "$ROLE is disabled by factory.yaml modules; nothing to check." | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: ./.github/actions/factory-token
         id: app-token
+        if: steps.role.outputs.enabled != 'false'
         with:
           role: ${{ matrix.role }}
           legacy-id: ${{ vars.FACTORY_APP_ID }}
@@ -38,7 +52,7 @@ jobs:
       # role the delivery mint and the feedback detector use, so the App
       # installation grant is read against the right identity.
       - name: Validate single-bot activation
-        if: matrix.role == 'reviewer' || matrix.role == 'implementer'
+        if: (matrix.role == 'reviewer' || matrix.role == 'implementer') && steps.role.outputs.enabled != 'false'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REVIEWER_APP_ID: ${{ steps.app-token.outputs.app-id }}

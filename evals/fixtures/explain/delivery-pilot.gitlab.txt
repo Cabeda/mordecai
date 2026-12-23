@@ -1,0 +1,24 @@
+Mordecai v0.0.0-eval · factory.yaml v1
+
+review             enabled (required by delivery)
+  Runs on      merge requests opened, updated, reopened or marked ready, from branches in this
+               repository (forks are skipped)
+  Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
+  Model        opencode-go/muse-ember-1.1-free (release default)
+  Publishes    one review comment and a "Factory Review" status per head
+  Merges       never. Merges stay with maintainers.
+botPullRequests    disabled (add `botPullRequests: {}` under modules)
+scheduledReview    disabled (add `scheduledReview: {}` under modules)
+triage             disabled (add `triage: {}` under modules)
+delivery           enabled
+  Runs on      issues labelled ready-for-agent; a maintainer applies the label, Mordecai never
+               offers issues itself
+  Identity     not set yet (mordecai init configures it; until then mordecai-factory[bot])
+  Model        opencode-go/muse-ember-1.1-free (release default)
+  Publishes    Changes on factory/* branches
+  Merges       never. Merges stay with maintainers.
+  Limits       1 Change at a time · 3 attempts per task · 2 issues per day
+merge              disabled (add `merge: {}` under modules)
+operations         disabled (add `operations: { url: https://example.com/health }` under modules)
+
+Not available yet: `mordecai report`, `mordecai remove` (#147).

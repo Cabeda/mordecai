@@ -16,11 +16,47 @@ on:
         type: string
   schedule:
     - cron: "2,17,32,47 * * * *"
+  # Called from a generated consumer workflow. `pick` reads the caller's event
+  # and comment author, so the bot and command filters apply unchanged.
+  workflow_call:
+    inputs:
+      issue:
+        description: Issue or PR number (empty sweeps blocked work)
+        required: false
+        type: string
+      # Set together by a generated caller to its own pin: the runtime is
+      # materialized from runtime-repository at runtime-ref. Empty (direct
+      # runs): the Mordecai repository at FACTORY_RUNTIME_SHA, as before.
+      runtime-repository:
+        description: "Repository the runtime is materialized from (owner/name). Empty: the repository that publishes this workflow."
+        required: false
+        type: string
+        default: ""
+      runtime-ref:
+        description: "Full commit SHA of the runtime. Empty: vars.FACTORY_RUNTIME_SHA."
+        required: false
+        type: string
+        default: ""
+      # The generated caller's file name. Set, dispatches go to that file with
+      # `job=<id>` (scripts/factory/dispatch.mjs); empty, to the native files.
+      caller-workflow:
+        description: "Workflow file of the generated caller, e.g. mordecai.yml. Empty: dispatch the factory-*.yml files."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      FACTORY_APP_KEY:
+        required: false
+      FACTORY_IDENTITIES:
+        required: false
+      FACTORY_REVIEW_KEY:
+        required: false
 
 permissions: {}
 
 env:
-  FACTORY_RUNTIME_SHA: ${{ vars.FACTORY_RUNTIME_SHA }}
+  # The pin block reports name: the caller's when called, the variable otherwise.
+  FACTORY_RUNTIME_SHA: ${{ inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA }}
   FACTORY_READY_LABEL: ${{ vars.FACTORY_READY_LABEL }}
   FACTORY_BLOCKED_LABEL: ${{ vars.FACTORY_BLOCKED_LABEL }}
 
@@ -52,7 +88,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -92,7 +131,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -136,7 +178,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -181,7 +226,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -196,6 +244,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FACTORY_PAUSED: ${{ vars.FACTORY_PAUSED }}
           FACTORY_REF: ${{ github.event.repository.default_branch }}
+          # Empty: dispatch the factory-*.yml files. Called: the caller's file.
+          FACTORY_CALLER_WORKFLOW: ${{ inputs.caller-workflow }}
         run: bash scripts/factory/wake.sh
       - name: Complete the successful wake
         if: steps.decisions.outputs.resumed == 'true'

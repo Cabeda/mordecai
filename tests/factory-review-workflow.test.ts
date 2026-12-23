@@ -35,6 +35,7 @@ test("the oversized-diff cap is replaced by trusted bounded batching", () => {
 
 test("publication recomputes the plan and gates the signature on batch validation", () => {
   const publish = workflow.split(/^  publish:\s*$/m)[1] ?? "";
+  assert.match(publish, /concurrency:\n\s+group: factory-review-publication-\$\{\{ matrix\.pr \}\}\n\s+cancel-in-progress: false/);
   assert.match(publish, /review-batches\.ts verify "\$EXPECTED_HEAD" review-context review-artifact "\$result"/);
   assert.match(publish, /result="\$RUNNER_TEMP\/review-batch-result\.json"/);
   assert.match(publish, /REVIEW_BATCH_RESULT_FILE=%s/);

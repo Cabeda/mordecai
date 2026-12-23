@@ -9,12 +9,12 @@ interface Finding {
 }
 
 /** A proposal needs explicit reversibility evidence before entering the ready queue. */
-export function canPromote(finding: Finding): boolean {
+export function canPromote(finding: Finding, oneWayPaths: readonly string[] = []): boolean {
   const { autonomy, files } = finding;
   return finding.confidence === "high" && finding.cost === "S" &&
     !!finding.repro?.length && !!files?.length &&
     files.every((file) => !file.startsWith("/") && !file.split("/").some((part) => [".", "..", ""].includes(part))) &&
-    isTwoWayDoor(files).eligible && autonomy?.door === "two-way" &&
+    isTwoWayDoor(files, oneWayPaths).eligible && autonomy?.door === "two-way" &&
     !!autonomy.rollback?.trim() && autonomy.effects === "none" &&
     Array.isArray(autonomy.decisions) && autonomy.decisions.length === 0;
 }

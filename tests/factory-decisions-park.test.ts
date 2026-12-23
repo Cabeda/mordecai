@@ -1,3 +1,4 @@
+import "./fixtures/scrub-env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -21,7 +22,7 @@ function sweepParked(t: { after: (fn: () => void) => void }, parkedComments: obj
   const decided = { number: 8, state: "open", labels: [{ name: "needs-human" }] };
   const comments: Record<number, object[]> = {
     7: parkedComments,
-    8: [{ body: "/factory resume", created_at: "2026-01-03T10:02:00Z", user: { login: "Cabeda" } }],
+    8: [{ body: "/factory resume", created_at: "2026-01-03T10:02:00Z", user: { login: "owner" } }],
   };
   const events: Record<number, object[]> = {
     7: [{ id: 501, event: "labeled", label: { name: "factory:blocked" }, created_at: "2026-01-03T10:00:00Z" }],
@@ -59,14 +60,14 @@ if (args[0] === "api") {
     encoding: "utf8",
     env: {
       ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_GH_CALLS: log, GITHUB_OUTPUT: "",
-      GITHUB_REPOSITORY: "owner/repo", FACTORY_DECISION_TARGET: "",
+      GITHUB_REPOSITORY: "owner/repo", FACTORY_OWNER: "owner", FACTORY_DECISION_TARGET: "",
     },
   });
   assert.equal(result.status, 0, result.stderr);
   return { stdout: result.stdout, calls: readFileSync(log, "utf8") };
 }
 
-const parkMarker = { body: "<!-- factory:blocked-by:#44 -->", created_at: "2026-01-03T09:59:58Z", user: { login: "convocarados-factory[bot]" } };
+const parkMarker = { body: "<!-- factory:blocked-by:#44 -->", created_at: "2026-01-03T09:59:58Z", user: { login: "mordecai-factory[bot]" } };
 
 test("a deleted blocker does not abort the sweep or auto-resume the parked Change", t => {
   const { stdout, calls } = sweepParked(t, [parkMarker]);
@@ -82,7 +83,7 @@ test("a deleted blocker does not abort the sweep or auto-resume the parked Chang
 test("an owner resume on the deleted-blocker Change itself still clears its holds", t => {
   const { stdout, calls } = sweepParked(t, [
     parkMarker,
-    { body: "/factory resume", created_at: "2026-01-03T10:02:00Z", user: { login: "Cabeda" } },
+    { body: "/factory resume", created_at: "2026-01-03T10:02:00Z", user: { login: "owner" } },
   ]);
   assert.match(stdout, /resumed=true/);
   assert.match(calls, /"issue","comment","7"/);

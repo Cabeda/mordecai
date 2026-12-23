@@ -4,7 +4,7 @@
  * consumption contract actually enforce, as a dependency-free script a
  * consumer can run in Gate 1 / pre-push / CI.
  *
- * Why this exists (lessons from the Convocados migration, 2026-12-10):
+ * Why this exists (lessons from migrating a repository onto Mordecai):
  *  - A childless `with:` parses as YAML null locally but GitHub refuses the
  *    whole workflow file at load time — no checks are ever created for the
  *    head. Local YAML validity is not evidence; shape is.
@@ -37,9 +37,13 @@
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { canonicalRepository } from "./repository.mjs";
 
 const dir = process.argv.slice(2).find((a) => !a.startsWith("--")) ?? ".github/workflows";
 const PINNED = /^(v\d+(?:\.\d+){0,2}|[a-f0-9]{40})$/;
+/** The Mordecai repository slug, from package.json, as a regular-expression source. */
+const MORDECAI = canonicalRepository();
+const MORDECAI_SOURCE = MORDECAI.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
 function indentOf(line) {
   return line.length - line.trimStart().length;
@@ -59,19 +63,25 @@ export function checkWorkflow(file, text, consumer = false) {
       report(lineNo, "git submodule consumption is forbidden — pin Mordecai by versioned ref (factory-runtime action)");
     }
     if (consumer && /uses:\s*\.\//.test(line)) {
-      report(lineNo, "local action reference — use a pinned remote ref (Cabeda/mordecai/...@<version-or-sha>)");
+      report(lineNo, `local action reference — use a pinned remote ref (${MORDECAI}/...@<version-or-sha>)`);
     }
-    const anyRef = line.match(/uses:\s*(?:Cabeda\/mordecai\/)?(\S+@\S+)/);
+    const anyRef = line.match(new RegExp(`uses:\\s*(?:${MORDECAI_SOURCE}/)?(\\S+@\\S+)`));
     if (anyRef && !consumer) {
       const ref = anyRef[1].split("@")[1] ?? "";
       if (!PINNED.test(ref)) {
         report(lineNo, `action ref @${ref || "(none)"} is not pinned — use @v<major>[.<minor>[.<patch>]] or a full SHA`);
       }
     }
-    const remote = line.match(/uses:\s*(Cabeda\/mordecai\/\S+)/);
+    const remote = line.match(new RegExp(`uses:\\s*(${MORDECAI_SOURCE}/\\S+)`));
     if (consumer && remote) {
-      const ref = remote[1].split("@")[1] ?? "";
-      if (!PINNED.test(ref)) {
+      const [target, ref = ""] = remote[1].split("@");
+      if (new RegExp(`^${MORDECAI_SOURCE}/\\.github/workflows/`).test(target)) {
+        // A reusable workflow runs with `secrets: inherit` and, for review,
+        // under pull_request_target: a tag can move under it, a commit cannot.
+        if (!/^[a-f0-9]{40}$/.test(ref) || !new RegExp(`^${MORDECAI_SOURCE}/\\.github/workflows/[a-z\\d][a-z\\d-]*\\.ya?ml$`).test(target)) {
+          report(lineNo, `Mordecai reusable workflow ref @${ref || "(none)"} is not a full commit SHA — run \`mordecai sync\``);
+        }
+      } else if (!PINNED.test(ref)) {
         report(lineNo, `Mordecai ref @${ref || "(none)"} is not pinned — use @v<major>[.<minor>[.<patch>]] or a full SHA`);
       }
     }

@@ -36,7 +36,7 @@ export function handoffOwnerMerge(
   run: (args: string[]) => string,
   { owner, repo, dryRun = false, key = process.env.FACTORY_APP_KEY ?? "" }: { owner: string; repo: string; dryRun?: boolean; key?: string },
 ): boolean {
-  const door = isTwoWayDoor(facts.files);
+  const door = isTwoWayDoor(facts.files, facts.oneWayPaths);
   if (door.eligible) return false;
   const context = { repo, number: facts.number, key };
   const marker = signOwnerMergeNotice(facts.headRefOid, facts.reviews, owner, context);

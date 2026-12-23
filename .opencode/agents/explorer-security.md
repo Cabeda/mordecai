@@ -31,13 +31,13 @@ Look for authz gaps, data exposure, injection, secret handling, and dependency a
 
 ## Your only output is an Issue
 
-A filed Issue needs: the focus it serves (one of the three pillars — simple to run, fun and
-engaging, management-free — or an explicit "none", in which case do not file it), the evidence
+A filed Issue needs: the focus it serves (one of the principles `AGENTS.md` and `VISION.md`
+state, or an explicit "none", in which case do not file it), the evidence
 (file:line, log, measurement, screenshot), the acceptance criterion, and the blast radius if it
 turns out to be a Hard Block category.
 
 You label the Issue `factory:explored` — that label is yours. You **never** apply
-`ready-for-agent`: only Cabeda does that — applying it hands the Issue to the Factory instead.
+`ready-for-agent`: only the owner does that — applying it hands the Issue to the Factory instead.
 
 ## Exploration is memory
 

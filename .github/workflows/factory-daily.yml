@@ -3,6 +3,52 @@ on:
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "preview, digest or issue; empty uses modules.scheduledReview.publish from factory.yaml (summary is preview, issues is issue; digest when unset)"
+        required: false
+        type: string
+        default: ""
+  # Called from a generated consumer workflow (`mordecai sync`). The caller
+  # passes `module-enabled: true` because `modules.scheduledReview` is configured;
+  # that replaces the FACTORY_DAILY_ENABLED and FACTORY_AUXILIARY switches for
+  # the call path only. FACTORY_PAUSED and FACTORY_MODEL still gate both paths.
+  workflow_call:
+    inputs:
+      publish:
+        description: "preview, digest or issue; empty uses modules.scheduledReview.publish from factory.yaml (summary is preview, issues is issue; digest when unset)"
+        required: false
+        type: string
+        default: ""
+      module-enabled:
+        description: "Set by the generated caller when modules.scheduledReview is configured"
+        required: false
+        type: boolean
+        default: false
+      # Set together by a generated caller to its own pin: the runtime is
+      # materialized from runtime-repository at runtime-ref. Empty (direct
+      # runs): the Mordecai repository at FACTORY_RUNTIME_SHA, as before.
+      runtime-repository:
+        description: "Repository the runtime is materialized from (owner/name). Empty: the repository that publishes this workflow."
+        required: false
+        type: string
+        default: ""
+      runtime-ref:
+        description: "Full commit SHA of the runtime. Empty: vars.FACTORY_RUNTIME_SHA."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      FACTORY_APP_KEY:
+        required: false
+      FACTORY_IDENTITIES:
+        required: false
+      OPENAI_API_KEY:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      OPENCODE_API_KEY:
+        required: false
 permissions: {}
 concurrency:
   group: factory-daily
@@ -10,12 +56,15 @@ concurrency:
 jobs:
   discover:
     environment: factory-publish
-    # Inert on purpose: the publisher below calls
-    # scripts/daily-review/{file-issue,digest}.mjs, which do not exist, and the
-    # orchestrator role grants no `discussions: write`. Running discovery would
-    # spend 45 model-minutes and lose the result. Re-enable by adding the
-    # scripts and setting FACTORY_DAILY_ENABLED=true.
-    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_DAILY_ENABLED == 'true' && vars.FACTORY_AUXILIARY == 'true' && vars.FACTORY_MODEL != ''
+    # Off unless enabled. Run directly (schedule or dispatch), this file needs
+    # FACTORY_DAILY_ENABLED=true and FACTORY_AUXILIARY=true, as before the
+    # publisher existed. Called from a generated workflow, the configured
+    # scheduledReview module is the switch (`module-enabled`), which no direct
+    # trigger can set: it is not a workflow_dispatch input.
+    if: >-
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_MODEL != '' &&
+      (inputs.module-enabled == true ||
+       (vars.FACTORY_DAILY_ENABLED == 'true' && vars.FACTORY_AUXILIARY == 'true'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -32,7 +81,10 @@ jobs:
           fetch-depth: 100
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -68,13 +120,20 @@ jobs:
           if-no-files-found: error
   publish:
     environment: factory-publish
-    # See discover: the publisher's two entry points are not implemented.
-    if: vars.FACTORY_PAUSED == 'false' && vars.FACTORY_DAILY_ENABLED == 'true' && vars.FACTORY_AUXILIARY == 'true' && vars.FACTORY_MODEL != ''
+    # Same switch as discover.
+    if: >-
+      vars.FACTORY_PAUSED == 'false' && vars.FACTORY_MODEL != '' &&
+      (inputs.module-enabled == true ||
+       (vars.FACTORY_DAILY_ENABLED == 'true' && vars.FACTORY_AUXILIARY == 'true'))
     needs: discover
     runs-on: ubuntu-latest
     permissions:
       contents: read
     timeout-minutes: 10
+    env:
+      # Empty on a schedule and on a plain dispatch: the mode then comes from
+      # modules.scheduledReview.publish (see "Resolve the publication mode").
+      PUBLISH_FLAG: ${{ inputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -82,27 +141,60 @@ jobs:
           persist-credentials: false
       - uses: Cabeda/mordecai/.github/actions/factory-runtime@v1
         with:
-          ref: ${{ vars.FACTORY_RUNTIME_SHA }}
+          # Both runtime inputs or neither: one alone yields an empty ref, which
+          # the action refuses. Direct runs keep the Mordecai repository at the variable.
+          repository: ${{ inputs.runtime-repository }}
+          ref: ${{ (inputs.runtime-repository == '') == (inputs.runtime-ref == '') && (inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
+      # One decision, made before any credential step: the flag when given,
+      # else the configured mode, else digest. Later steps key off its output.
+      - name: Resolve the publication mode
+        id: mode
+        run: |
+          # A configuration that cannot be loaded stops the run: falling back to
+          # digest would publish where the file may say preview.
+          mode=$(node --input-type=module -e "import { loadConfig } from './.factory-runtime/scripts/factory/config.mjs'; import { resolvePublishMode } from './.factory-runtime/scripts/daily-review/lib.mjs'; process.stdout.write(resolvePublishMode(process.env.PUBLISH_FLAG?.trim() || undefined, process.env, loadConfig(undefined, process.env)))") || {
+            echo "::error title=Daily publish::the factory configuration could not be loaded, so the publication mode was not resolved"
+            exit 1
+          }
+          case "$mode" in
+            preview|digest|issue) ;;
+            *) echo "::error title=Daily publish::unknown publication mode; expected preview, digest or issue"; exit 1 ;;
+          esac
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: factory-daily
           path: .factory-daily
+      # Preview writes nothing to GitHub: no App token is minted and the
+      # publisher runs without GH_TOKEN. The publisher writes the sanitized
+      # report to this job's summary ($GITHUB_STEP_SUMMARY); the raw files are
+      # the `factory-daily` artifact uploaded by discover.
+      - name: Preview the report without GitHub writes
+        if: steps.mode.outputs.mode == 'preview'
+        run: |
+          node .factory-runtime/scripts/daily-review/file-issue.mjs --publish preview < .factory-daily/findings.json
+          node .factory-runtime/scripts/daily-review/digest.mjs --publish preview < .factory-daily/digest.md
       - uses: Cabeda/mordecai/.github/actions/factory-token@v1
         id: app-token
+        if: steps.mode.outputs.mode != 'preview'
         with:
           role: orchestrator
           identities: ${{ secrets.FACTORY_IDENTITIES }}
           legacy-id: ${{ vars.FACTORY_APP_ID }}
           legacy-key: ${{ secrets.FACTORY_APP_KEY }}
-          # `discussions: write` is not in the orchestrator role and the
-          # publisher does not exist yet; request only what the role grants.
+          # The orchestrator role grants no `discussions: write`; the
+          # publisher files issues only, so request only that.
           permissions: '{"issues":"write"}'
-      - name: Validate, publish and promote
+      # Publication never adds `ready-for-agent`: promotion belongs to the
+      # delivery module's triage, not to the daily review.
+      - name: Validate and publish
+        if: steps.mode.outputs.mode != 'preview'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PUBLISH: ${{ steps.mode.outputs.mode }}
         run: |
-          node scripts/daily-review/file-issue.mjs < .factory-daily/findings.json
-          node scripts/daily-review/digest.mjs < .factory-daily/digest.md
+          node .factory-runtime/scripts/daily-review/file-issue.mjs --publish "$PUBLISH" < .factory-daily/findings.json
+          node .factory-runtime/scripts/daily-review/digest.mjs --publish "$PUBLISH" < .factory-daily/digest.md

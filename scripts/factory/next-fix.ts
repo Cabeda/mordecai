@@ -12,7 +12,7 @@
  * Attempt budget — not this predicate — is what stops that loop.
  */
 import { netAttempts } from "./decisions.ts";
-import { blockedLabel, loadConfig } from "./config.mjs";
+import { blockedLabel, loadConfig, resolveRole } from "./config.mjs";
 import { currentFailures, loadCheckEvidence } from "./check-evidence.ts";
 import { appendFileSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -25,6 +25,7 @@ import {
   reviewEntries,
 } from "./verdict-ledger.ts";
 import { currentPatchId } from "./patch-id.ts";
+import { requireRepository } from "./repository.mjs";
 
 export const ROUND_BUDGET = loadConfig().limits.attemptsPerTask;
 const ATTEMPT = "factory: attempt <review>";
@@ -94,7 +95,8 @@ function gh<T>(args: string[]): T {
 }
 
 function main(): number {
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const repo = requireRepository();
+  const reviewerSlug = resolveRole(loadConfig(), "reviewer").login.replace(/\[bot\]$/, "");
   const raw = gh<
     Array<{ number: number; headRefName: string; headRefOid: string; comments: unknown[]; reviews: unknown[]; mergeable: string; labels: Array<{ name: string }> }>
   >([
@@ -111,7 +113,7 @@ function main(): number {
     headRefName: pr.headRefName,
     headRefOid: pr.headRefOid,
     entries: reviewEntries(pr as never),
-    failingChecks: currentFailures(loadCheckEvidence(repo, pr.headRefOid)),
+    failingChecks: currentFailures(loadCheckEvidence(repo, pr.headRefOid), reviewerSlug),
   }));
 
   // Patch-id only where a carried refusal could start a round (see

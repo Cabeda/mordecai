@@ -5,13 +5,13 @@ actually walk. A finding without an impact statement is not a finding.
 
 ## What to inspect
 
-- Authorization seams: every event route that accepts an `id`; owner/admin/player/anonymous;
-  password-locked events; `checkEventAdmin`-style helpers; IDOR on players, payments, history,
-  invites, exports.
+- Authorization seams: every route that accepts an object `id`; each role the product defines and
+  anonymous; locked resources; shared authorization helpers; IDOR on user data, payments,
+  history, invites, exports.
 - Tokens: invite links, calendar tokens, OAuth/MCP clients, API keys, unsubscribe links, mobile
   refresh tokens. Expiry, scope, reuse, revocation, logging.
-- Input boundaries: webhooks, CSV/ICS import, geocoding, URL fields, image URLs, pagination,
-  search, JSON bodies, headers used in redirects.
+- Input boundaries: webhooks, file imports, URL fields, image URLs, pagination, search, JSON
+  bodies, headers used in redirects.
 - Secrets and exfiltration paths: `.env*`, `auth.json`, CI logs, error responses, SSR data,
   prompt-injection reachable content.
 - Supply chain: existing CI dependency-audit output, open CodeQL alerts, Dependabot advisories with a reachable path.

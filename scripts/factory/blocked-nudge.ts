@@ -22,7 +22,8 @@ import { realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { blockedLabel, loadConfig, resolveRole } from "./config.mjs";
+import { blockedLabel, legacyLogins, loadConfig, resolveRole } from "./config.mjs";
+import { requireRepository } from "./repository.mjs";
 
 export const NUDGE_MARKER = "<!-- factory:nudge -->";
 export const NUDGE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
@@ -44,8 +45,7 @@ export function isBot(login: string): boolean {
     /\[bot\]$/.test(login) ||
     login.startsWith("app/") ||
     login === "github-actions" ||
-    login === "convocarados-factory" ||
-    identities.some(identity => login === identity || login === identity.replace(/\[bot\]$/, ""))
+    [...identities, ...legacyLogins(config)].some(identity => login === identity || login === identity.replace(/\[bot\]$/, ""))
   );
 }
 
@@ -117,7 +117,7 @@ function blockedAt(repo: string, issue: number): string | null {
 }
 
 function main(): number {
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cabeda/Convocados";
+  const repo = requireRepository();
   const dryRun = process.env.DRY_RUN === "true";
   const now = Date.now();
 

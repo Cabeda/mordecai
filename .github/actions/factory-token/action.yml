@@ -23,6 +23,9 @@ outputs:
   app-id:
     description: Numeric GitHub App ID for required check source binding
     value: ${{ steps.mint.outputs.app-id }}
+  login:
+    description: Verified GitHub App bot login
+    value: ${{ steps.mint.outputs.login }}
 runs:
   using: composite
   steps:
@@ -36,23 +39,34 @@ runs:
         FACTORY_PERMISSIONS: ${{ inputs.permissions }}
       with:
         script: |
-          const { resolveRole, loadConfig } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/factory/config.mjs`);
+          const workspace = process.env.GITHUB_WORKSPACE;
+          const { resolveRole, loadConfig } = await import(`${workspace}/scripts/factory/config.mjs`);
           // The composite action is fetched at the released tag while the
           // workspace runtime is the consumer's pin; a pin older than this
-          // helper must not break every token mint. Fallback carries the same
-          // ranking until the pin catches up.
-          const { permissionExceeds } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/factory/role-permissions.mjs`)
-            .catch(() => ({ permissionExceeds: (level, allowed) => {
-              const rank = { read: 1, write: 2, admin: 3 };
-              return !(level in rank) || !(allowed in rank) || rank[level] > rank[allowed];
-            } }));
+          // helper must not break every token mint. The fallback applies the
+          // same rules, including the refusal of an empty permission set.
+          const rank = { read: 1, write: 2, admin: 3 };
+          const exceeds = (level, allowed) => !(level in rank) || !(allowed in rank) || rank[level] > rank[allowed];
+          const fallbackMint = (role, requested, allowed) => {
+            const empty = value => !value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length === 0;
+            if (empty(allowed)) throw new Error(`Role ${role} has no permissions: it is disabled by factory.yaml modules. Enable the module that uses it.`);
+            const permissions = requested === undefined ? allowed : requested;
+            if (empty(permissions)) throw new Error(`Refusing to mint a token for role ${role} with no permissions: an empty request means every installation permission.`);
+            for (const [scope, level] of Object.entries(permissions)) {
+              if (!Object.hasOwn(allowed, scope) || exceeds(level, allowed[scope])) throw new Error(`Permission ${scope}:${level} exceeds role profile`);
+            }
+            return permissions;
+          };
+          const helpers = await import(`${workspace}/scripts/factory/role-permissions.mjs`).catch(() => ({}));
+          const mintPermissions = helpers.mintPermissions ?? fallbackMint;
           const config = loadConfig();
-          const { identity, login } = resolveRole(config, process.env.FACTORY_ROLE);
-          const permissions = JSON.parse(process.env.FACTORY_PERMISSIONS || JSON.stringify(config.roles[process.env.FACTORY_ROLE].permissions));
-          const allowed = config.roles[process.env.FACTORY_ROLE].permissions;
-          for (const [scope, level] of Object.entries(permissions)) {
-            if (!allowed[scope] || permissionExceeds(level, allowed[scope])) throw new Error(`Permission ${scope}:${level} exceeds role profile`);
-          }
+          const role = process.env.FACTORY_ROLE;
+          const { identity, login } = resolveRole(config, role);
+          // Refused here, before any credential is used: an empty
+          // createInstallationAccessToken request is every installation scope.
+          const permissions = mintPermissions(role,
+            process.env.FACTORY_PERMISSIONS ? JSON.parse(process.env.FACTORY_PERMISSIONS) : undefined,
+            config.roles[role]?.permissions);
           const credentials = JSON.parse(process.env.FACTORY_IDENTITIES || '{}')[identity]
             || (identity === 'master' && { clientId: process.env.FACTORY_LEGACY_ID, privateKey: process.env.FACTORY_LEGACY_KEY });
           if (!credentials?.clientId || !credentials?.privateKey) throw new Error(`Missing credentials for ${identity}`);
@@ -72,4 +86,5 @@ runs:
           core.setSecret(data.token);
           core.setOutput('token', data.token);
           core.setOutput('app-id', authenticated.data.id);
+          core.setOutput('login', login);
           core.info(`Authenticated role ${process.env.FACTORY_ROLE} as ${identity}`);

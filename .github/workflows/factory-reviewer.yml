@@ -10,10 +10,50 @@ on:
         description: "Pull request number. Empty selects unreviewed PRs."
         required: false
         type: string
+  # Called from a generated consumer workflow (`mordecai sync`). The caller's
+  # event and payload are what every guard below reads: `github.event_name`,
+  # `github.event.pull_request` and `github.ref` are the caller's, so the
+  # default-branch, fork and draft checks in `pick` apply unchanged. Secrets
+  # arrive through `secrets: inherit`; environment secrets come from the jobs'
+  # own `environment:` in the caller repository.
+  workflow_call:
+    inputs:
+      pr:
+        description: "Pull request number. Empty selects unreviewed PRs."
+        required: false
+        type: string
+      # Empty (direct runs, vendored runtimes): the runtime is this repository
+      # at FACTORY_RUNTIME_SHA, as before. Set together by a generated caller:
+      # the trusted scripts come from runtime-repository at runtime-ref, while
+      # the Change and factory.yaml stay this repository's (default branch).
+      runtime-repository:
+        description: "Repository the runtime is checked out from (owner/name). Empty: this repository."
+        required: false
+        type: string
+        default: ""
+      runtime-ref:
+        description: "Full commit SHA of the runtime in runtime-repository. Set together with it."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      FACTORY_APP_KEY:
+        required: false
+      FACTORY_REVIEW_KEY:
+        required: false
+      OPENAI_API_KEY:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      OPENCODE_API_KEY:
+        required: false
 
 permissions: {}
 env:
-  RUNTIME_SHA: ${{ vars.FACTORY_RUNTIME_SHA }}
+  # Under a direct trigger both inputs are empty, so these are exactly the
+  # previous values: this repository at FACTORY_RUNTIME_SHA.
+  RUNTIME_SHA: ${{ inputs.runtime-ref || vars.FACTORY_RUNTIME_SHA }}
+  RUNTIME_REPOSITORY: ${{ inputs.runtime-repository || github.repository }}
   FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
   FACTORY_OWNER: ${{ vars.FACTORY_OWNER }}
   FACTORY_MODEL: ${{ vars.FACTORY_MODEL }}
@@ -45,11 +85,40 @@ jobs:
       cap: ${{ steps.pick.outputs.cap }}
     steps:
       - name: Require an immutable runtime revision
-        run: '[[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]]'
+        env:
+          CALLED_REPOSITORY: ${{ inputs.runtime-repository }}
+          CALLED_REF: ${{ inputs.runtime-ref }}
+        run: |
+          [[ "$RUNTIME_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+            { echo "::error title=Runtime::the runtime revision (FACTORY_RUNTIME_SHA or runtime-ref) must be a full 40-character commit SHA"; exit 1; }
+          # A caller names its runtime with both inputs or with neither: one
+          # alone would mix this repository's pin with another repository.
+          if [[ -n "$CALLED_REPOSITORY$CALLED_REF" ]]; then
+            [[ "$CALLED_REF" == "$RUNTIME_SHA" && "$CALLED_REPOSITORY" == "$RUNTIME_REPOSITORY" && "$CALLED_REPOSITORY" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] ||
+              { echo "::error title=Runtime::runtime-repository (owner/name) and runtime-ref (a full commit SHA) must be set together"; exit 1; }
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          repository: ${{ env.RUNTIME_REPOSITORY }}
           ref: ${{ env.RUNTIME_SHA }}
           persist-credentials: false
+      # Separate runtime only: factory.yaml is this repository's, read from its
+      # default branch — never the runtime's, never a pull request head.
+      - name: Check out the default-branch policy
+        if: inputs.runtime-repository != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .factory-policy
+          persist-credentials: false
+          sparse-checkout: |
+            /factory.yaml
+            /factory.yml
+            /factory.json
+          sparse-checkout-cone-mode: false
+      - name: Read factory.yaml from the default branch
+        if: inputs.runtime-repository != ''
+        run: echo "FACTORY_CONFIG=$GITHUB_WORKSPACE/.factory-policy" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -92,10 +161,39 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          repository: ${{ env.RUNTIME_REPOSITORY }}
           ref: ${{ env.RUNTIME_SHA }}
           path: runtime
           fetch-depth: 0
           persist-credentials: false
+      # Direct: the runtime checkout is also the git target, because it is
+      # this repository. Separate runtime: the Change lives here, so the
+      # target is this repository's own default-branch checkout.
+      - name: Check out this repository as the review target
+        if: inputs.runtime-repository != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      # Separate runtime only: factory.yaml is this repository's, read from its
+      # default branch — never the runtime's, never a pull request head.
+      - name: Check out the default-branch policy
+        if: inputs.runtime-repository != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .factory-policy
+          persist-credentials: false
+          sparse-checkout: |
+            /factory.yaml
+            /factory.yml
+            /factory.json
+          sparse-checkout-cone-mode: false
+      - name: Read factory.yaml from the default branch
+        if: inputs.runtime-repository != ''
+        run: echo "FACTORY_CONFIG=$GITHUB_WORKSPACE/.factory-policy" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -106,52 +204,69 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ matrix.pr }}
           EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+          TARGET: ${{ inputs.runtime-repository != '' && 'target' || 'runtime' }}
         run: |
           mkdir -p context
           gh pr view "$PR" --repo "$GITHUB_REPOSITORY" \
             --json number,headRefOid,baseRefOid,title,body,comments,reviews,statusCheckRollup,closingIssuesReferences > context/pr-full.json
-          # Bound deterministically before any size assertion: a long-lived
-          # Change accumulates comments until the raw capture can never fit
-          # and no review runs again (#2393). Most-recent comments survive.
-          node runtime/scripts/factory/bound-pr-json.mjs context/pr-full.json context/pr.json
-          sha="$(jq -er .headRefOid context/pr.json)"
-          base="$(jq -er .baseRefOid context/pr.json)"
-          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[0-9a-f]{40}$ ]]
+          sha="$(jq -er .headRefOid context/pr-full.json)"
+          base="$(jq -er .baseRefOid context/pr-full.json)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[0-9a-f]{40}$ ]] ||
+            { echo "::error title=Runtime::the pull request head and base must be full 40-character commit SHAs"; exit 1; }
           if [[ -n "$EVENT_HEAD" && "$EVENT_HEAD" != "$sha" ]]; then exit 0; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+          check_input() {
+            local file="$1" limit="$2" bytes error
+            if [[ ! -f "context/$file" ]]; then
+              error="Missing review input: $file."
+            else
+              bytes="$(wc -c < "context/$file" | tr -d '[:space:]')"
+              if [[ "$bytes" -le "$limit" ]]; then return; fi
+              error="Review input $file is $bytes bytes. Limit: $limit bytes."
+            fi
+            echo "::error title=Review input::$error"
+            echo "capture-error=$error" >> "$GITHUB_OUTPUT"
+            return 1
+          }
+
+          # Bound long-running PRs' comments before checking the bytes.
+          node runtime/scripts/factory/bound-pr-json.mjs context/pr-full.json context/pr.json
           gh auth setup-git --hostname github.com
-          git -C runtime fetch --no-tags origin "$sha" "$base"
-          git -C runtime diff --no-ext-diff --no-textconv "$base...$sha" > context/diff.patch
-          test "$(wc -c < context/pr.json)" -le 262144
+          git -C "$TARGET" fetch --no-tags origin "$sha" "$base"
+          git -C "$TARGET" diff --no-ext-diff --no-textconv "$base...$sha" > context/diff.patch
+          check_input pr.json 262144
+          check_input diff.patch 12582912
           diff_bytes="$(wc -c < context/diff.patch)"
-          test "$diff_bytes" -le 12582912
           mkdir -p review-artifact
           batched=false
           if [[ "$diff_bytes" -gt 524288 ]]; then
-            test -f runtime/scripts/factory/review-batches.ts
+            if [[ ! -f runtime/scripts/factory/review-batches.ts ]]; then
+              check_input diff.patch 524288
+            fi
             node runtime/scripts/factory/review-batches.ts plan context/pr.json context/diff.patch context/batches
-            test "$(wc -c < context/batches/manifest.json)" -le 32768
+            check_input batches/manifest.json 32768
             node runtime/scripts/factory/review-batches.ts bind context/batches/manifest.json "$sha" review-artifact/binding.json
             batched=true
           fi
           # Deterministic pre-pass on the trusted runner: changed paths, lens
           # picks, checks, prior review and patch-id — not the agent's job.
           node runtime/scripts/factory/review-plan.ts context/pr.json context/diff.patch context/review-plan.json
-          test "$(wc -c < context/review-plan.json)" -le 32768
+          check_input review-plan.json 32768
           # Delta since the prior reviewed head, when it is an ancestor.
           : > context/delta.patch
           prior="$(jq -r '.priorReview.head // ""' context/review-plan.json)"
           if [[ "$prior" =~ ^[0-9a-f]{40}$ && "$prior" != "$sha" ]]; then
-            if git -C runtime fetch --no-tags origin "$prior" 2>/dev/null \
-              && git -C runtime merge-base --is-ancestor "$prior" "$sha"; then
-              git -C runtime diff --no-ext-diff "$prior...$sha" > context/delta.patch || true
+            if git -C "$TARGET" fetch --no-tags origin "$prior" 2>/dev/null \
+              && git -C "$TARGET" merge-base --is-ancestor "$prior" "$sha"; then
+              git -C "$TARGET" diff --no-ext-diff "$prior...$sha" > context/delta.patch || true
               if [[ "$(wc -c < context/delta.patch)" -gt 524288 ]]; then : > context/delta.patch; fi
             fi
           fi
-          git -C runtime update-ref refs/heads/factory-review-target "$sha"
-          git clone --quiet --no-hardlinks runtime review
+          git -C "$TARGET" update-ref refs/heads/factory-review-target "$sha"
+          git clone --quiet --no-hardlinks "$TARGET" review
           mkdir -p review/.factory-context review/.factory-review review/.factory-batches review/.factory-reconcile
           {
-            echo "sha=$sha"
             echo "carryover=$(jq -r '.carryOver' context/review-plan.json)"
             echo "batched=$batched"
           } >> "$GITHUB_OUTPUT"
@@ -169,14 +284,20 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          SPLIT_RUNTIME: ${{ inputs.runtime-repository }}
         run: |
+          policy=(-e FACTORY_CONFIG=/runtime/factory.yaml)
+          if [[ -n "$SPLIT_RUNTIME" ]]; then
+            # The default-branch policy, read-only; the runtime's own is Mordecai's.
+            policy=(-e FACTORY_CONFIG=/policy -v "$PWD/.factory-policy:/policy:ro")
+          fi
           marker="$(openssl rand -hex 24)"
           echo "::stop-commands::$marker"
           trap 'echo "::$marker::"' EXIT
           if [[ "${{ steps.head.outputs.batched }}" != "true" ]]; then
             docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
               --user "$(id -u):$(id -g)" --pids-limit 256 \
-              -e HOME=/tmp -e FACTORY_MODEL -e FACTORY_MODEL_CHAIN -e FACTORY_CONFIG=/runtime/factory.yaml \
+              -e HOME=/tmp -e FACTORY_MODEL -e FACTORY_MODEL_CHAIN "${policy[@]}" \
               -e OPENCODE_CONFIG_DIR=/runtime/.opencode -e OPENCODE_DISABLE_PROJECT_CONFIG=1 \
               -e OPENAI_API_KEY -e ANTHROPIC_API_KEY -e OPENCODE_API_KEY \
               -v "$PWD/runtime:/runtime:ro" -v "$PWD/context:/review/.factory-context:ro" \
@@ -194,7 +315,7 @@ jobs:
                 printf '%s' "$attempt" > "review-artifact/evidence/batch-$id-attempts"
                 if docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
                   --user "$(id -u):$(id -g)" --pids-limit 256 \
-                  -e HOME=/tmp -e FACTORY_MODEL -e FACTORY_MODEL_CHAIN -e FACTORY_CONFIG=/runtime/factory.yaml \
+                  -e HOME=/tmp -e FACTORY_MODEL -e FACTORY_MODEL_CHAIN "${policy[@]}" \
                   -e OPENCODE_CONFIG_DIR=/runtime/.opencode -e OPENCODE_DISABLE_PROJECT_CONFIG=1 \
                   -e OPENAI_API_KEY -e ANTHROPIC_API_KEY -e OPENCODE_API_KEY \
                   -v "$PWD/runtime:/runtime:ro" \
@@ -215,7 +336,7 @@ jobs:
             mkdir -p reconciliation
             docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
               --user "$(id -u):$(id -g)" --pids-limit 256 \
-              -e HOME=/tmp -e FACTORY_MODEL -e FACTORY_MODEL_CHAIN -e FACTORY_CONFIG=/runtime/factory.yaml \
+              -e HOME=/tmp -e FACTORY_MODEL -e FACTORY_MODEL_CHAIN "${policy[@]}" \
               -e OPENCODE_CONFIG_DIR=/runtime/.opencode -e OPENCODE_DISABLE_PROJECT_CONFIG=1 \
               -e OPENAI_API_KEY -e ANTHROPIC_API_KEY -e OPENCODE_API_KEY \
               -v "$PWD/runtime:/runtime:ro" -v "$PWD/review:/review:ro" \
@@ -229,26 +350,34 @@ jobs:
               "Reconcile the read-only batch evidence for PR #$PR at $HEAD_SHA. Follow the reconciliation instructions."
             node runtime/scripts/factory/trusted-handoff.ts stage-review reconciliation review-artifact/evidence reconcile
           fi
-      # Head, carryover and agent outcome are written here, by the runner,
+      # Head, capture error and agent outcome are written here, by the runner,
       # after the container is gone — the candidate container cannot forge
       # the binding the publisher signs for, and each matrix instance reads
       # its own files rather than another instance's job outputs.
       - name: Stage bounded review files
         if: steps.head.outputs.sha != '' && !cancelled()
         env:
+          CAPTURE_OUTCOME: ${{ steps.head.outcome }}
+          CAPTURE_ERROR: ${{ steps.head.outputs.capture-error }}
+          REVIEW_OUTCOME: ${{ steps.review.outcome }}
           BATCHED: ${{ steps.head.outputs.batched }}
         run: |
-          if [[ "$BATCHED" == "true" ]]; then
+          outcome="$REVIEW_OUTCOME"
+          mkdir -p review-artifact
+          if [[ "$CAPTURE_OUTCOME" != "success" ]]; then
+            outcome=capture-failed
+          elif [[ "$BATCHED" == "true" ]]; then
             printf 'batched\n' > review-artifact/mode
-          elif [[ "$BATCHED" == "false" ]]; then
-            node runtime/scripts/factory/trusted-handoff.ts stage review/.factory-review review-artifact/single
+          elif [[ "$BATCHED" == "false" ]] &&
+            node runtime/scripts/factory/trusted-handoff.ts stage review/.factory-review review-artifact/single; then
             printf 'single\n' > review-artifact/mode
           else
-            exit 1
+            outcome=invalid-handoff
           fi
           printf '%s' "${{ steps.head.outputs.sha }}" > review-artifact/head
           printf '%s' "${{ steps.head.outputs.carryover }}" > review-artifact/carryover
-          printf '%s' "${{ steps.review.outcome }}" > review-artifact/agent-outcome
+          printf '%s' "$outcome" > review-artifact/agent-outcome
+          printf '%s' "$CAPTURE_ERROR" > review-artifact/capture-error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: steps.head.outputs.sha != '' && !cancelled()
         with:
@@ -271,6 +400,11 @@ jobs:
       needs.pick.outputs.prs != '' && needs.pick.outputs.prs != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # A scheduled and a targeted run can finish reviewing the same PR.
+    # Serialize their reads of the signed verdict and writes of the check.
+    concurrency:
+      group: factory-review-publication-${{ matrix.pr }}
+      cancel-in-progress: false
     environment: factory-publish
     permissions:
       contents: read
@@ -282,8 +416,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          repository: ${{ env.RUNTIME_REPOSITORY }}
           ref: ${{ env.RUNTIME_SHA }}
           persist-credentials: false
+      # Separate runtime only: factory.yaml is this repository's, read from its
+      # default branch — never the runtime's, never a pull request head.
+      - name: Check out the default-branch policy
+        if: inputs.runtime-repository != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .factory-policy
+          persist-credentials: false
+          sparse-checkout: |
+            /factory.yaml
+            /factory.yml
+            /factory.json
+          sparse-checkout-cone-mode: false
+      - name: Read factory.yaml from the default branch
+        if: inputs.runtime-repository != ''
+        run: echo "FACTORY_CONFIG=$GITHUB_WORKSPACE/.factory-policy" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -313,7 +465,10 @@ jobs:
           EXPECTED_HEAD: ${{ steps.headfile.outputs.sha }}
         run: |
           mode="$(cat review-artifact/mode 2>/dev/null || true)"
-          if [[ "$mode" == "single" || ( "$mode" == "batched" && "$(cat review-artifact/carryover 2>/dev/null || true)" == "true" ) ]]; then
+          outcome="$(cat review-artifact/agent-outcome 2>/dev/null || true)"
+          if [[ "$outcome" == "capture-failed" || "$outcome" == "invalid-handoff" ]]; then
+            mkdir -p .factory-review
+          elif [[ "$mode" == "single" || ( "$mode" == "batched" && "$(cat review-artifact/carryover 2>/dev/null || true)" == "true" ) ]]; then
             # The publisher still verifies any signed carry-over independently.
             mkdir -p review-artifact/single
             node scripts/factory/trusted-handoff.ts stage review-artifact/single .factory-review
@@ -327,9 +482,16 @@ jobs:
           fi
           mkdir -p .factory-review
           cp review-artifact/agent-outcome .factory-review/agent-outcome
+          cp review-artifact/capture-error .factory-review/capture-error
       - name: Mint review publishing token
         id: publisher
         if: steps.headfile.outputs.sha != ''
+        # A local path, on purpose: it resolves in this job's workspace, which
+        # the first step filled with the runtime at RUNTIME_SHA (from
+        # RUNTIME_REPOSITORY). The token action therefore runs at the same
+        # immutable revision as the scripts it imports, whether this file runs
+        # directly or via `workflow_call`; FACTORY_CONFIG, when set above,
+        # makes it read this repository's default-branch factory.yaml.
         uses: ./.github/actions/factory-token
         with:
           role: reviewer
@@ -341,6 +503,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.publisher.outputs.token }}
           FACTORY_REVIEW_KEY: ${{ secrets.FACTORY_REVIEW_KEY }}
+          FACTORY_NATIVE_APPROVALS: ${{ vars.FACTORY_NATIVE_APPROVALS }}
+          REVIEWER_LOGIN: ${{ steps.publisher.outputs.login }}
           PR: ${{ matrix.pr }}
           EXPECTED_HEAD: ${{ steps.headfile.outputs.sha }}
         run: node scripts/factory/review-publication.ts
