@@ -190,7 +190,7 @@ esac
   const output = join(dir, ".factory-review");
   mkdirSync(output);
   writeFileSync(join(output, "reconcile.md"), readFileSync(join(evidenceDir, "reconcile.md")));
-  const publish = (liveBase: string, outcome = "success") => {
+  const publish = (liveBase: string, outcome = "success", comments: Array<{ body: string; author: { login: string }; createdAt: string }> = []) => {
     writeFileSync(commandLog, "");
     writeFileSync(join(output, "agent-outcome"), outcome);
     const application = spawnSync(process.execPath, [publisher], {
@@ -198,7 +198,7 @@ esac
         ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_DIFF: diffFile,
         TEST_GH_LOG: commandLog, TEST_PR: JSON.stringify({
           headRefOid: head, baseRefOid: liveBase, state: "OPEN", isDraft: false, isCrossRepository: false,
-          comments: [], reviews: [],
+          comments, reviews: [],
         }),
         PR: "1", EXPECTED_HEAD: head, GITHUB_REPOSITORY: "example/sample", GITHUB_RUN_ID: "2",
         FACTORY_REVIEW_KEY: "test-key-not-for-live-use-00000000", REVIEW_BATCH_RESULT_FILE: publication,
@@ -210,11 +210,19 @@ esac
   assert.equal(approval.status, 0);
   assert.match(approval.log, /factory:verdict:approve/);
   assert.match(approval.log, /conclusion=success/);
+  const signedApproval = approval.log.match(/<!-- factory:reviewed:[^>]+-->/)?.[0];
+  assert.ok(signedApproval);
   for (const failed of [publish("3".repeat(40)), publish(base, "failure")]) {
     assert.equal(failed.status, 1);
     assert.doesNotMatch(failed.log, /pr comment|factory:reviewed|conclusion=success/);
     assert.match(failed.log, /output\[title\]=Review did not complete/);
   }
+
+  writeFileSync(publication, JSON.stringify({ ...result, verdict: "refuse", base, head }));
+  const refusal = publish(base);
+  assert.equal(refusal.status, 0, "the publishing job succeeded");
+  assert.match(refusal.log, /factory:verdict:refuse/);
+  assert.match(refusal.log, /conclusion=failure/, "the required review check still blocks merge");
 
   assert.equal(verify("2".repeat(40)).complete, false, "head changed since capture");
   rmSync(join(evidenceDir, `batch-${manifest.batches[0].id}.json`));
@@ -222,6 +230,14 @@ esac
   const incomplete = publish(base);
   assert.equal(incomplete.status, 1);
   assert.doesNotMatch(incomplete.log, /pr comment|factory:reviewed|conclusion=success/);
+  const repeated = publish(base, "failure", [{
+    body: `Reviewed.\n\n<!-- factory:verdict:approve -->\n${signedApproval}`,
+    author: { login: "mordecai-factory[bot]" },
+    createdAt: "2026-12-22T18:14:28Z",
+  }]);
+  assert.equal(repeated.status, 0);
+  assert.match(repeated.log, /conclusion=success/);
+  assert.doesNotMatch(repeated.log, /pr comment/);
 });
 
 test("missing, duplicate and malformed batch evidence needs a retry and cannot approve", (context) => {

@@ -71,7 +71,10 @@ function main(): void {
   const batchComplete = batch?.complete === true && batch.head === EXPECTED_HEAD &&
     batch.base === pr.baseRefOid && outcome === "success" && body !== "" && /^(approve|refuse)$/.test(batch.verdict);
   const completed = batch ? (batchComplete ? batch.verdict : null) : completedVerdict(outcome, read("verdict"), body);
-  const verdict = batch && !batchComplete ? null : existing?.verdict ?? carried?.verdict ?? completed;
+  // An incomplete attempt can run concurrently with a completed review. Keep
+  // verified evidence for this exact head, and require complete batch evidence
+  // before publishing anything based on a different head or a new verdict.
+  const verdict = existing?.verdict ?? (batch && !batchComplete ? null : carried?.verdict ?? completed);
   if (!existing && !carried && verdict) {
     const signature = createHmac("sha256", FACTORY_REVIEW_KEY)
       .update(signedMessage(EXPECTED_HEAD, verdict, patchId)).digest("hex");
@@ -101,7 +104,8 @@ function main(): void {
     "-f", `conclusion=${verdict ? (verdict === "approve" ? "success" : "failure") : "action_required"}`,
     "-f", `details_url=https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`,
     "-f", `output[title]=${verdict ?? "Review did not complete"}`, "-f", `output[summary]=${summary}`);
-  if (verdict !== "approve") process.exitCode = 1;
+  // A published refusal succeeded as a job. Its required check still blocks merge.
+  if (verdict === null) process.exitCode = 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();

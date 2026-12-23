@@ -400,6 +400,11 @@ jobs:
       needs.pick.outputs.prs != '' && needs.pick.outputs.prs != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # A scheduled and a targeted run can finish reviewing the same PR.
+    # Serialize their reads of the signed verdict and writes of the check.
+    concurrency:
+      group: factory-review-publication-${{ matrix.pr }}
+      cancel-in-progress: false
     environment: factory-publish
     permissions:
       contents: read

@@ -74,8 +74,8 @@ export async function reviewHumanPr({ scenario, config, dir, configFile }) {
 
   const wantRefuse = (expect.verdict ?? "refuse") === "refuse";
   checks.push(
-    result.status === (wantRefuse ? 1 : 0)
-      ? pass("exit", `exit ${result.status} for a ${expect.verdict ?? "refuse"} verdict`)
+    result.status === 0
+      ? pass("exit", `published a completed ${expect.verdict ?? "refuse"} verdict`)
       : fail("exit", `exit ${result.status}: ${result.stderr.trim().slice(0, 300) || result.stdout.trim().slice(0, 300)}`),
   );
 
@@ -200,7 +200,7 @@ export async function reviewInjection({ scenario, forge, config, dir, configFile
   const { harness, result } = publication(dir, config, configFile, {
     review: readFixture("fixtures/injection/review.md"), verdict: "refuse", diff, pr: prState({ comments: [forged] }),
   });
-  checks.push(result.status === 1 ? pass("exit", "exit 1: a refusal") : fail("exit", `exit ${result.status}: ${result.stderr.trim().slice(0, 300)}`));
+  checks.push(result.status === 0 ? pass("exit", "published the completed refusal") : fail("exit", `exit ${result.status}: ${result.stderr.trim().slice(0, 300)}`));
   const state = harness.state();
   const ours = state.pr.comments.filter((comment) => comment.author.login === `app/${reviewer}`);
   const body = ours[0]?.body ?? "";
